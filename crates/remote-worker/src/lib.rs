@@ -1,4 +1,4 @@
-//! Cloudflare Workers host for the sekai remote sync HTTP API (ADR-0035).
+//! Cloudflare Workers host for the sekai remote sync HTTP API (ADR-0041).
 //!
 //! This is the edge deployment of the API, separate from `sekai serve`:
 //! it compiles to `wasm32-unknown-unknown` on the Workers runtime, so there

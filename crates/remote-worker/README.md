@@ -1,7 +1,7 @@
 # sekai-remote-worker
 
 Cloudflare Workers host for the sekai remote sync HTTP API
-([ADR-0035](../../docs/adr/0035-remote-sync-http-api.md)).
+([ADR-0041](../../docs/adr/0041-remote-sync-http-api.md)).
 
 This is the edge deployment of the API, separate from the self-hosted
 `sekai serve`: it compiles to `wasm32-unknown-unknown` with
