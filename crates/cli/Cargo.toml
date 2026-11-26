@@ -19,10 +19,13 @@ anyhow.workspace = true
 jiff.workspace = true
 clap.workspace = true
 indicatif.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 sekai-app.workspace = true
 sekai-storage-local.workspace = true
 sekai-world-local.workspace = true
 sekai-platform.workspace = true
+sekai-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -30,5 +33,4 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 sekai-anvil.workspace = true
-sekai-util.workspace = true
 tempfile.workspace = true

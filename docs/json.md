@@ -26,6 +26,7 @@ carries the bare result only.
 | `branch` | branch array | n/a | no phases exist |
 | `worktree` | worktree array (`list`) or removal record (`remove`) | n/a | no phases exist |
 | `config` | entry record, key record, or entry array | n/a | no phases exist |
+| `repo` | record | n/a | no phases exist |
 
 Without `--timing`, `--json` emits the bare result. With `--timing`,
 the report that would be a bare array (`diff`) is promoted to an object
@@ -43,7 +44,7 @@ Every invocation prints exactly one JSON object to stdout:
 {"command": "<name>", "status": "error", "error": "<full context chain>"}
 ```
 
-`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `worktree`, `config`.
+`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `worktree`, `config`, `repo`.
 The error string is the full anyhow context chain (outermost message
 first, then `Caused by:` lines), JSON-escaped.
 
@@ -56,6 +57,10 @@ first, then `Caused by:` lines), JSON-escaped.
 | 2 | Usage error (unknown flags, bad values). clap prints its own human-readable error to stderr. |
 
 ## Compatibility
+
+Change (ADR-0040): the `repo` command is added, with `create` as its
+first operation. `command` gains the value `repo`; its payload is the
+repository record the remote reports. See the `repo` payload below.
 
 Change (ADR-0040): the `config` command is added. `command` gains the
 value `config`; its payloads are the entry record, the key record, and
@@ -454,6 +459,23 @@ canonical key order:
 `--name-only` is human-only (refused with `--json`, like `--progress`);
 filter names with `jq` (`.result[].key`). Keys are case-insensitive on
 input and always print in their canonical lowercase spelling.
+
+### `repo`
+
+Create (`repo create <organization/name> --remote <URL> [-d <text>]`)
+returns the repository record the remote reports:
+
+```jsonc
+{"organization": "my-org", "name": "my-project", "description": "My new repository", "created": true}
+```
+
+`description` is `null` when none was given. `created` is `true` when
+this run created the repository and `false` when it already existed
+(idempotent, like `git init`); the remote worker currently always
+reports `true` because creation is stubbed (ADR-0040). A remote
+rejection (non-2xx) is a runtime error envelope carrying the remote's
+`{"code", "message"}` body; an address outside the `organization/name`
+grammar or a remote URL that is not http(s) is a usage error (exit 2).
 
 ## Compatibility promise
 

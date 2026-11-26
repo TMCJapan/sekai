@@ -10,6 +10,7 @@ mod diff_render;
 mod init;
 mod log;
 mod progress;
+mod repo;
 mod restore;
 mod scopes;
 mod status;
@@ -143,5 +144,6 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
         Command::Branch(args) => branch::run(&cli.store, args, style).await,
         Command::Worktree { action } => worktree::run(&cli.store, action).await,
         Command::Config(args) => config::run(&cli.store, args).await,
+        Command::Repo { action } => repo::run(action, style).await,
     }
 }
