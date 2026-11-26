@@ -15,7 +15,7 @@ the native `remote` crate.
 `GET /health` and `POST /v1/repos` are implemented so far. Creation
 validates and logs the request but runs no storage yet - the init is a
 `// TODO` until a wasm storage backend is bound
-([ADR-0040](../../docs/adr/0040-repo-create.md)).
+([ADR-0042](../../docs/adr/0042-repo-create.md)).
 
 ## Develop
 

@@ -72,7 +72,7 @@ async fn create(
 }
 
 /// HTTP client for the remote API. reqwest's `rustls-no-provider`
-/// feature leaves the crypto provider to the binary (ADR-0040): install
+/// feature leaves the crypto provider to the binary (ADR-0042): install
 /// ring's once per process; a repeated install is a no-op.
 fn client() -> anyhow::Result<reqwest::Client> {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -93,7 +93,7 @@ fn repos_endpoint(base: &Url) -> anyhow::Result<Url> {
     base.join("v1/repos").context("invalid remote URL")
 }
 
-/// `POST /v1/repos` request body (ADR-0040). An absent description is
+/// `POST /v1/repos` request body (ADR-0042). An absent description is
 /// omitted, not sent as null.
 #[derive(Serialize)]
 struct CreateRepoRequest<'a> {
@@ -122,7 +122,7 @@ impl RepoRecord {
 }
 
 /// The remote's error body: HTTP status plus one `{"code", "message"}`
-/// shape (ADR-0035).
+/// shape (ADR-0041).
 #[derive(Deserialize)]
 struct RemoteError {
     code: String,

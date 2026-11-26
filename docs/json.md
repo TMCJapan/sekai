@@ -58,7 +58,7 @@ first, then `Caused by:` lines), JSON-escaped.
 
 ## Compatibility
 
-Change (ADR-0040): the `repo` command is added, with `create` as its
+Change (ADR-0042): the `repo` command is added, with `create` as its
 first operation. `command` gains the value `repo`; its payload is the
 repository record the remote reports. See the `repo` payload below.
 
@@ -472,7 +472,7 @@ returns the repository record the remote reports:
 `description` is `null` when none was given. `created` is `true` when
 this run created the repository and `false` when it already existed
 (idempotent, like `git init`); the remote worker currently always
-reports `true` because creation is stubbed (ADR-0040). A remote
+reports `true` because creation is stubbed (ADR-0042). A remote
 rejection (non-2xx) is a runtime error envelope carrying the remote's
 `{"code", "message"}` body; an address outside the `organization/name`
 grammar or a remote URL that is not http(s) is a usage error (exit 2).

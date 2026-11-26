@@ -1,4 +1,4 @@
-//! Repository addressing on a remote: `organization/name` (ADR-0035).
+//! Repository addressing on a remote: `organization/name` (ADR-0041).
 //!
 //! The organization is a pure namespace, not an account: sekai has no
 //! user database, so both parts of an address are always explicit. Each

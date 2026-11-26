@@ -141,7 +141,7 @@ pub enum Command {
     /// Read and write store configuration (`<store>/config.toml`), like
     /// `git config` limited to the repository scope.
     Config(ConfigArgs),
-    /// Manage repositories hosted on a sekai remote (ADR-0035).
+    /// Manage repositories hosted on a sekai remote (ADR-0041).
     Repo {
         #[command(subcommand)]
         action: RepoCommand,
@@ -422,7 +422,7 @@ impl CacheCommand {
     }
 }
 
-/// Hosted-repository operations (ADR-0035, ADR-0040).
+/// Hosted-repository operations (ADR-0041, ADR-0042).
 ///
 /// The remote is a sekai HTTP API server - the Cloudflare worker today,
 /// a self-hosted `sekai serve` later - named by its base URL. No local

@@ -5,7 +5,7 @@
 //! is no tokio and no filesystem - repository state will come from platform
 //! bindings through a wasm storage backend. `GET /health` and
 //! `POST /v1/repos` exist so far; creation acknowledges the request but
-//! runs no storage yet (ADR-0040). The rest of the `/v1/repos` surface
+//! runs no storage yet (ADR-0042). The rest of the `/v1/repos` surface
 //! lands with the `remote` crate's wire codec.
 
 use sekai_util::RepoName;
@@ -17,7 +17,7 @@ struct Health {
     status: &'static str,
 }
 
-/// `POST /v1/repos` request body (ADR-0040). The description is optional;
+/// `POST /v1/repos` request body (ADR-0042). The description is optional;
 /// an absent one reads as `None`.
 #[derive(Deserialize)]
 struct CreateRepo {
@@ -37,7 +37,7 @@ struct RepoRecord {
 }
 
 /// One error body shape for the whole API: HTTP status plus
-/// `{"code", "message"}` (ADR-0035).
+/// `{"code", "message"}` (ADR-0041).
 #[derive(Debug, Serialize)]
 struct ApiError {
     code: &'static str,
