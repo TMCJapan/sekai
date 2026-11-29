@@ -26,7 +26,7 @@ impl From<NameRule> for ScopeNameError {
 
 /// Error returned when parsing an invalid named code.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseCodeError(pub ());
+pub struct ParseCodeError;
 
 impl fmt::Display for ParseCodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn error_messages() {
         assert_eq!(
-            ParseCodeError(()).to_string(),
+            ParseCodeError.to_string(),
             "invalid identifier or integer code"
         );
         assert_eq!(
