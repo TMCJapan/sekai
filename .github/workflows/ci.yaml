@@ -91,7 +91,7 @@ jobs:
             packages: -p sekai-util -p sekai-core -p sekai-anvil -p sekai-world -p sekai-storage -p sekai-app
           - name: wasm (wasm32-unknown-unknown)
             target: wasm32-unknown-unknown
-            packages: -p sekai-util -p sekai-core -p sekai-anvil -p sekai-world -p sekai-storage -p sekai-app
+            packages: -p sekai-util -p sekai-core -p sekai-anvil -p sekai-world -p sekai-storage -p sekai-app -p sekai-remote-worker
 
     steps:
       - name: Checkout repository
@@ -112,10 +112,16 @@ jobs:
         with:
           tool: cargo-hack
 
-      # `--all-targets` is deliberately omitted: test and bench harnesses pull
-      # in `std`, which these targets do not provide.
+      # `--all-targets` is deliberately omitted: test and bench harnesses need
+      # a host runner (and `std`, which the bare-metal target does not provide).
       - name: Clippy
         run: cargo hack --each-feature clippy ${{ matrix.packages }} --target ${{ matrix.target }} -- -D warnings
+
+      # `clippy` only checks the crate; link the worker's cdylib the way
+      # `worker-build` does so wasm-only link failures surface here.
+      - name: Build remote worker
+        if: matrix.target == 'wasm32-unknown-unknown'
+        run: cargo build -p sekai-remote-worker --target ${{ matrix.target }} --release
 
   # Split from `dist` below so the checks and the release build get a runner
   # each.
