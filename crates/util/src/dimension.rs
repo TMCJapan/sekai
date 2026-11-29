@@ -47,7 +47,7 @@ impl FromStr for Dimension {
             other => other
                 .parse::<i32>()
                 .map(Self::new)
-                .map_err(|_| ParseCodeError(())),
+                .map_err(|_| ParseCodeError),
         }
     }
 }
@@ -85,8 +85,8 @@ mod tests {
         assert_eq!("2".parse(), Ok(Dimension::END));
         assert_eq!("42".parse(), Ok(Dimension::new(42)));
         assert_eq!("-7".parse(), Ok(Dimension::new(-7)));
-        assert_eq!(Dimension::from_str("mordor"), Err(ParseCodeError(())));
-        assert_eq!(Dimension::from_str(""), Err(ParseCodeError(())));
+        assert_eq!(Dimension::from_str("mordor"), Err(ParseCodeError));
+        assert_eq!(Dimension::from_str(""), Err(ParseCodeError));
     }
 
     #[test]
