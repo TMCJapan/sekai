@@ -477,11 +477,13 @@ returns the repository record the remote reports:
 
 `description` is `null` when none was given. `created` is `true` when
 this run created the repository and `false` when it already existed
-(idempotent, like `git init`); the remote worker currently always
-reports `true` because creation is stubbed (ADR-0042). A remote
-rejection (non-2xx) is a runtime error envelope carrying the remote's
-`{"code", "message"}` body; an address outside the `organization/name`
-grammar or a remote URL that is not http(s) is a usage error (exit 2).
+(idempotent, like `git init`). An existing repository keeps its stored
+description; descriptions longer than 1024 bytes are rejected with 422
+`invalid_description`. A remote rejection (non-2xx) is a runtime error
+envelope
+carrying the remote's `{"code", "message"}` body; an address outside the
+`organization/name` grammar or a remote URL that is not http(s) is a
+usage error (exit 2).
 
 List (`repo list [ORGANIZATION] --remote <URL> [-L <int>]`) returns an
 array of repository summaries in the remote's listing order:
@@ -495,8 +497,8 @@ array of repository summaries in the remote's listing order:
 (default 30; `0` keeps every row), and the organization filter is
 optional. Like `create`, a remote rejection is a runtime error envelope
 and malformed arguments are usage errors (exit 2). The remote worker
-currently returns an empty array because listing storage is stubbed
-(ADR-0043).
+returns stored repositories in address order, optionally filtered by
+organization (ADR-0043, ADR-0044).
 
 ## Compatibility promise
 
