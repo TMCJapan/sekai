@@ -67,10 +67,10 @@ struct RepoRecord {
     created: bool,
 }
 
-/// One repository in a `GET /v1/repos` listing (ADR-0043). Unlike
-/// [`RepoRecord`], it carries no create-only `created` flag.
+/// A row of the `repositories` table, which is also the wire shape of
+/// one repository in a `GET /v1/repos` listing (ADR-0043).
 #[derive(Deserialize, Serialize)]
-struct RepoSummary {
+struct RepoRow {
     organization: String,
     name: String,
     description: Option<String>,
@@ -94,7 +94,7 @@ pub async fn list(req: Request, ctx: RouteContext<()>) -> Result<Response> {
 async fn list_repos(
     env: &Env,
     organization: Option<&str>,
-) -> std::result::Result<Vec<RepoSummary>, ApiError> {
+) -> std::result::Result<Vec<RepoRow>, ApiError> {
     let db = env.d1(DB_BINDING).map_err(storage_error)?;
     let query = match organization {
         Some(_) => SELECT_REPOS_BY_ORGANIZATION,
@@ -111,16 +111,8 @@ async fn list_repos(
         .all()
         .await
         .map_err(storage_error)?
-        .results::<RepoSummary>()
+        .results::<RepoRow>()
         .map_err(storage_error)
-}
-
-/// A row of the `repositories` table.
-#[derive(Deserialize)]
-struct RepoRow {
-    organization: String,
-    name: String,
-    description: Option<String>,
 }
 
 /// Create a repository. The explicit init is idempotent (ADR-0026): a
@@ -332,14 +324,14 @@ mod tests {
     }
 
     #[test]
-    fn renders_repo_summary() {
-        let summary = RepoSummary {
+    fn renders_repo_row() {
+        let row = RepoRow {
             organization: "my-org".to_owned(),
             name: "my-project".to_owned(),
             description: Some("My new repository".to_owned()),
         };
         assert_eq!(
-            serde_json::to_string(&summary).unwrap(),
+            serde_json::to_string(&row).unwrap(),
             r#"{"organization":"my-org","name":"my-project","description":"My new repository"}"#
         );
     }
