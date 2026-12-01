@@ -13,10 +13,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use worker::{D1Type, Env, Request, Response, Result, RouteContext, console_error, console_log};
 
+use super::DB_BINDING;
 use crate::error::ApiError;
-
-/// The D1 binding declared in `wrangler.toml`.
-const DB_BINDING: &str = "DB";
+use crate::origin::AllowedOrigin;
 
 /// A returned row means this call inserted the repository; a conflict
 /// returns none, which keeps the stored record - and its internal id -
@@ -78,7 +77,7 @@ struct RepoRow {
 
 /// List hosted repositories, optionally filtered by `?organization=`.
 /// Records are returned in address order.
-pub async fn list(req: Request, ctx: RouteContext<()>) -> Result<Response> {
+pub async fn list(req: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
     let organization = req
         .url()?
         .query_pairs()
@@ -118,7 +117,7 @@ async fn list_repos(
 /// Create a repository. The explicit init is idempotent (ADR-0026): a
 /// second request leaves the stored record intact and reports
 /// `created: false`.
-pub async fn create(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
+pub async fn create(mut req: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
     let body: CreateRepo = match req.json().await {
         Ok(body) => body,
         Err(err) => {
