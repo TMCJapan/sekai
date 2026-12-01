@@ -26,7 +26,7 @@ separate service or credentials beyond the `wrangler.toml` entry.
 
 ```sql
 CREATE TABLE repositories (
-    id BLOB NOT NULL PRIMARY KEY,
+    id BLOB NOT NULL PRIMARY KEY CHECK (length(id) = 16),
     organization TEXT NOT NULL,
     name TEXT NOT NULL,
     description TEXT,
@@ -43,7 +43,10 @@ without learning the new address. Version 7 keeps ids time-ordered, so
 the primary-key B-tree gains insertion locality while the random tail
 keeps them unique without coordination. The id is stored as the
 16-byte BLOB form and is internal: it never appears in a response, so
-the wire format keeps its `organization/name` addressing. `uuid` 1.29.3
+the wire format keeps its `organization/name` addressing. The
+`CHECK (length(id) = 16)` constraint pins that width in the schema, so
+any caller that binds a different blob fails the insert instead of
+silently breaking the identity invariant. `uuid` 1.29.3
 supplies it with the `v7` and `js` features, where `js` routes time and
 randomness through `Date.now` and Web Crypto on wasm.
 The description is nullable because the request field is optional.
