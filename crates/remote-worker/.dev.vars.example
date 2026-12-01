@@ -1,0 +1,22 @@
+# Discord OAuth application credentials.
+DISCORD_CLIENT_ID=
+DISCORD_CLIENT_SECRET=
+
+# Public origin that serves this worker. It becomes the OAuth redirect origin:
+# https://<origin>/api/auth/discord/callback must be registered in Discord.
+# Defaults to the request origin when unset.
+# APP_ORIGIN=https://sekai.example
+
+# Public origin of the static site. Sign-in redirects land here.
+# Defaults to APP_ORIGIN, so a same-origin deployment needs no value.
+# SITE_ORIGIN=https://sekai.example
+
+# Cookie policy for split deployments. `lax` is right when the site and API
+# share a registrable domain; `none` requires a cross-site setup where the
+# browser still accepts third-party cookies.
+# AUTH_COOKIE_SAMESITE=lax
+
+# Local development behind the Vite proxy (bun run dev in site/). The public
+# origin is the Vite server, which forwards /api to wrangler dev.
+APP_ORIGIN=http://localhost:5173
+SITE_ORIGIN=http://localhost:5173
