@@ -5,8 +5,9 @@
 //! is no tokio and no filesystem - repository records live in the D1
 //! registry bound as `DB` (ADR-0044). `GET /health`, `GET /v1/repos`,
 //! and `POST /v1/repos` exist so far; creation and listing share the
-//! registry (ADR-0042, ADR-0043). The rest of the `/v1/repos` surface
-//! lands with the `remote` crate's wire codec.
+//! registry, keyed by an immutable UUID v7 so rename and transfer can
+//! move the address (ADR-0042, ADR-0043). The rest of the `/v1/repos`
+//! surface lands with the `remote` crate's wire codec.
 //!
 //! Layout: this file is only the fetch entry point. `routes` holds the
 //! route map and one module per resource (handler next to its wire

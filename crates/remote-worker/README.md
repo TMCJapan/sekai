@@ -16,8 +16,11 @@ the native `remote` crate.
 far. Creation validates the address and inserts it into the
 `repositories` table idempotently, reporting `created: false` for an
 address that already exists ([ADR-0042](../../docs/adr/0042-repo-create.md)).
-Listing reads the same table in address order, optionally filtered by
-`?organization=` ([ADR-0043](../../docs/adr/0043-repo-list.md)).
+Every repository carries an immutable UUID v7 `id` (stored as a
+16-byte BLOB) that stays internal, so a future rename or transfer can
+move the address without changing its identity. Listing reads the same
+table in address order, optionally filtered by `?organization=`
+([ADR-0043](../../docs/adr/0043-repo-list.md)).
 
 ## Develop
 

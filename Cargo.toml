@@ -78,6 +78,8 @@ tokio = { version = "1", default-features = false, features = [
 tempfile = { version = "3.27.0", default-features = false }
 twox-hash = { version = "2", default-features = false, features = ["xxhash32"] }
 unicode-width = { version = "0.2.2", default-features = false }
+# `v7` gives time-ordered ids; `js` supplies `Date.now` and Web Crypto on wasm.
+uuid = { version = "1.29.3", features = ["v7", "js"] }
 worker = { version = "0.9", features = ["d1"] }
 
 # SQLx 0.9.0 pins `libsqlite3-sys < 0.38`, which bundles a SQLite version affected

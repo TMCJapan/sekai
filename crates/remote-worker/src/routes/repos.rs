@@ -1,12 +1,16 @@
 //! Repository endpoints under `/v1/repos` (ADR-0041, ADR-0042, ADR-0043).
 //!
 //! Creation validates the address and records it in the D1 repository
-//! registry bound as `DB` (ADR-0044). Re-creating an existing repository
-//! is idempotent and reports `created: false`; listing reads the registry
-//! in address order.
+//! registry bound as `DB` (ADR-0044). Every repository gets an immutable
+//! UUID v7 primary key, stored as a 16-byte BLOB and kept internal, so a
+//! future rename or transfer can change the `organization/name` address
+//! without changing its identity. Re-creating an existing repository is
+//! idempotent and reports `created: false`; listing reads the registry in
+//! address order.
 
 use sekai_util::RepoName;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use worker::{D1Type, Env, Request, Response, Result, RouteContext, console_error, console_log};
 
 use crate::error::ApiError;
@@ -15,10 +19,11 @@ use crate::error::ApiError;
 const DB_BINDING: &str = "DB";
 
 /// A returned row means this call inserted the repository; a conflict
-/// returns none, which keeps the stored record untouched.
+/// returns none, which keeps the stored record - and its internal id -
+/// untouched.
 const INSERT_REPO: &str = "\
-INSERT INTO repositories (organization, name, description)
-VALUES (?1, ?2, ?3)
+INSERT INTO repositories (id, organization, name, description)
+VALUES (?1, ?2, ?3, ?4)
 ON CONFLICT (organization, name) DO NOTHING
 RETURNING organization, name, description";
 
@@ -52,7 +57,8 @@ struct CreateRepo {
     description: Option<String>,
 }
 
-/// The repository record a successful creation reports.
+/// The repository record a successful creation reports. The immutable
+/// id stays internal and never appears on the wire.
 #[derive(Serialize)]
 struct RepoRecord {
     organization: String,
@@ -162,9 +168,11 @@ async fn record_repo(
     description: Option<&str>,
 ) -> std::result::Result<RepoRecord, ApiError> {
     let db = env.d1(DB_BINDING).map_err(storage_error)?;
+    let id = new_repository_id();
     let insert = db
         .prepare(INSERT_REPO)
         .bind_refs(&[
+            D1Type::Blob(id.as_bytes()),
             D1Type::Text(organization.as_str()),
             D1Type::Text(name.as_str()),
             description.map_or(D1Type::Null, D1Type::Text),
@@ -200,6 +208,14 @@ async fn record_repo(
         description: row.description,
         created,
     })
+}
+
+/// Generate the repository's immutable identity. UUID v7 embeds the
+/// current time, so ids sort roughly by creation time while random
+/// payload bits keep them unique without database coordination. The id
+/// is an internal key only; no response exposes it.
+fn new_repository_id() -> Uuid {
+    Uuid::now_v7()
 }
 
 fn storage_error(err: impl std::fmt::Display) -> ApiError {
@@ -265,6 +281,13 @@ mod tests {
         assert_eq!(body.description, None);
 
         assert!(serde_json::from_str::<CreateRepo>(r#"{"organization":"my-org"}"#).is_err());
+    }
+
+    #[test]
+    fn generates_uuid_v7_ids() {
+        let id = new_repository_id();
+        assert_eq!(id.get_version_num(), 7);
+        assert_eq!(id.as_bytes().len(), 16);
     }
 
     #[test]

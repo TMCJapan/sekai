@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 sekai-util.workspace = true
 serde.workspace = true
+uuid.workspace = true
 worker.workspace = true
 
 [dev-dependencies]
