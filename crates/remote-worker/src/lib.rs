@@ -22,7 +22,10 @@ mod error;
 mod origin;
 mod routes;
 
-use worker::{Context, Env, Method, Request, Response, Result, event};
+use worker::{
+    Context, Env, Method, Request, Response, Result, ScheduleContext, ScheduledEvent,
+    console_error, console_warn, event,
+};
 
 use origin::Origins;
 
@@ -107,6 +110,19 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .run(req, env)
         .await?;
     with_cors(response, allowed)
+}
+
+/// Daily cron (`wrangler.toml` `[triggers]`): reclaim expired account sessions
+/// and OAuth flows even when no auth traffic ran the opportunistic cleanup.
+#[event(scheduled)]
+async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    let Ok(db) = env.d1(routes::DB_BINDING) else {
+        console_error!("scheduled cleanup: missing {} binding", routes::DB_BINDING);
+        return;
+    };
+    if let Err(err) = routes::reclaim_expired(&db).await {
+        console_warn!("scheduled cleanup failed: {err}");
+    }
 }
 
 #[cfg(test)]

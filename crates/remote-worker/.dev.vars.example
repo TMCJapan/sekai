@@ -11,9 +11,12 @@ DISCORD_CLIENT_SECRET=
 # Defaults to APP_ORIGIN, so a same-origin deployment needs no value.
 # SITE_ORIGIN=https://sekai.example
 
-# Cookie policy for split deployments. `lax` is right when the site and API
-# share a registrable domain; `none` requires a cross-site setup where the
-# browser still accepts third-party cookies.
+# Cookie policy. `lax` (default) is right when the site and API share a
+# registrable domain. `strict` hardens state-changing endpoints; link flows
+# still work because the worker relaxes the session cookie to Lax for the
+# provider round trip and restores it afterwards. `none` is for cross-site
+# splits and requires HTTPS, but browsers may block third-party cookies
+# (Safari ITP, Chrome) - prefer same-site subdomains.
 # AUTH_COOKIE_SAMESITE=lax
 
 # Local development behind the Vite proxy (bun run dev in site/). The public

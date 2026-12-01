@@ -1,42 +1,86 @@
-//! `/api/auth`: account sessions backed by D1.
+//! `/api/auth`: Discord sign-in, account sessions, and identity linking.
 //!
 //! The static site only receives opaque cookies. Account state lives in D1
 //! and is provider-neutral: `users` own `identities` and `sessions`, so
-//! several devices can share one account.
+//! several devices and several sign-in methods can share one account. The
+//! OAuth flow is server-side and single-use (see `store`); the browser holds
+//! only the `state` that names its flow.
 
-mod cookies;
+mod cookie;
+mod crypto;
 mod dto;
+mod provider;
 mod store;
 
 use serde::Serialize;
 use uuid::Uuid;
-use worker::{D1Database, Env, Request, Response, Result, RouteContext, console_warn};
+use worker::{
+    D1Database, Request, Response, Result, RouteContext, Url, console_error, console_warn,
+};
 
-use cookies::SameSite;
+use cookie::Cookies;
+use crypto::{pkce_challenge, random_token, sha256};
 use dto::{ErrorBody, OkResponse, SessionResponse, SessionSummary, SessionsResponse};
-use store::LoadedSession;
+use provider::Provider;
+use store::{LinkResult, LoadedSession};
 
-use crate::origin::AllowedOrigin;
+use crate::origin::{AllowedOrigin, Origins};
 use crate::routes::DB_BINDING;
 
-const SESSION_COOKIE: &str = "sekai_session";
-
-/// The auth error envelope: `{"error": code}` with its HTTP status.
-#[derive(Debug, Clone, Copy)]
+/// The auth error envelope: `{"error": code}` with its HTTP status. The OAuth
+/// callbacks report the same codes as `?error=` on the site redirect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AuthError {
+    Unconfigured,
+    Denied,
+    State,
+    Provider,
+    IdentityConflict,
+    LinkRequiresLogin,
     InvalidRequest,
     Unauthorized,
     NotFound,
+    Busy,
 }
 
 impl AuthError {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unconfigured => "unconfigured",
+            Self::Denied => "denied",
+            Self::State => "state",
+            Self::Provider => "provider",
+            Self::IdentityConflict => "identity_conflict",
+            Self::LinkRequiresLogin => "link_requires_login",
+            Self::InvalidRequest => "invalid_request",
+            Self::Unauthorized => "unauthorized",
+            Self::NotFound => "not_found",
+            Self::Busy => "busy",
+        }
+    }
+
+    const fn status(self) -> u16 {
+        match self {
+            Self::Unauthorized => 401,
+            Self::LinkRequiresLogin => 403,
+            Self::NotFound => 404,
+            Self::IdentityConflict => 409,
+            Self::Busy => 503,
+            Self::InvalidRequest
+            | Self::Unconfigured
+            | Self::Denied
+            | Self::State
+            | Self::Provider => 400,
+        }
+    }
+
     fn respond(self) -> Result<Response> {
-        let (status, code) = match self {
-            Self::InvalidRequest => (400, "invalid_request"),
-            Self::Unauthorized => (401, "unauthorized"),
-            Self::NotFound => (404, "not_found"),
-        };
-        json(&ErrorBody { error: code }, status)
+        json(
+            &ErrorBody {
+                error: self.as_str(),
+            },
+            self.status(),
+        )
     }
 }
 
@@ -48,53 +92,49 @@ fn json<T: Serialize>(value: &T, status: u16) -> Result<Response> {
     Ok(response)
 }
 
-fn with_cookie(mut response: Response, cookie: &str) -> Result<Response> {
-    response.headers_mut().append("set-cookie", cookie)?;
+fn with_cookies(mut response: Response, cookies: &[String]) -> Result<Response> {
+    let headers = response.headers_mut();
+    for cookie in cookies {
+        headers.append("set-cookie", cookie)?;
+    }
     Ok(response)
 }
 
-/// Parse `AUTH_COOKIE_SAMESITE`. `None` requires HTTPS; an unusable value
-/// reports `None` so the caller can fall back to Lax with a warning.
-fn parse_same_site(value: &str, secure: bool) -> Option<SameSite> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "" | "lax" => Some(SameSite::Lax),
-        "strict" => Some(SameSite::Strict),
-        "none" if secure => Some(SameSite::None),
-        _ => None,
+fn redirect(location: &str, cookies: &[String]) -> Result<Response> {
+    // `Response::redirect` wraps a runtime-created response whose headers are
+    // immutable, so build the 302 explicitly to attach cookies and Location.
+    let mut response = Response::empty()?.with_status(302);
+    let headers = response.headers_mut();
+    headers.set("location", location)?;
+    headers.set("cache-control", "no-store")?;
+    with_cookies(response, cookies)
+}
+
+fn site_url(origins: &Origins, path: &str) -> String {
+    format!("{}{path}", origins.site())
+}
+
+fn login_redirect(origins: &Origins, code: AuthError, cookies: &[String]) -> Result<Response> {
+    redirect(
+        &site_url(origins, &format!("/login?error={}", code.as_str())),
+        cookies,
+    )
+}
+
+fn account_redirect(
+    origins: &Origins,
+    linked: Option<&str>,
+    error: Option<AuthError>,
+    cookies: &[String],
+) -> Result<Response> {
+    let mut url = Url::parse(&site_url(origins, "/account"))?;
+    if let Some(provider) = linked {
+        url.query_pairs_mut().append_pair("linked", provider);
     }
-}
-
-fn same_site(env: &Env, secure: bool) -> SameSite {
-    let Ok(configured) = env.var("AUTH_COOKIE_SAMESITE") else {
-        return SameSite::Lax;
-    };
-    let configured = configured.to_string();
-    parse_same_site(&configured, secure).unwrap_or_else(|| {
-        console_warn!("AUTH_COOKIE_SAMESITE={configured:?} is not usable here; using Lax");
-        SameSite::Lax
-    })
-}
-
-fn cookie_name(request: &Request) -> Result<String> {
-    Ok(cookies::prefixed_name(
-        cookies::is_secure(request)?,
-        SESSION_COOKIE,
-    ))
-}
-
-fn session_cookie(request: &Request, env: &Env, token: &str, max_age: i64) -> Result<String> {
-    let secure = cookies::is_secure(request)?;
-    Ok(cookies::serialize(
-        &cookies::prefixed_name(secure, SESSION_COOKIE),
-        token,
-        max_age,
-        secure,
-        same_site(env, secure),
-    ))
-}
-
-fn clear_cookie(request: &Request, env: &Env) -> Result<String> {
-    session_cookie(request, env, "", 0)
+    if let Some(code) = error {
+        url.query_pairs_mut().append_pair("error", code.as_str());
+    }
+    redirect(url.as_str(), cookies)
 }
 
 /// The live session behind the request's cookie, with the raw token for
@@ -102,8 +142,9 @@ fn clear_cookie(request: &Request, env: &Env) -> Result<String> {
 async fn current_session(
     request: &Request,
     db: &D1Database,
+    cookies: &Cookies,
 ) -> Result<Option<(String, LoadedSession)>> {
-    let Some(token) = cookies::read(request, &cookie_name(request)?)? else {
+    let Some(token) = cookies.read_session(request)? else {
         return Ok(None);
     };
     Ok(store::load(db, &token, store::now_millis())
@@ -111,11 +152,18 @@ async fn current_session(
         .map(|loaded| (token, loaded)))
 }
 
+/// Reclaim expired sessions and flows; the scheduled trigger calls this so
+/// rows are reclaimed even when no auth traffic runs the opportunistic cleanup.
+pub(crate) async fn reclaim_expired(db: &D1Database) -> Result<()> {
+    store::cleanup(db, store::now_millis()).await
+}
+
 /// `GET /api/auth/session`: the signed-in account, or an anonymous body.
 /// Refreshes the cookie so its lifetime slides with the stored session.
 pub async fn session(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
     let db = ctx.d1(DB_BINDING)?;
-    let Some((token, loaded)) = current_session(&request, &db).await? else {
+    let cookies = Cookies::new(&request, &ctx.env)?;
+    let Some((token, loaded)) = current_session(&request, &db, &cookies).await? else {
         return json(
             &SessionResponse {
                 user: None,
@@ -130,8 +178,7 @@ pub async fn session(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resu
         identity.provider_label = dto::provider_label(&identity.provider).to_owned();
     }
     let remaining = ((loaded.session.expires_at - store::now_millis()) / 1000).max(1);
-    let cookie = session_cookie(&request, &ctx.env, &token, remaining)?;
-    with_cookie(
+    with_cookies(
         json(
             &SessionResponse {
                 user: Some(loaded.user),
@@ -139,7 +186,7 @@ pub async fn session(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resu
             },
             200,
         )?,
-        &cookie,
+        &[cookies.session(&token, remaining)],
     )
 }
 
@@ -149,10 +196,11 @@ pub async fn logout(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resul
         return AuthError::InvalidRequest.respond();
     }
     let db = ctx.d1(DB_BINDING)?;
-    if let Some(token) = cookies::read(&request, &cookie_name(&request)?)? {
+    let cookies = Cookies::new(&request, &ctx.env)?;
+    if let Some(token) = cookies.read_session(&request)? {
         store::delete_by_token(&db, &token).await?;
     }
-    with_cookie(
+    with_cookies(
         json(
             &OkResponse {
                 ok: true,
@@ -160,14 +208,15 @@ pub async fn logout(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resul
             },
             200,
         )?,
-        &clear_cookie(&request, &ctx.env)?,
+        &[cookies.clear_session()],
     )
 }
 
 /// `GET /api/auth/sessions`: every live session of the signed-in account.
 pub async fn sessions(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
     let db = ctx.d1(DB_BINDING)?;
-    let Some((_, loaded)) = current_session(&request, &db).await? else {
+    let cookies = Cookies::new(&request, &ctx.env)?;
+    let Some((_, loaded)) = current_session(&request, &db, &cookies).await? else {
         return AuthError::Unauthorized.respond();
     };
     let rows = store::list_sessions(&db, &loaded.user.id, store::now_millis()).await?;
@@ -187,7 +236,8 @@ pub async fn revoke_session(
         return AuthError::InvalidRequest.respond();
     }
     let db = ctx.d1(DB_BINDING)?;
-    let Some((_, loaded)) = current_session(&request, &db).await? else {
+    let cookies = Cookies::new(&request, &ctx.env)?;
+    let Some((_, loaded)) = current_session(&request, &db, &cookies).await? else {
         return AuthError::Unauthorized.respond();
     };
     let Some(session_id) = ctx.param("id").and_then(|id| Uuid::parse_str(id).ok()) else {
@@ -205,9 +255,193 @@ pub async fn revoke_session(
         200,
     )?;
     if current {
-        return with_cookie(response, &clear_cookie(&request, &ctx.env)?);
+        return with_cookies(response, &[cookies.clear_session()]);
     }
     Ok(response)
+}
+
+/// `GET /api/auth/:provider/start`: begin an OAuth flow. `?mode=link` attaches
+/// the provider to the signed-in account instead of signing in. The flow row
+/// (state hash, PKCE verifier, mode, link target, expiry) lives in D1; the
+/// browser only receives the opaque `state` that names it.
+pub async fn start(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let Some(provider) = ctx.param("provider").and_then(|id| Provider::parse(id)) else {
+        return AuthError::InvalidRequest.respond();
+    };
+    let cookies = Cookies::new(&request, &ctx.env)?;
+    let origins = Origins::from_request(&request, &ctx.env)?;
+    let clear_flow = cookies.clear_flow();
+    let Ok(db) = ctx.d1(DB_BINDING) else {
+        return login_redirect(&origins, AuthError::Unconfigured, &[clear_flow]);
+    };
+    if !provider.is_configured(&ctx.env) {
+        return login_redirect(&origins, AuthError::Unconfigured, &[clear_flow]);
+    }
+
+    let now = store::now_millis();
+    let link_mode = request
+        .url()?
+        .query_pairs()
+        .any(|(key, value)| key == "mode" && value == "link");
+    let mode = if link_mode { "link" } else { "login" };
+
+    // A link flow must survive the provider's cross-site callback, where a
+    // `Strict` session cookie would be withheld; relax it to `Lax` for the
+    // round trip and restore the configured policy at the callback.
+    let (link_user_id, relaxed_session) = if link_mode {
+        let Some((token, loaded)) = current_session(&request, &db, &cookies).await? else {
+            return login_redirect(&origins, AuthError::LinkRequiresLogin, &[clear_flow]);
+        };
+        let remaining = ((loaded.session.expires_at - now) / 1000).max(1);
+        (
+            Some(loaded.user.id),
+            Some(cookies.session_lax(&token, remaining)),
+        )
+    } else {
+        (None, None)
+    };
+
+    let state = random_token(32)?;
+    let verifier = random_token(32)?;
+    let redirect_uri = format!("{}/api/auth/{}/callback", origins.app(), provider.id());
+    // Build the authorize URL before persisting the flow, so a configuration
+    // error cannot leave an orphan row behind.
+    let authorize_url =
+        provider.authorize_url(&ctx.env, &redirect_uri, &state, &pkce_challenge(&verifier))?;
+
+    if let Err(err) = store::cleanup(&db, now).await {
+        console_warn!("auth cleanup failed: {err}");
+    }
+    let flow = store::NewFlow {
+        state_hash: &sha256(&state),
+        provider: provider.id(),
+        code_verifier: &verifier,
+        redirect_uri: &redirect_uri,
+        mode,
+        link_user_id,
+        created_at: now,
+        expires_at: now + store::FLOW_TTL_MS,
+    };
+    if !store::create_flow(&db, &flow).await? {
+        return login_redirect(&origins, AuthError::Busy, &[clear_flow]);
+    }
+
+    let mut set_cookies = vec![cookies.flow(&state, store::FLOW_TTL_MS / 1000)];
+    if let Some(relaxed) = relaxed_session {
+        set_cookies.push(relaxed);
+    }
+    redirect(authorize_url.as_str(), &set_cookies)
+}
+
+/// `GET /api/auth/:provider/callback`: finish an OAuth flow, then sign in or
+/// link the identity.
+pub async fn callback(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let Some(provider) = ctx.param("provider").and_then(|id| Provider::parse(id)) else {
+        return AuthError::InvalidRequest.respond();
+    };
+    let cookies = Cookies::new(&request, &ctx.env)?;
+    let origins = Origins::from_request(&request, &ctx.env)?;
+    let clear_flow = cookies.clear_flow();
+    let Ok(db) = ctx.d1(DB_BINDING) else {
+        return login_redirect(&origins, AuthError::Unconfigured, &[clear_flow]);
+    };
+    if !provider.is_configured(&ctx.env) {
+        return login_redirect(&origins, AuthError::Unconfigured, &[clear_flow]);
+    }
+
+    let url = request.url()?;
+    let query = |key: &str| {
+        url.query_pairs()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.into_owned())
+    };
+    let cookie_state = cookies.read_flow(&request)?;
+
+    if let Some(provider_error) = query("error") {
+        // The user denied (or the provider failed): invalidate the started flow.
+        if let Some(state) = &cookie_state
+            && let Err(err) = store::delete_flow(&db, &sha256(state)).await
+        {
+            console_warn!("failed to invalidate OAuth flow: {err}");
+        }
+        let code = if provider_error == "access_denied" {
+            AuthError::Denied
+        } else {
+            AuthError::Provider
+        };
+        return login_redirect(&origins, code, &[clear_flow]);
+    }
+
+    let Some(code) = query("code") else {
+        return login_redirect(&origins, AuthError::State, &[clear_flow]);
+    };
+    let Some(state) = query("state") else {
+        return login_redirect(&origins, AuthError::State, &[clear_flow]);
+    };
+    let Some(cookie_state) = cookie_state else {
+        return login_redirect(&origins, AuthError::State, &[clear_flow]);
+    };
+    if state != cookie_state {
+        return login_redirect(&origins, AuthError::State, &[clear_flow]);
+    }
+
+    let now = store::now_millis();
+    let Some(flow) = store::consume_flow(&db, &sha256(&state), provider.id(), now).await? else {
+        return login_redirect(&origins, AuthError::State, &[clear_flow]);
+    };
+
+    let profile = match provider
+        .fetch_profile(&ctx.env, &code, &flow.redirect_uri, &flow.code_verifier)
+        .await
+    {
+        Ok(profile) => profile,
+        Err(err) => {
+            console_error!("oauth callback failed for {}: {err}", provider.id());
+            return login_redirect(&origins, AuthError::Provider, &[clear_flow]);
+        }
+    };
+
+    if let Err(err) = store::cleanup(&db, now).await {
+        console_warn!("auth cleanup failed: {err}");
+    }
+
+    if flow.mode == "link" {
+        // The link target is server-side, but the account must still be signed
+        // in as that user when the flow completes.
+        let Some((token, loaded)) = current_session(&request, &db, &cookies).await? else {
+            return login_redirect(&origins, AuthError::LinkRequiresLogin, &[clear_flow]);
+        };
+        if flow.link_user_id != Some(loaded.user.id) {
+            return login_redirect(&origins, AuthError::LinkRequiresLogin, &[clear_flow]);
+        }
+        // Restore the configured session policy after the relaxed link cookie.
+        let remaining = ((loaded.session.expires_at - now) / 1000).max(1);
+        let restore = cookies.session(&token, remaining);
+        return match store::link_identity(&db, &loaded.user.id, provider.id(), &profile).await? {
+            LinkResult::Conflict => account_redirect(
+                &origins,
+                None,
+                Some(AuthError::IdentityConflict),
+                &[clear_flow, restore],
+            ),
+            LinkResult::Linked => {
+                account_redirect(&origins, Some(provider.id()), None, &[clear_flow, restore])
+            }
+        };
+    }
+
+    let user_id = store::sign_in(&db, provider.id(), &profile).await?;
+    let session = store::create_session(
+        &db,
+        user_id,
+        request.headers().get("user-agent")?.as_deref(),
+    )
+    .await?;
+    let max_age = (session.expires_at - now) / 1000;
+    redirect(
+        &site_url(&origins, "/account"),
+        &[clear_flow, cookies.session(&session.token, max_age)],
+    )
 }
 
 #[cfg(test)]
@@ -215,17 +449,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_trimmed_case_insensitive_same_site_policy() {
-        assert_eq!(parse_same_site("", true), Some(SameSite::Lax));
-        assert_eq!(parse_same_site(" Lax\n", true), Some(SameSite::Lax));
-        assert_eq!(parse_same_site("STRICT ", true), Some(SameSite::Strict));
-        assert_eq!(parse_same_site(" none\t", true), Some(SameSite::None));
-    }
-
-    #[test]
-    fn rejects_unusable_same_site_values() {
-        // Browsers reject SameSite=None without Secure.
-        assert_eq!(parse_same_site("none", false), None);
-        assert_eq!(parse_same_site("laxx", true), None);
+    fn maps_expected_error_statuses() {
+        assert_eq!(AuthError::Unauthorized.status(), 401);
+        assert_eq!(AuthError::LinkRequiresLogin.status(), 403);
+        assert_eq!(AuthError::NotFound.status(), 404);
+        assert_eq!(AuthError::InvalidRequest.status(), 400);
+        assert_eq!(AuthError::IdentityConflict.status(), 409);
+        assert_eq!(AuthError::Busy.status(), 503);
     }
 }

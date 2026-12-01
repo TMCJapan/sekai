@@ -13,6 +13,10 @@ use worker::Router;
 
 use crate::origin::AllowedOrigin;
 
+/// Reclaim expired account sessions and OAuth flows; the scheduled trigger
+/// calls this between auth traffic so rows do not accumulate indefinitely.
+pub(crate) use auth::reclaim_expired;
+
 /// The D1 binding declared in `wrangler.toml`: the repository registry
 /// (ADR-0044) and the account state behind `/api/auth` share one database.
 pub(crate) const DB_BINDING: &str = "DB";
@@ -44,4 +48,6 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         .post_async("/api/auth/logout", auth::logout)
         .get_async("/api/auth/sessions", auth::sessions)
         .delete_async("/api/auth/sessions/:id", auth::revoke_session)
+        .get_async("/api/auth/:provider/start", auth::start)
+        .get_async("/api/auth/:provider/callback", auth::callback)
 }
