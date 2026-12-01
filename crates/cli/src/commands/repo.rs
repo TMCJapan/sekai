@@ -1,39 +1,46 @@
 //! Repo subcommand execution, DTOs, and output rendering.
 
-use anyhow::Context as _;
+use std::path::Path;
+
+use anyhow::{Context as _, bail};
 use reqwest::Url;
+use sekai_app::SekaiStoreOpener as _;
+use sekai_storage_local::LocalStore;
+use sekai_storage_local::config::ConfigKey;
 use sekai_util::{RepoAddress, RepoName};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::RepoCommand;
+use crate::cli::{RepoAddressArg, RepoCommand};
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
 
-pub async fn run(action: &RepoCommand, style: Styler) -> anyhow::Result<()> {
+pub async fn run(store: &str, action: &RepoCommand, style: Styler) -> anyhow::Result<()> {
     match action {
         RepoCommand::Create {
             address,
             description,
             remote,
             json,
-        } => create(address, description.as_deref(), remote, *json, style).await,
+        } => create(store, address, description.as_deref(), remote, *json, style).await,
         RepoCommand::List {
             organization,
             remote,
             limit,
             json,
-        } => list(organization.as_ref(), remote, *limit, *json, style).await,
+        } => list(store, organization.as_ref(), remote, *limit, *json, style).await,
     }
 }
 
 async fn create(
-    address: &RepoAddress,
+    store: &str,
+    address: &RepoAddressArg,
     description: Option<&str>,
     remote: &Url,
     json: bool,
     style: Styler,
 ) -> anyhow::Result<()> {
+    let address = resolve_address(store, address).await?;
     let request = CreateRepoRequest {
         organization: address.organization().as_str(),
         name: address.name().as_str(),
@@ -66,19 +73,73 @@ async fn create(
     Ok(())
 }
 
+/// Resolve a bare repository name against the configured `user.name`.
+/// An explicit `organization/name` never reads the store.
+async fn resolve_address(store: &str, address: &RepoAddressArg) -> anyhow::Result<RepoAddress> {
+    let name = match address {
+        RepoAddressArg::Address(address) => return Ok(address.clone()),
+        RepoAddressArg::Name(name) => name,
+    };
+    let Some(user_name) = configured_user_name(store).await? else {
+        bail!(
+            "repository address {name} names no organization and config key 'user.name' is not set; \
+             run `sekai config user.name <name>` or spell the address as organization/name"
+        );
+    };
+    Ok(RepoAddress::new(
+        configured_organization(&user_name)?,
+        name.clone(),
+    ))
+}
+
+/// The store's `user.name`, or `None` when no store or key exists.
+async fn configured_user_name(store: &str) -> anyhow::Result<Option<String>> {
+    // Keep explicit repository operations store-free: only a bare name or
+    // an unrestricted listing needs the configured identity.
+    if !sekai_storage_local::local_store_exists(store) && !Path::new(store).is_file() {
+        return Ok(None);
+    }
+    let opened = LocalStore::open(store)
+        .await
+        .with_context(|| format!("open of {store} failed"))?;
+    let config = opened
+        .read_config()
+        .with_context(|| format!("config read for {store} failed"))?;
+    Ok(config.get(ConfigKey::UserName).map(str::to_owned))
+}
+
+/// Validate `user.name` as the organization component of an address.
+fn configured_organization(user_name: &str) -> anyhow::Result<RepoName> {
+    RepoName::parse(user_name).with_context(|| {
+        format!(
+            "configured user.name {user_name:?} is not a valid organization; \
+             set it with `sekai config user.name <name>`"
+        )
+    })
+}
+
 /// List repositories, optionally filtered by organization. The API
 /// contract carries only the organization filter; `--limit` caps the
 /// answer locally until the collection endpoint grows pagination
-/// (ADR-0043).
+/// (ADR-0043). Without an explicit organization, the configured
+/// `user.name` limits the listing to the user's repositories.
 async fn list(
+    store: &str,
     organization: Option<&RepoName>,
     remote: &Url,
     limit: usize,
     json: bool,
     style: Styler,
 ) -> anyhow::Result<()> {
+    let organization = match organization {
+        Some(organization) => Some(organization.clone()),
+        None => configured_user_name(store)
+            .await?
+            .map(|user_name| configured_organization(&user_name))
+            .transpose()?,
+    };
     let mut endpoint = repos_endpoint(remote)?;
-    if let Some(organization) = organization {
+    if let Some(organization) = &organization {
         endpoint
             .query_pairs_mut()
             .append_pair("organization", organization.as_str());

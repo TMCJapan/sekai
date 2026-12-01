@@ -79,6 +79,31 @@ fn sekai(args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// An initialized temp store with `user.name` configured, plus its path.
+fn store_with_user(name: &str) -> (tempfile::TempDir, String) {
+    let guard = tempfile::Builder::new()
+        .prefix("sekai-cli-repo-")
+        .tempdir()
+        .unwrap();
+    let store = guard.path().join("store");
+    let store = store
+        .to_str()
+        .expect("temporary store path is UTF-8")
+        .to_owned();
+    for args in [
+        vec!["--store", store.as_str(), "init"],
+        vec!["--store", store.as_str(), "config", "user.name", name],
+    ] {
+        let output = sekai(&args);
+        assert!(
+            output.status.success(),
+            "sekai {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    (guard, store)
+}
+
 fn stdout(output: &Output) -> &str {
     assert!(
         output.status.success(),
@@ -115,6 +140,79 @@ fn creates_a_repository_over_http() {
         captured.body,
         r#"{"organization":"my-org","name":"my-project","description":"My new repository"}"#
     );
+}
+
+#[test]
+fn a_bare_name_uses_the_configured_user_name() {
+    let (_guard, store) = store_with_user("alice");
+    let (url, server) = mock_remote(
+        201,
+        r#"{"organization":"alice","name":"my-project","description":null,"created":true}"#,
+    );
+    let output = sekai(&[
+        "--store",
+        &store,
+        "repo",
+        "create",
+        "my-project",
+        "--remote",
+        &url,
+        "--json",
+    ]);
+    assert_eq!(
+        stdout(&output),
+        "{\"command\":\"repo\",\"status\":\"ok\",\"result\":{\"organization\":\"alice\",\"name\":\"my-project\",\"description\":null,\"created\":true}}\n"
+    );
+    let captured = server.join().unwrap();
+    assert_eq!(captured.request_line, "POST /v1/repos HTTP/1.1");
+    assert_eq!(
+        captured.body,
+        r#"{"organization":"alice","name":"my-project"}"#
+    );
+}
+
+#[test]
+fn a_bare_name_without_user_name_fails() {
+    let guard = tempfile::tempdir().unwrap();
+    let store = guard.path().join("missing-store");
+    let store = store.to_str().expect("temporary store path is UTF-8");
+    let output = sekai(&[
+        "--store",
+        store,
+        "repo",
+        "create",
+        "my-project",
+        "--remote",
+        "http://localhost:8787",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["command"], "repo");
+    assert_eq!(envelope["status"], "error");
+    let error = envelope["error"].as_str().unwrap();
+    assert!(error.contains("user.name"), "{error}");
+    assert!(error.contains("organization/name"), "{error}");
+}
+
+#[test]
+fn an_invalid_configured_user_name_fails_a_bare_create() {
+    let (_guard, store) = store_with_user("not a name");
+    let output = sekai(&[
+        "--store",
+        &store,
+        "repo",
+        "create",
+        "my-project",
+        "--remote",
+        "http://localhost:8787",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let error = envelope["error"].as_str().unwrap();
+    assert!(error.contains("configured user.name"), "{error}");
+    assert!(error.contains("not a valid organization"), "{error}");
 }
 
 #[test]
@@ -206,6 +304,43 @@ fn lists_repositories_over_http() {
 }
 
 #[test]
+fn lists_the_configured_users_repositories_by_default() {
+    let (_guard, store) = store_with_user("alice");
+    let body = r#"[{"organization":"alice","name":"alpha","description":null}]"#;
+    let (url, server) = mock_remote(200, body);
+    let output = sekai(&[
+        "--store", &store, "repo", "list", "--remote", &url, "--json",
+    ]);
+    assert_eq!(
+        stdout(&output),
+        format!("{{\"command\":\"repo\",\"status\":\"ok\",\"result\":{body}}}\n")
+    );
+    let captured = server.join().unwrap();
+    assert_eq!(
+        captured.request_line,
+        "GET /v1/repos?organization=alice HTTP/1.1"
+    );
+}
+
+#[test]
+fn an_explicit_organization_overrides_the_configured_user_name() {
+    let (_guard, store) = store_with_user("alice");
+    let (url, server) = mock_remote(200, "[]");
+    let output = sekai(&[
+        "--store", &store, "repo", "list", "my-org", "--remote", &url, "--json",
+    ]);
+    assert_eq!(
+        stdout(&output),
+        "{\"command\":\"repo\",\"status\":\"ok\",\"result\":[]}\n"
+    );
+    let captured = server.join().unwrap();
+    assert_eq!(
+        captured.request_line,
+        "GET /v1/repos?organization=my-org HTTP/1.1"
+    );
+}
+
+#[test]
 fn filters_by_organization_and_limits_the_listing() {
     let (url, server) = mock_remote(
         200,
@@ -279,14 +414,6 @@ fn an_unreachable_remote_fails_a_listing() {
 #[test]
 fn usage_errors_exit_two() {
     for args in [
-        // Both address parts are required.
-        vec![
-            "repo",
-            "create",
-            "my-project",
-            "--remote",
-            "http://localhost:8787",
-        ],
         // The remote is required.
         vec!["repo", "create", "my-org/my-project"],
         // The list remote is required too, and its organization must be

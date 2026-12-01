@@ -7,8 +7,8 @@ use sekai_app::{Dimension, Rect, Revision};
 use sekai_cli::{
     cli::{
         BranchArgs, CacheCommand, Cli, Command, ConfigArgs, DiffArgs, InlineSelection,
-        OnMissingBlob, OnMissingFile, RegionSpec, RepoCommand, ScopeCommand, Selection, TimingArgs,
-        WorktreeCommand,
+        OnMissingBlob, OnMissingFile, RegionSpec, RepoAddressArg, RepoCommand, ScopeCommand,
+        Selection, TimingArgs, WorktreeCommand,
     },
     style::ColorChoice,
 };
@@ -1229,10 +1229,31 @@ fn parses_repo_create() {
         panic!("unexpected command: {:?}", cli.command);
     };
     assert_eq!(address.to_string(), "my-org/my-project");
+    assert!(matches!(address, RepoAddressArg::Address(_)));
     assert_eq!(description.as_deref(), Some("My new repository"));
     assert_eq!(remote.as_str(), "http://localhost:8787/");
     assert_eq!(cli.command.name(), "repo");
     assert!(cli.command.output_json());
+
+    // A bare name parses too; the run resolves it against user.name.
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "repo",
+        "create",
+        "my-project",
+        "--remote",
+        "http://localhost:8787",
+    ])
+    .expect("a bare repo name parses");
+    assert!(matches!(
+        &cli.command,
+        Command::Repo {
+            action: RepoCommand::Create {
+                address: RepoAddressArg::Name(name),
+                ..
+            }
+        } if name.as_str() == "my-project"
+    ));
 
     // The description is optional; --description spells -d.
     let cli = Cli::try_parse_from([
@@ -1255,21 +1276,20 @@ fn parses_repo_create() {
     assert!(!cli.command.output_json());
 
     for args in [
-        // Both address parts are required: there is no default organization.
-        vec![
-            "sekai",
-            "repo",
-            "create",
-            "my-project",
-            "--remote",
-            "http://h",
-        ],
         vec!["sekai", "repo", "create", "a/b/c", "--remote", "http://h"],
         vec![
             "sekai",
             "repo",
             "create",
             "my-org/my project",
+            "--remote",
+            "http://h",
+        ],
+        vec![
+            "sekai",
+            "repo",
+            "create",
+            "my project",
             "--remote",
             "http://h",
         ],

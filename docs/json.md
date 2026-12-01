@@ -468,22 +468,25 @@ input and always print in their canonical lowercase spelling.
 
 ### `repo`
 
-Create (`repo create <organization/name> --remote <URL> [-d <text>]`)
-returns the repository record the remote reports:
+Create (`repo create <organization/name> --remote <URL> [-d <text>]`, or
+`repo create <name> --remote <URL>`) returns the repository record the
+remote reports:
 
 ```jsonc
 {"organization": "my-org", "name": "my-project", "description": "My new repository", "created": true}
 ```
 
-`description` is `null` when none was given. `created` is `true` when
-this run created the repository and `false` when it already existed
-(idempotent, like `git init`). An existing repository keeps its stored
-description; descriptions longer than 1024 bytes are rejected with 422
+A bare `<name>` is interpreted as `<user.name>/<name>`, with `user.name`
+read from the store named by `--store` (ADR-0042). `description` is
+`null` when none was given. `created` is `true` when this run created the
+repository and `false` when it already existed (idempotent, like
+`git init`). An existing repository keeps its stored description;
+descriptions longer than 1024 bytes are rejected with 422
 `invalid_description`. A remote rejection (non-2xx) is a runtime error
-envelope
-carrying the remote's `{"code", "message"}` body; an address outside the
-`organization/name` grammar or a remote URL that is not http(s) is a
-usage error (exit 2).
+envelope carrying the remote's `{"code", "message"}` body; an address
+outside the grammar or a remote URL that is not http(s) is a usage error
+(exit 2). A bare name with no configured `user.name` is a runtime error
+(exit 1) naming the missing key.
 
 List (`repo list [ORGANIZATION] --remote <URL> [-L <int>]`) returns an
 array of repository summaries in the remote's listing order:
@@ -494,11 +497,13 @@ array of repository summaries in the remote's listing order:
 ```
 
 `description` is `null` when none was given. `--limit` caps the array
-(default 30; `0` keeps every row), and the organization filter is
-optional. Like `create`, a remote rejection is a runtime error envelope
-and malformed arguments are usage errors (exit 2). The remote worker
-returns stored repositories in address order, optionally filtered by
-organization (ADR-0043, ADR-0044).
+(default 30; `0` keeps every row). An explicit organization filters the
+listing; omitting it filters by the configured `user.name`, or lists
+every organization when `user.name` is unset (ADR-0043). Like `create`,
+a remote rejection is a runtime error envelope and malformed arguments
+are usage errors (exit 2). The remote worker returns stored repositories
+in address order, optionally filtered by organization (ADR-0043,
+ADR-0044).
 
 ## Compatibility promise
 
