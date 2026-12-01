@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-27
+- Updated: 2026-12-01
 
 ## Context
 
@@ -14,6 +15,8 @@ listing hosted repositories, shaped after `gh repo list`. Constraints:
   contain real records yet.
 - The management surface spells the namespace `organization`, not
   ADR-0041's `{owner}` (ADR-0042); listing follows that spelling.
+- ADR-0040's store config holds `user.name`, so the CLI can filter by the
+  user's own namespace when no organization is named.
 - Adding an operation changes the `repo` JSON payload contract
   (`docs/json.md` process), which needs an ADR.
 
@@ -25,10 +28,14 @@ listing hosted repositories, shaped after `gh repo list`. Constraints:
 
 - The optional positional organization filters the listing. It validates
   at parse time through `sekai_util::RepoName` (the shared name grammar
-  from ADR-0042) and travels as `?organization=<name>`.
+  from ADR-0042) and travels as `?organization=<name>`. When omitted, the
+  store-scoped `user.name` (ADR-0040) supplies the filter; with no
+  configured name the listing stays unfiltered. An explicit organization
+  always wins.
 - `--remote` is required and http(s)-only, exactly as for `repo create`.
-  No local store is opened. `ls` is a visible alias for `list`, following
-  `gh repo ls`.
+  An explicit organization opens no local store; an omitted one reads
+  `user.name` from the store named by `--store`. `ls` is a visible alias
+  for `list`, following `gh repo ls`.
 - `-L`/`--limit` caps the listing. The default is 30; `0` lists every
   returned repository, matching `gh repo list`.
 - `--json` emits the standard envelope with command `repo`; the result
@@ -57,6 +64,9 @@ until the `remote` crate's codec lands.
 
 - `sekai repo list` is curl-debuggable end to end now and returns no
   rows until storage exists, matching the stubbed creation behavior.
+- Omitting the organization narrows the listing to the configured
+  `user.name`; with the key unset (or the store missing) the previous
+  unfiltered behavior remains.
 - The CLI fetches the whole collection before applying `--limit`; this
   is acceptable while the API cannot return large collections and must
   become server-side pagination with the storage backend.

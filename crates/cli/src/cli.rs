@@ -425,19 +425,19 @@ impl CacheCommand {
 /// Hosted-repository operations (ADR-0041, ADR-0042).
 ///
 /// The remote is a sekai HTTP API server - the Cloudflare worker today,
-/// a self-hosted `sekai serve` later - named by its base URL. No local
-/// store is involved: like `gh repo create`, these run outside any
-/// repository.
+/// a self-hosted `sekai serve` later - named by its base URL. An explicit
+/// `organization/name` needs no local store; a bare name, or a listing
+/// without an organization, reads `user.name` from the store named by
+/// `--store` (ADR-0042, ADR-0043).
 #[derive(Debug, Subcommand)]
 pub enum RepoCommand {
     /// Create a repository on the remote (like `gh repo create`).
     Create {
-        /// Repository address, `organization/name`. Both parts are
-        /// required: sekai has no accounts, so there is no default
-        /// organization. Each part is 1-255 bytes of ASCII alphanumerics
-        /// plus ".", "_", "-".
-        #[arg(value_name = "ORGANIZATION/NAME")]
-        address: RepoAddress,
+        /// Repository address: `organization/name`, or a bare `name` to
+        /// create under the configured `user.name`. Each part is 1-255
+        /// bytes of ASCII alphanumerics plus ".", "_", "-".
+        #[arg(value_name = "NAME|ORGANIZATION/NAME")]
+        address: RepoAddressArg,
         /// Description of the repository.
         #[arg(long, short = 'd', value_name = "TEXT")]
         description: Option<String>,
@@ -451,8 +451,9 @@ pub enum RepoCommand {
     /// List repositories on the remote (like `gh repo list`).
     #[command(visible_alias = "ls")]
     List {
-        /// Organization whose repositories to list. Omit to list every
-        /// organization.
+        /// Organization whose repositories to list. Omit to use the
+        /// configured `user.name`, or to list every organization when it
+        /// is unset.
         #[arg(value_name = "ORGANIZATION")]
         organization: Option<RepoName>,
         /// Base URL of the sekai remote, e.g. `http://localhost:8787`.
@@ -473,6 +474,43 @@ impl RepoCommand {
     pub const fn output_json(&self) -> bool {
         match self {
             Self::Create { json, .. } | Self::List { json, .. } => *json,
+        }
+    }
+}
+
+/// A repository argument as typed on the command line: a full
+/// `organization/name` address, or a bare name whose organization comes
+/// from the configured `user.name` (ADR-0042).
+#[derive(Debug, Clone)]
+pub enum RepoAddressArg {
+    /// Both address parts are spelled explicitly.
+    Address(RepoAddress),
+    /// Bare repository name; `sekai config user.name` supplies the
+    /// organization.
+    Name(RepoName),
+}
+
+impl std::fmt::Display for RepoAddressArg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Address(address) => address.fmt(f),
+            Self::Name(name) => name.fmt(f),
+        }
+    }
+}
+
+impl std::str::FromStr for RepoAddressArg {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        if raw.contains('/') {
+            RepoAddress::parse(raw)
+                .map(Self::Address)
+                .map_err(|err| err.to_string())
+        } else {
+            RepoName::parse(raw)
+                .map(Self::Name)
+                .map_err(|err| err.to_string())
         }
     }
 }
