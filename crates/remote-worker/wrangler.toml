@@ -4,3 +4,12 @@ compatibility_date = "2026-10-02"
 
 [build]
 command = "cargo install -q worker-build@^0.9 && worker-build --release"
+
+# Repository registry queried by `POST /v1/repos` (ADR-0044). Run
+# `wrangler d1 create sekai-remote` and replace the placeholder id before
+# deploying; local development only needs the binding name.
+[[d1_databases]]
+binding = "DB"
+database_name = "sekai-remote"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"

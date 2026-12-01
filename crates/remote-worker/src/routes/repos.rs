@@ -1,17 +1,54 @@
-//! Repository endpoints under `/v1/repos` (ADR-0041, ADR-0042).
+//! Repository endpoints under `/v1/repos` (ADR-0041, ADR-0042, ADR-0043).
 //!
-//! Creation validates and logs the request but runs no storage yet:
-//! the init is a TODO until a wasm storage backend is bound. The wire
-//! DTOs live here until the `remote` crate's codec lands (ADR-0042).
+//! Creation validates the address and records it in the D1 repository
+//! registry bound as `DB` (ADR-0044). Every repository gets an immutable
+//! UUID v7 primary key, stored as a 16-byte BLOB and kept internal, so a
+//! future rename or transfer can change the `organization/name` address
+//! without changing its identity. Re-creating an existing repository is
+//! idempotent and reports `created: false`; listing reads the registry in
+//! address order.
 
 use sekai_util::RepoName;
 use serde::{Deserialize, Serialize};
-use worker::{Request, Response, Result, RouteContext, console_log};
+use uuid::Uuid;
+use worker::{D1Type, Env, Request, Response, Result, RouteContext, console_error, console_log};
 
 use crate::error::ApiError;
 
-/// `POST /v1/repos` request body (ADR-0042). The description is optional;
-/// an absent one reads as `None`.
+/// The D1 binding declared in `wrangler.toml`.
+const DB_BINDING: &str = "DB";
+
+/// A returned row means this call inserted the repository; a conflict
+/// returns none, which keeps the stored record - and its internal id -
+/// untouched.
+const INSERT_REPO: &str = "\
+INSERT INTO repositories (id, organization, name, description)
+VALUES (?1, ?2, ?3, ?4)
+ON CONFLICT (organization, name) DO NOTHING
+RETURNING organization, name, description";
+
+const SELECT_REPO: &str = "\
+SELECT organization, name, description
+FROM repositories
+WHERE organization = ?1 AND name = ?2";
+
+const SELECT_REPOS: &str = "\
+SELECT organization, name, description
+FROM repositories
+ORDER BY organization, name";
+
+const SELECT_REPOS_BY_ORGANIZATION: &str = "\
+SELECT organization, name, description
+FROM repositories
+WHERE organization = ?1
+ORDER BY organization, name";
+
+/// Longest accepted repository description, in bytes. The cap keeps the
+/// stored row far below D1's per-row and per-statement limits.
+const MAX_DESCRIPTION_BYTES: usize = 1024;
+
+/// `POST /v1/repos` request body (ADR-0042). The description is optional,
+/// capped at [`MAX_DESCRIPTION_BYTES`], and an absent one reads as `None`.
 #[derive(Deserialize)]
 struct CreateRepo {
     organization: String,
@@ -20,7 +57,8 @@ struct CreateRepo {
     description: Option<String>,
 }
 
-/// The repository record a successful creation reports.
+/// The repository record a successful creation reports. The immutable
+/// id stays internal and never appears on the wire.
 #[derive(Serialize)]
 struct RepoRecord {
     organization: String,
@@ -29,34 +67,58 @@ struct RepoRecord {
     created: bool,
 }
 
-/// One repository in a `GET /v1/repos` listing (ADR-0043). Unlike
-/// [`RepoRecord`], it carries no create-only `created` flag.
-#[derive(Serialize)]
-struct RepoSummary {
+/// A row of the `repositories` table, which is also the wire shape of
+/// one repository in a `GET /v1/repos` listing (ADR-0043).
+#[derive(Deserialize, Serialize)]
+struct RepoRow {
     organization: String,
     name: String,
     description: Option<String>,
 }
 
 /// List hosted repositories, optionally filtered by `?organization=`.
-/// Every received request is logged so receipt is verifiable while the
-/// storage side is still stubbed.
-pub async fn list(req: Request, _ctx: RouteContext<()>) -> Result<Response> {
+/// Records are returned in address order.
+pub async fn list(req: Request, ctx: RouteContext<()>) -> Result<Response> {
     let organization = req
         .url()?
         .query_pairs()
         .find_map(|(key, value)| (key == "organization").then(|| value.into_owned()));
     console_log!("GET /v1/repos: organization={organization:?}");
-    // TODO: enumerate hosted repositories through a wasm storage backend,
-    // honoring the organization filter and returning records in address
-    // order. Until then the listing is empty.
-    let repositories: Vec<RepoSummary> = Vec::new();
+    let repositories = match list_repos(&ctx.env, organization.as_deref()).await {
+        Ok(repositories) => repositories,
+        Err(err) => return err.respond(500),
+    };
     Response::from_json(&repositories)
 }
 
-/// Create a repository. Every received request is logged so receipt is
-/// verifiable while the storage side is still stubbed.
-pub async fn create(mut req: Request, _ctx: RouteContext<()>) -> Result<Response> {
+async fn list_repos(
+    env: &Env,
+    organization: Option<&str>,
+) -> std::result::Result<Vec<RepoRow>, ApiError> {
+    let db = env.d1(DB_BINDING).map_err(storage_error)?;
+    let query = match organization {
+        Some(_) => SELECT_REPOS_BY_ORGANIZATION,
+        None => SELECT_REPOS,
+    };
+    let statement = db.prepare(query);
+    let statement = match organization {
+        Some(organization) => statement
+            .bind_refs(&[D1Type::Text(organization)])
+            .map_err(storage_error)?,
+        None => statement,
+    };
+    statement
+        .all()
+        .await
+        .map_err(storage_error)?
+        .results::<RepoRow>()
+        .map_err(storage_error)
+}
+
+/// Create a repository. The explicit init is idempotent (ADR-0026): a
+/// second request leaves the stored record intact and reports
+/// `created: false`.
+pub async fn create(mut req: Request, ctx: RouteContext<()>) -> Result<Response> {
     let body: CreateRepo = match req.json().await {
         Ok(body) => body,
         Err(err) => {
@@ -67,32 +129,107 @@ pub async fn create(mut req: Request, _ctx: RouteContext<()>) -> Result<Response
             .respond(400);
         }
     };
+    let (organization, name) = match validate_names(&body.organization, &body.name) {
+        Ok(names) => names,
+        Err(err) => return err.respond(422),
+    };
+    let description = body.description.as_deref();
+    if let Err(err) = validate_description(description) {
+        return err.respond(422);
+    }
     console_log!(
         "POST /v1/repos: organization={:?} name={:?} description={:?}",
         body.organization,
         body.name,
         body.description
     );
-    let (organization, name) = match validate_names(&body.organization, &body.name) {
-        Ok(names) => names,
-        Err(err) => return err.respond(422),
-    };
-    // TODO: run the explicit init (ADR-0026) through a wasm storage
-    // backend bound to this worker, idempotently, and report
-    // `created: false` for an existing repository. Until then the
-    // request is only logged and acknowledged.
-    let record = RepoRecord {
-        organization: organization.as_str().to_owned(),
-        name: name.as_str().to_owned(),
-        description: body.description,
-        created: true,
+    let record = match record_repo(&ctx.env, &organization, &name, description).await {
+        Ok(record) => record,
+        Err(err) => return err.respond(500),
     };
     Ok(Response::from_json(&record)?.with_status(201))
 }
 
+/// Insert the repository and read the stored record back in one batch.
+/// The insert reports a row only when it created the repository, so an
+/// existing address returns its original row instead.
+async fn record_repo(
+    env: &Env,
+    organization: &RepoName,
+    name: &RepoName,
+    description: Option<&str>,
+) -> std::result::Result<RepoRecord, ApiError> {
+    let db = env.d1(DB_BINDING).map_err(storage_error)?;
+    let id = new_repository_id();
+    let insert = db
+        .prepare(INSERT_REPO)
+        .bind_refs(&[
+            D1Type::Blob(id.as_bytes()),
+            D1Type::Text(organization.as_str()),
+            D1Type::Text(name.as_str()),
+            description.map_or(D1Type::Null, D1Type::Text),
+        ])
+        .map_err(storage_error)?;
+    let select = db
+        .prepare(SELECT_REPO)
+        .bind_refs(&[
+            D1Type::Text(organization.as_str()),
+            D1Type::Text(name.as_str()),
+        ])
+        .map_err(storage_error)?;
+    let results = db
+        .batch(vec![insert, select])
+        .await
+        .map_err(storage_error)?;
+    let [inserted, selected] =
+        <[worker::D1Result; 2]>::try_from(results).map_err(|_| storage_failure())?;
+
+    let created = !inserted
+        .results::<RepoRow>()
+        .map_err(storage_error)?
+        .is_empty();
+    let row = selected
+        .results::<RepoRow>()
+        .map_err(storage_error)?
+        .into_iter()
+        .next()
+        .ok_or_else(storage_failure)?;
+    Ok(RepoRecord {
+        organization: row.organization,
+        name: row.name,
+        description: row.description,
+        created,
+    })
+}
+
+/// Generate the repository's immutable identity. UUID v7 embeds the
+/// current time, so ids sort roughly by creation time while random
+/// payload bits keep them unique without database coordination. The id
+/// is an internal key only; no response exposes it.
+fn new_repository_id() -> Uuid {
+    Uuid::now_v7()
+}
+
+fn storage_error(err: impl std::fmt::Display) -> ApiError {
+    console_error!("repository storage failed: {err}");
+    ApiError {
+        code: "storage_error",
+        message: "repository storage failed".to_owned(),
+    }
+}
+
+/// A malformed batch response is a storage failure too; D1 always answers
+/// one result per statement.
+fn storage_failure() -> ApiError {
+    storage_error("D1 batch returned an unexpected result count")
+}
+
 /// Check both address components before any state is touched. The CLI
 /// validates the same grammar at parse time (`sekai_util::RepoName`).
-fn validate_names(organization: &str, name: &str) -> Result<(RepoName, RepoName), ApiError> {
+fn validate_names(
+    organization: &str,
+    name: &str,
+) -> std::result::Result<(RepoName, RepoName), ApiError> {
     let organization = RepoName::parse(organization).map_err(|err| ApiError {
         code: "invalid_name",
         message: format!("invalid organization: {err}"),
@@ -102,6 +239,19 @@ fn validate_names(organization: &str, name: &str) -> Result<(RepoName, RepoName)
         message: format!("invalid repository name: {err}"),
     })?;
     Ok((organization, name))
+}
+
+/// Reject an oversized description before it is logged or stored. The cap
+/// is byte-based like the address components and comfortably below D1's
+/// limits.
+fn validate_description(description: Option<&str>) -> std::result::Result<(), ApiError> {
+    if description.is_some_and(|description| description.len() > MAX_DESCRIPTION_BYTES) {
+        return Err(ApiError {
+            code: "invalid_description",
+            message: format!("description exceeds {MAX_DESCRIPTION_BYTES} bytes"),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -126,6 +276,30 @@ mod tests {
     }
 
     #[test]
+    fn generates_uuid_v7_ids() {
+        let id = new_repository_id();
+        assert_eq!(id.get_version_num(), 7);
+        assert_eq!(id.as_bytes().len(), 16);
+    }
+
+    #[test]
+    fn reads_stored_repo_rows() {
+        let row: RepoRow = serde_json::from_str(
+            r#"{"organization":"my-org","name":"my-project","description":null}"#,
+        )
+        .unwrap();
+        assert_eq!(row.organization, "my-org");
+        assert_eq!(row.name, "my-project");
+        assert_eq!(row.description, None);
+
+        let row: RepoRow = serde_json::from_str(
+            r#"{"organization":"my-org","name":"my-project","description":"held"}"#,
+        )
+        .unwrap();
+        assert_eq!(row.description.as_deref(), Some("held"));
+    }
+
+    #[test]
     fn renders_repo_record() {
         let record = RepoRecord {
             organization: "my-org".to_owned(),
@@ -141,23 +315,23 @@ mod tests {
             organization: "my-org".to_owned(),
             name: "my-project".to_owned(),
             description: None,
-            created: true,
+            created: false,
         };
         assert_eq!(
             serde_json::to_string(&record).unwrap(),
-            r#"{"organization":"my-org","name":"my-project","description":null,"created":true}"#
+            r#"{"organization":"my-org","name":"my-project","description":null,"created":false}"#
         );
     }
 
     #[test]
-    fn renders_repo_summary() {
-        let summary = RepoSummary {
+    fn renders_repo_row() {
+        let row = RepoRow {
             organization: "my-org".to_owned(),
             name: "my-project".to_owned(),
             description: Some("My new repository".to_owned()),
         };
         assert_eq!(
-            serde_json::to_string(&summary).unwrap(),
+            serde_json::to_string(&row).unwrap(),
             r#"{"organization":"my-org","name":"my-project","description":"My new repository"}"#
         );
     }
@@ -184,5 +358,25 @@ mod tests {
 
         let err = validate_names("my-org", "..").unwrap_err();
         assert_eq!(err.code, "invalid_name");
+    }
+
+    #[test]
+    fn validates_description_length() {
+        assert!(validate_description(None).is_ok());
+        assert!(validate_description(Some("")).is_ok());
+        assert!(validate_description(Some(&"a".repeat(MAX_DESCRIPTION_BYTES))).is_ok());
+
+        let err = validate_description(Some(&"a".repeat(MAX_DESCRIPTION_BYTES + 1))).unwrap_err();
+        assert_eq!(err.code, "invalid_description");
+        assert_eq!(
+            err.message,
+            format!("description exceeds {MAX_DESCRIPTION_BYTES} bytes")
+        );
+
+        // The cap is bytes, so two-byte characters count twice.
+        let multibyte = "é".repeat(MAX_DESCRIPTION_BYTES / 2);
+        assert!(validate_description(Some(&multibyte)).is_ok());
+        let too_long = "é".repeat(MAX_DESCRIPTION_BYTES / 2 + 1);
+        assert!(validate_description(Some(&too_long)).is_err());
     }
 }
