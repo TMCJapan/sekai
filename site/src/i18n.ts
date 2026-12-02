@@ -8,6 +8,7 @@ import {
   type Ref,
 } from "vue";
 import { copy, siteMeta, type Dictionary, type Locale } from "./content";
+import { currentRoute } from "./route";
 
 export interface I18n {
   locale: Ref<Locale>;
@@ -29,7 +30,14 @@ function storedLocale(): Locale | null {
 }
 
 function applyDocumentLocale(locale: Locale): void {
-  const meta = siteMeta[locale];
+  const dict = copy[locale];
+  const route = currentRoute();
+  const meta =
+    route === "login"
+      ? dict.auth.meta.login
+      : route === "account"
+        ? dict.auth.meta.account
+        : siteMeta[locale];
   document.documentElement.lang = locale;
   document.title = meta.title;
   document
