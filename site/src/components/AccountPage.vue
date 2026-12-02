@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import type { AuthErrorCode, AuthSessionSummary } from "../api-types";
-import { authStartUrl } from "../api";
+import { AUTH_PROVIDERS, authStartUrl } from "../api";
 import { AuthApiError, useAuth } from "../auth";
 import { useI18n } from "../i18n";
 import DiscordMark from "./DiscordMark.vue";
+import GitHubMark from "./GitHubMark.vue";
 
 const { t, locale } = useI18n();
 const {
@@ -19,6 +20,7 @@ const {
 } = useAuth();
 
 const discordStartUrl = authStartUrl("discord");
+const githubStartUrl = authStartUrl("github");
 const sessions = ref<AuthSessionSummary[]>([]);
 const sessionsState = ref<"idle" | "loading" | "ready" | "error">("idle");
 const revoking = ref<string | null>(null);
@@ -63,11 +65,13 @@ const dateTimeFormat = computed(
     }),
 );
 
-const discordIdentity = computed(
-  () =>
-    identities.value.find((identity) => identity.provider === "discord") ??
-    identities.value[0] ??
-    null,
+const primaryIdentity = computed(() => identities.value[0] ?? null);
+
+const unlinkedProviders = computed(() =>
+  AUTH_PROVIDERS.filter(
+    (provider) =>
+      !identities.value.some((identity) => identity.provider === provider.id),
+  ),
 );
 
 const initial = computed(() => {
@@ -180,9 +184,13 @@ async function signOut(): Promise<void> {
           <p class="auth-card-label">{{ t.auth.cardLabel }}</p>
           <h2 class="auth-card-title">{{ t.auth.cardHeading }}</h2>
           <p class="auth-card-text">{{ t.account.signInFirst }}</p>
-          <a class="btn btn--solid discord-button" :href="discordStartUrl">
+          <a class="btn btn--solid provider-button" :href="discordStartUrl">
             <DiscordMark />
             <span>{{ t.auth.discord }}</span>
+          </a>
+          <a class="btn btn--solid provider-button" :href="githubStartUrl">
+            <GitHubMark />
+            <span>{{ t.auth.github }}</span>
           </a>
           <p class="auth-pending">{{ t.auth.pending }}</p>
         </div>
@@ -209,8 +217,8 @@ async function signOut(): Promise<void> {
               </span>
               <div>
                 <h2 class="auth-profile-name">{{ user.displayName }}</h2>
-                <p v-if="discordIdentity?.username" class="auth-profile-handle">
-                  @{{ discordIdentity.username }}
+                <p v-if="primaryIdentity?.username" class="auth-profile-handle">
+                  @{{ primaryIdentity.username }}
                 </p>
               </div>
             </div>
@@ -255,6 +263,16 @@ async function signOut(): Promise<void> {
                 </span>
               </li>
             </ul>
+            <div v-if="unlinkedProviders.length > 0" class="identity-actions">
+              <a
+                v-for="provider in unlinkedProviders"
+                :key="provider.id"
+                class="btn btn--ghost identity-link"
+                :href="authStartUrl(provider.id, 'link')"
+              >
+                {{ t.account.linkProvider(provider.label) }}
+              </a>
+            </div>
             <p class="auth-pending">{{ t.account.identitiesPending }}</p>
           </div>
 

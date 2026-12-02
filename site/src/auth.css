@@ -140,14 +140,18 @@
   margin-block-start: 0.6rem;
 }
 
-.discord-button {
+.provider-button {
   width: 100%;
   gap: 0.55rem;
   min-height: 52px;
   margin-block-start: 1.4rem;
 }
 
-.discord-button svg {
+.provider-button + .provider-button {
+  margin-block-start: 0.6rem;
+}
+
+.provider-button svg {
   flex: none;
   width: 19px;
   height: 19px;
@@ -313,6 +317,19 @@
   font-family: var(--font-data);
   font-size: 0.56rem;
   line-height: 1.6;
+}
+
+.identity-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-block-start: 1rem;
+}
+
+.identity-link {
+  min-height: 38px;
+  padding: 0.45rem 0.9rem;
+  font-size: 0.74rem;
 }
 
 .session-row {
