@@ -57,7 +57,7 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             .map(|record| ListedBranch {
                 head: head.branch() == Some(&record.name.name),
                 name: record.name.name,
-                commit: record.commit,
+                commit: Some(record.commit),
             })
             .collect();
         // Within one ref kind, short names sort as their full refnames do.

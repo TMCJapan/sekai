@@ -11,9 +11,9 @@ use sekai_storage::{
     DimNode, MetaStore, RegionNode, RootNode, StorageError, TreeNodes, commit_hash, io_error,
 };
 use sekai_util::{
-    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DEFAULT_REF_NAME, DimHash, Dimension,
-    NamedScope, Rect, Ref, RefKind, RefName, RegionHash, RootHash, ScopeName,
-    chunk_coord::ChunkCoord, error::NamedScopeError, worktree::Head,
+    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, Dimension, NamedScope, Rect,
+    Ref, RefKind, RefName, RegionHash, RootHash, ScopeName, chunk_coord::ChunkCoord,
+    error::NamedScopeError, worktree::Head,
 };
 use sqlx::Row as _;
 use sqlx::sqlite::{
@@ -126,17 +126,6 @@ impl SqliteMeta {
                     .execute(&mut *tx)
                     .await
                     .map_err(db_err)?;
-                // A fresh store seeds `main`, unborn and flagged active.
-                // The flag no longer steers commits: HEAD does.
-                sqlx::query(
-                    "INSERT INTO refs (name, commit_id, active, created_at_ms)
-                     VALUES (?, NULL, 1, ?)",
-                )
-                .bind(format!("{}{DEFAULT_REF_NAME}", RefKind::Branch.prefix()))
-                .bind(now_ms()?)
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?;
             }
             tx.commit().await.map_err(db_err)?;
         }
@@ -293,25 +282,8 @@ fn decode_ref(row: &sqlx::sqlite::SqliteRow) -> Result<CommitRef, StorageError> 
     let name_raw: String = row.try_get("name").map_err(db_err)?;
     let name =
         Ref::from_full(&name_raw).map_err(|_| StorageError::InvalidRefName { name: name_raw })?;
-    let commit_raw: Option<Vec<u8>> = row.try_get("commit_id").map_err(db_err)?;
-    let commit = commit_raw.map(commit_id_from_blob).transpose()?;
-    let active_raw: i64 = row.try_get("active").map_err(db_err)?;
-    let active = match active_raw {
-        0 => false,
-        1 => true,
-        value => {
-            return Err(StorageError::InvalidHistoryValue {
-                column: "active",
-                value,
-            });
-        }
-    };
-    Ok(CommitRef::new(
-        name,
-        commit,
-        active,
-        millis_col(row, "created_at_ms")?,
-    ))
+    let commit = commit_id_from_blob(row.try_get("commit_id").map_err(db_err)?)?;
+    Ok(CommitRef::new(name, commit))
 }
 
 /// Decode a stored `head_ref`, which must name a branch. Stored names
@@ -471,25 +443,6 @@ fn commit_param(id: CommitId) -> Vec<u8> {
 /// clock, so an absurd value is their bug, surfaced loudly.
 fn millis_param(ms: u64) -> Result<i64, StorageError> {
     i64::try_from(ms).map_err(|_| StorageError::InvalidTimestamp(ms))
-}
-
-/// The current time in Unix millis, for the rows a store creates for
-/// itself.
-///
-/// Kept local rather than shared with the app's clock helper: failures
-/// here are `StorageError`s, and an out-of-range value is rejected
-/// instead of saturating. The app does not read the clock for a move
-/// that keeps an existing timestamp.
-fn now_ms() -> Result<i64, StorageError> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| StorageError::ClockBeforeEpoch)?
-        .as_millis();
-    // `as_millis` is `u128`: a value above `u64::MAX` has no
-    // representation in the stored range, so it gets its own error rather
-    // than a sentinel timestamp.
-    let millis = u64::try_from(millis).map_err(|_| StorageError::ClockOutOfRange)?;
-    i64::try_from(millis).map_err(|_| StorageError::InvalidTimestamp(millis))
 }
 
 /// Decode one `commits` row.
@@ -930,7 +883,6 @@ impl sekai_storage::MetaStore for SqliteMeta {
         nodes: &TreeNodes,
     ) -> Result<ApplyOutcome, StorageError> {
         let commit = commit_hash(parents, created_at_ms, root);
-        let created = millis_param(created_at_ms)?;
         let worktree = self.opened_key()?;
         // Every early return further down drops `tx`, which rolls it back:
         // a rejected call writes nothing.
@@ -942,14 +894,14 @@ impl sekai_storage::MetaStore for SqliteMeta {
         let (base, branch) = match head {
             Head::Branch(branch) => {
                 let full = Ref::branch(branch).full_name();
-                let row: Option<Option<Vec<u8>>> =
+                let row: Option<Vec<u8>> =
                     sqlx::query_scalar("SELECT commit_id FROM refs WHERE name = ?")
                         .bind(&full)
                         .fetch_optional(&mut *tx)
                         .await
                         .map_err(db_err)?;
                 let exists = row.is_some();
-                let base = row.flatten().map(commit_id_from_blob).transpose()?;
+                let base = row.map(commit_id_from_blob).transpose()?;
                 (base, Some((full, exists)))
             }
             Head::Detached(commit) => (Some(commit), None),
@@ -969,12 +921,9 @@ impl sekai_storage::MetaStore for SqliteMeta {
                 .bind(&id_param[..])
                 .bind(full),
             // The first commit on an unborn branch creates it.
-            Some((full, false)) => sqlx::query(
-                "INSERT INTO refs (name, commit_id, active, created_at_ms) VALUES (?, ?, 0, ?)",
-            )
-            .bind(full)
-            .bind(&id_param[..])
-            .bind(created),
+            Some((full, false)) => sqlx::query("INSERT INTO refs (name, commit_id) VALUES (?, ?)")
+                .bind(full)
+                .bind(&id_param[..]),
             None => sqlx::query("UPDATE worktrees SET head_commit = ? WHERE path IS ?")
                 .bind(&id_param[..])
                 .bind(worktree),
@@ -984,22 +933,14 @@ impl sekai_storage::MetaStore for SqliteMeta {
         Ok(ApplyOutcome { id: commit })
     }
 
-    async fn create_ref(
-        &mut self,
-        name: &Ref,
-        commit: CommitId,
-        created_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        let created_at_ms = millis_param(created_at_ms)?;
+    async fn create_ref(&mut self, name: &Ref, commit: CommitId) -> Result<(), StorageError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         check_commit_exists(&mut tx, commit).await?;
         let inserted = sqlx::query(
-            "INSERT INTO refs (name, commit_id, active, created_at_ms) VALUES (?, ?, 0, ?)
-             ON CONFLICT(name) DO NOTHING",
+            "INSERT INTO refs (name, commit_id) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
         )
         .bind(name.full_name())
         .bind(commit_param(commit))
-        .bind(created_at_ms)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?
@@ -1035,12 +976,11 @@ impl sekai_storage::MetaStore for SqliteMeta {
     }
 
     async fn lookup_ref(&self, name: &Ref) -> Result<Option<CommitRef>, StorageError> {
-        let row =
-            sqlx::query("SELECT name, commit_id, active, created_at_ms FROM refs WHERE name = ?")
-                .bind(name.full_name())
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(db_err)?;
+        let row = sqlx::query("SELECT name, commit_id FROM refs WHERE name = ?")
+            .bind(name.full_name())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?;
         row.map(|row| decode_ref(&row)).transpose()
     }
 
@@ -1048,13 +988,10 @@ impl sekai_storage::MetaStore for SqliteMeta {
     where
         F: FnMut(&CommitRef) -> bool + Send,
     {
-        let rows = sqlx::query(
-            "SELECT name, commit_id, active, created_at_ms
-             FROM refs ORDER BY name COLLATE BINARY",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_err)?;
+        let rows = sqlx::query("SELECT name, commit_id FROM refs ORDER BY name COLLATE BINARY")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
         for row in &rows {
             if !visit(&decode_ref(row)?) {
                 break;
@@ -1080,82 +1017,6 @@ impl sekai_storage::MetaStore for SqliteMeta {
 
     async fn head(&self) -> Result<Head, StorageError> {
         read_head(&self.pool, self.opened_key()?.as_deref()).await
-    }
-
-    async fn active_ref(&self) -> Result<Option<CommitRef>, StorageError> {
-        // The target commit must exist: the foreign key keeps it honest,
-        // and a dangling target is corruption, not an unborn ref.
-        let row = sqlx::query(
-            "SELECT refs.name, refs.commit_id, refs.active, refs.created_at_ms,
-                    commits.id AS target
-             FROM refs LEFT JOIN commits ON commits.id = refs.commit_id
-             WHERE refs.active = 1",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_err)?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let record = decode_ref(&row)?;
-        if let Some(commit) = record.commit {
-            let target: Option<Vec<u8>> = row.try_get("target").map_err(db_err)?;
-            if target.is_none() {
-                return Err(StorageError::UnknownCommit { id: commit });
-            }
-        }
-        Ok(Some(record))
-    }
-
-    async fn activate_ref(&mut self, name: &Ref) -> Result<(), StorageError> {
-        let full = name.full_name();
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let row = sqlx::query(
-            "SELECT refs.name, refs.commit_id, refs.active, refs.created_at_ms,
-                    commits.id AS target
-             FROM refs LEFT JOIN commits ON commits.id = refs.commit_id
-             WHERE refs.name = ?",
-        )
-        .bind(&full)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        let Some(row) = row else {
-            tx.rollback().await.map_err(db_err)?;
-            return Err(StorageError::UnknownRef {
-                name: name.name.as_str().to_owned(),
-            });
-        };
-        let record = decode_ref(&row)?;
-        if let Some(commit) = record.commit {
-            let target: Option<Vec<u8>> = row.try_get("target").map_err(db_err)?;
-            if target.is_none() {
-                tx.rollback().await.map_err(db_err)?;
-                return Err(StorageError::UnknownCommit { id: commit });
-            }
-        }
-        // The partial unique index allows one active row: clear the old
-        // one before marking the new one.
-        sqlx::query("UPDATE refs SET active = 0 WHERE active = 1")
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        // The row can still vanish between the check above and this
-        // update; committing then would leave the store without a head.
-        let activated = sqlx::query("UPDATE refs SET active = 1 WHERE name = ?")
-            .bind(&full)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?
-            .rows_affected();
-        if activated == 0 {
-            tx.rollback().await.map_err(db_err)?;
-            return Err(StorageError::UnknownRef {
-                name: name.name.as_str().to_owned(),
-            });
-        }
-        tx.commit().await.map_err(db_err)?;
-        Ok(())
     }
 
     async fn set_scope(&mut self, scope: &NamedScope) -> Result<(), StorageError> {
@@ -1246,7 +1107,7 @@ impl sekai_storage::MetaStore for SqliteMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sekai_util::RefName;
+    use sekai_util::{DEFAULT_REF_NAME, RefName};
     use sqlx::ConnectOptions as _;
     use sqlx::Connection as _;
 
@@ -1283,15 +1144,11 @@ mod tests {
         meta
     }
 
-    /// The store at `path`, opened from its own registered worktree.
-    async fn file_meta(path: impl AsRef<Path>) -> SqliteMeta {
-        let meta = SqliteMeta::open(path, None).await.unwrap();
-        meta.init_worktree().await.unwrap();
-        meta
-    }
-
-    fn target(record: Option<CommitRef>) -> Option<CommitId> {
-        record.and_then(|record| record.commit)
+    async fn target(meta: &SqliteMeta, name: &Ref) -> Option<CommitId> {
+        meta.lookup_ref(name)
+            .await
+            .unwrap()
+            .map(|record| record.commit)
     }
 
     #[tokio::test]
@@ -1301,24 +1158,18 @@ mod tests {
         let (a, b) = tokio::join!(SqliteMeta::open(&path, None), SqliteMeta::open(&path, None));
         let a = a.unwrap();
         let _b = b.unwrap();
-        let active = a.active_ref().await.unwrap().unwrap();
-        assert_eq!(active.name, branch(DEFAULT_REF_NAME));
-        let refs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM refs")
-            .fetch_one(&a.pool)
-            .await
-            .unwrap();
-        assert_eq!(refs, 1);
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'refs'",
+        )
+        .fetch_one(&a.pool)
+        .await
+        .unwrap();
+        assert_eq!(tables, 1);
     }
 
     #[tokio::test]
-    async fn a_fresh_store_starts_with_one_active_ref() {
+    async fn a_fresh_store_has_no_refs_and_head_unborn_on_main() {
         let meta = memory_meta().await;
-        let active = meta.active_ref().await.unwrap().unwrap();
-        assert_eq!(active.name, branch(DEFAULT_REF_NAME));
-        assert!(active.active);
-        // Unborn: no commit yet.
-        assert!(active.commit.is_none());
-
         let mut refs = Vec::new();
         meta.visit_refs(|record| {
             refs.push(record.clone());
@@ -1326,65 +1177,8 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(refs.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn activating_a_ref_moves_the_active_flag() {
-        let mut meta = memory_meta().await;
-        let main = branch(DEFAULT_REF_NAME);
-        let other = branch("feature");
-        let root = meta.create_commit(500, &[]).await.unwrap();
-        meta.create_ref(&other, root, 1_000).await.unwrap();
-
-        meta.activate_ref(&other).await.unwrap();
-        assert_eq!(meta.active_ref().await.unwrap().unwrap().name, other);
-        assert!(
-            !meta.lookup_ref(&main).await.unwrap().unwrap().active,
-            "the previous active ref is no longer active"
-        );
-
-        // Unknown refs are refused, and the flag stays where it was.
-        assert!(matches!(
-            meta.activate_ref(&branch("missing")).await,
-            Err(StorageError::UnknownRef { .. })
-        ));
-        assert_eq!(meta.active_ref().await.unwrap().unwrap().name, other);
-    }
-
-    #[tokio::test]
-    async fn activating_a_ref_refuses_a_dangling_target() {
-        let (dir, _guard) = tempdir("dangling-target");
-        let path = dir.join("meta.sqlite");
-        let mut meta = file_meta(&path).await;
-        let main = branch(DEFAULT_REF_NAME);
-        let feature = branch("feature");
-        let root = meta
-            .apply_commit_incremental(1_000, &[], &[])
-            .await
-            .unwrap()
-            .id;
-        meta.create_ref(&feature, root, 2_000).await.unwrap();
-
-        // Simulate corruption that bypassed the foreign key on a dedicated
-        // connection, so no pooled connection inherits the pragma.
-        let mut raw = SqliteConnectOptions::new()
-            .filename(&path)
-            .foreign_keys(false)
-            .connect()
-            .await
-            .unwrap();
-        let missing = CommitId([0xEE; 32]);
-        sqlx::query("UPDATE refs SET commit_id = ? WHERE name = 'refs/heads/feature'")
-            .bind(missing.0.to_vec())
-            .execute(&mut raw)
-            .await
-            .unwrap();
-        raw.close().await.unwrap();
-
-        let err = meta.activate_ref(&feature).await.unwrap_err();
-        assert!(matches!(err, StorageError::UnknownCommit { id } if id == missing));
-        assert_eq!(meta.active_ref().await.unwrap().unwrap().name, main);
+        assert_eq!(refs, []);
+        assert_eq!(meta.head().await.unwrap(), on_branch(DEFAULT_REF_NAME));
     }
 
     #[tokio::test]
@@ -1401,7 +1195,7 @@ mod tests {
             .id;
         assert_ne!(first, second);
         let main = branch(DEFAULT_REF_NAME);
-        assert_eq!(target(meta.lookup_ref(&main).await.unwrap()), Some(second));
+        assert_eq!(target(&meta, &main).await, Some(second));
         assert_eq!(meta.commit_parents(second).await.unwrap(), Vec::new());
     }
 
@@ -1418,13 +1212,10 @@ mod tests {
             .unwrap()
             .id;
         let created = meta.lookup_ref(&branch("fresh")).await.unwrap().unwrap();
-        assert_eq!(
-            created,
-            CommitRef::new(branch("fresh"), Some(first), false, 1_000)
-        );
-        // `main` keeps its unborn row: the commit landed on HEAD alone.
+        assert_eq!(created, CommitRef::new(branch("fresh"), first));
+        // `main` stays without a row: the commit landed on HEAD alone.
         let main = branch(DEFAULT_REF_NAME);
-        assert_eq!(target(meta.lookup_ref(&main).await.unwrap()), None);
+        assert_eq!(target(&meta, &main).await, None);
     }
 
     #[tokio::test]
@@ -1435,9 +1226,7 @@ mod tests {
             .await
             .unwrap()
             .id;
-        meta.create_ref(&branch("other"), first, 1_000)
-            .await
-            .unwrap();
+        meta.create_ref(&branch("other"), first).await.unwrap();
         meta.add_worktree(&key("/worlds/other"), on_branch("other"))
             .await
             .unwrap();
@@ -1451,11 +1240,8 @@ mod tests {
             .unwrap()
             .id;
         let main = branch(DEFAULT_REF_NAME);
-        assert_eq!(target(meta.lookup_ref(&main).await.unwrap()), Some(second));
-        assert_eq!(
-            target(meta.lookup_ref(&branch("other")).await.unwrap()),
-            Some(first)
-        );
+        assert_eq!(target(&meta, &main).await, Some(second));
+        assert_eq!(target(&meta, &branch("other")).await, Some(first));
         assert!(
             meta.worktrees()
                 .await
@@ -1562,7 +1348,7 @@ mod tests {
             .id;
         assert_eq!(meta.head().await.unwrap(), Head::Detached(second));
         let main = branch(DEFAULT_REF_NAME);
-        assert_eq!(target(meta.lookup_ref(&main).await.unwrap()), Some(first));
+        assert_eq!(target(&meta, &main).await, Some(first));
     }
 
     #[tokio::test]
@@ -1573,17 +1359,17 @@ mod tests {
         // A stale target is a typed error, not an opaque foreign-key
         // violation, and the ref does not appear.
         let missing = CommitId([0xEE; 32]);
-        let err = meta.create_ref(&feature, missing, 1_000).await.unwrap_err();
+        let err = meta.create_ref(&feature, missing).await.unwrap_err();
         assert!(matches!(err, StorageError::UnknownCommit { id } if id == missing));
         assert!(meta.lookup_ref(&feature).await.unwrap().is_none());
 
         let root = meta.create_commit(1_000, &[]).await.unwrap();
-        meta.create_ref(&feature, root, 1_000).await.unwrap();
+        meta.create_ref(&feature, root).await.unwrap();
         let err = meta.move_ref(&feature, missing).await.unwrap_err();
         assert!(matches!(err, StorageError::UnknownCommit { id } if id == missing));
         assert_eq!(
             meta.lookup_ref(&feature).await.unwrap().unwrap().commit,
-            Some(root)
+            root
         );
     }
 
@@ -1592,7 +1378,7 @@ mod tests {
         let mut meta = memory_meta().await;
         let root = meta.create_commit(0, &[]).await.unwrap();
         for name in ["z", "a/b", "a-b", "A"] {
-            meta.create_ref(&branch(name), root, 0).await.unwrap();
+            meta.create_ref(&branch(name), root).await.unwrap();
         }
         let mut seen = Vec::new();
         meta.visit_refs(|record| {
@@ -1604,7 +1390,7 @@ mod tests {
         let mut sorted = seen.clone();
         sorted.sort();
         assert_eq!(seen, sorted);
-        assert_eq!(seen.len(), 5);
+        assert_eq!(seen.len(), 4);
         // Stored names are full refnames.
         let stored: Vec<String> = sqlx::query_scalar("SELECT name FROM refs ORDER BY name")
             .fetch_all(&meta.pool)
@@ -1788,14 +1574,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_schema_refuses_short_ref_names() {
-        let meta = memory_meta().await;
-        let err = sqlx::query(
-            "INSERT INTO refs (name, commit_id, active, created_at_ms) VALUES ('main2', NULL, 0, 0)",
-        )
-        .execute(&meta.pool)
-        .await;
-        assert!(err.is_err());
+    async fn the_schema_refuses_short_ref_names_and_unborn_rows() {
+        let mut meta = memory_meta().await;
+        let root = meta.create_commit(0, &[]).await.unwrap();
+        let insert = |name: &'static str, commit: Option<Vec<u8>>| {
+            sqlx::query("INSERT INTO refs (name, commit_id) VALUES (?, ?)")
+                .bind(name)
+                .bind(commit)
+                .execute(&meta.pool)
+        };
+        assert!(insert("main2", Some(commit_param(root))).await.is_err());
+        assert!(insert("refs/heads/main", None).await.is_err());
+        assert!(
+            insert("refs/heads/main", Some(commit_param(root)))
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -1806,33 +1600,27 @@ mod tests {
         let first = meta.create_commit(1_000, &[]).await.unwrap();
         let second = meta.create_commit(2_000, &[first]).await.unwrap();
 
-        // The unborn active ref has a row, so its name is taken.
-        let err = meta.create_ref(&main, first, 3_000).await.unwrap_err();
-        assert!(matches!(err, StorageError::RefExists { ref name } if name == "main"));
-        assert_eq!(meta.lookup_ref(&main).await.unwrap().unwrap().commit, None);
+        // HEAD's unborn branch has no row, so its name is free.
+        meta.create_ref(&main, first).await.unwrap();
+        assert_eq!(target(&meta, &main).await, Some(first));
 
-        meta.create_ref(&feature, first, 3_000).await.unwrap();
-        let err = meta.create_ref(&feature, second, 4_000).await.unwrap_err();
-        assert!(matches!(err, StorageError::RefExists { .. }));
-        let kept = meta.lookup_ref(&feature).await.unwrap().unwrap();
-        assert_eq!(kept.commit, Some(first));
-        assert_eq!(kept.created_at_ms, 3_000);
+        meta.create_ref(&feature, first).await.unwrap();
+        let err = meta.create_ref(&feature, second).await.unwrap_err();
+        assert!(matches!(err, StorageError::RefExists { ref name } if name == "feature"));
+        assert_eq!(target(&meta, &feature).await, Some(first));
     }
 
     #[tokio::test]
-    async fn moving_a_ref_keeps_its_flag_and_creation_time() {
+    async fn a_ref_moves_backwards_too() {
         let mut meta = memory_meta().await;
         let feature = branch("feature");
         let first = meta.create_commit(1_000, &[]).await.unwrap();
         let second = meta.create_commit(2_000, &[first]).await.unwrap();
-        meta.create_ref(&feature, second, 3_000).await.unwrap();
+        meta.create_ref(&feature, second).await.unwrap();
 
         // A ref may move anywhere, backwards included.
         meta.move_ref(&feature, first).await.unwrap();
-        let moved = meta.lookup_ref(&feature).await.unwrap().unwrap();
-        assert_eq!(moved.commit, Some(first));
-        assert!(!moved.active);
-        assert_eq!(moved.created_at_ms, 3_000);
+        assert_eq!(target(&meta, &feature).await, Some(first));
     }
 
     #[tokio::test]
@@ -1853,7 +1641,7 @@ mod tests {
         // Unborn: moving it would bypass the first commit.
         let err = meta.move_ref(&main, loose).await.unwrap_err();
         assert!(matches!(err, StorageError::BranchCheckedOut { ref name } if name == "main"));
-        assert_eq!(target(meta.lookup_ref(&main).await.unwrap()), None);
+        assert_eq!(target(&meta, &main).await, None);
 
         // Born: only a commit moves it.
         let first = meta
@@ -1863,12 +1651,10 @@ mod tests {
             .id;
         let err = meta.move_ref(&main, loose).await.unwrap_err();
         assert!(matches!(err, StorageError::BranchCheckedOut { .. }));
-        assert_eq!(target(meta.lookup_ref(&main).await.unwrap()), Some(first));
+        assert_eq!(target(&meta, &main).await, Some(first));
 
         // Another worktree's HEAD is held the same way.
-        meta.create_ref(&branch("other"), first, 1_000)
-            .await
-            .unwrap();
+        meta.create_ref(&branch("other"), first).await.unwrap();
         meta.add_worktree(&key("/worlds/other"), on_branch("other"))
             .await
             .unwrap();
@@ -1910,7 +1696,7 @@ mod tests {
         // The rejected call wrote nothing.
         assert_eq!(meta.latest_commit().await.unwrap().unwrap().id, root);
         let main = branch(DEFAULT_REF_NAME);
-        assert_eq!(target(meta.lookup_ref(&main).await.unwrap()), Some(root));
+        assert_eq!(target(&meta, &main).await, Some(root));
 
         let next = meta
             .apply_commit_incremental(3_000, &[root], &[])
@@ -1922,54 +1708,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_corrupt_ref_row_fails_loudly() {
-        let (dir, _guard) = tempdir("corrupt-ref");
-        let path = dir.join("meta.sqlite");
-        let meta = file_meta(&path).await;
+        let mut meta = memory_meta().await;
+        let root = meta.create_commit(0, &[]).await.unwrap();
         // Names are re-validated on decode: a row the schema no longer
         // accepts is corruption, never a new ref name.
-        sqlx::query(
-            "INSERT INTO refs (name, commit_id, active, created_at_ms) \
-             VALUES ('refs/heads/bad name', NULL, 0, 0)",
-        )
-        .execute(&meta.pool)
-        .await
-        .unwrap();
+        sqlx::query("INSERT INTO refs (name, commit_id) VALUES ('refs/heads/bad name', ?)")
+            .bind(commit_param(root))
+            .execute(&meta.pool)
+            .await
+            .unwrap();
 
         let err = meta.visit_refs(|_| true).await.unwrap_err();
         assert!(
             matches!(err, StorageError::InvalidRefName { name } if name == "refs/heads/bad name")
         );
-
-        // The table's CHECK normally rejects this; disable it on a
-        // dedicated connection so no pooled connection inherits the pragma.
-        let mut raw = SqliteConnectOptions::new()
-            .filename(&path)
-            .connect()
-            .await
-            .unwrap();
-        sqlx::query("PRAGMA ignore_check_constraints = ON")
-            .execute(&mut raw)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE refs SET active = 2 WHERE name = ?")
-            .bind(branch(DEFAULT_REF_NAME).full_name())
-            .execute(&mut raw)
-            .await
-            .unwrap();
-        sqlx::query("PRAGMA ignore_check_constraints = OFF")
-            .execute(&mut raw)
-            .await
-            .unwrap();
-        raw.close().await.unwrap();
-
-        let main = branch(DEFAULT_REF_NAME);
-        assert!(matches!(
-            meta.lookup_ref(&main).await,
-            Err(StorageError::InvalidHistoryValue {
-                column: "active",
-                value: 2
-            })
-        ));
     }
 
     #[tokio::test]
@@ -2009,18 +1761,19 @@ mod tests {
         let other = branch("feature");
         let held = branch("held");
         let root = meta.create_commit(500, &[]).await.unwrap();
-        meta.create_ref(&other, root, 1_000).await.unwrap();
-        meta.create_ref(&held, root, 1_000).await.unwrap();
+        meta.create_ref(&other, root).await.unwrap();
+        meta.create_ref(&held, root).await.unwrap();
         meta.add_worktree(&key("/worlds/held"), on_branch("held"))
             .await
             .unwrap();
 
-        for name in [&main, &held] {
+        // HEAD's unborn branch is refused before the lookup, as Git does.
+        for (name, exists) in [(&main, false), (&held, true)] {
             assert!(matches!(
                 meta.delete_ref(name).await,
                 Err(StorageError::BranchCheckedOut { .. })
             ));
-            assert!(meta.lookup_ref(name).await.unwrap().is_some());
+            assert_eq!(meta.lookup_ref(name).await.unwrap().is_some(), exists);
         }
         assert!(meta.delete_ref(&other).await.unwrap());
         assert!(!meta.delete_ref(&other).await.unwrap());

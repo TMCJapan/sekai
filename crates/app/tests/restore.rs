@@ -67,7 +67,7 @@ fn region_scope(rx: i32, rz: i32) -> Scope {
 }
 
 #[tokio::test]
-async fn restore_defaults_to_the_active_ref_and_moves_nothing() {
+async fn restore_defaults_to_head_and_moves_nothing() {
     let (root, _guard) = tempdir("restore-default-source");
     let world_path = root.join("world");
     let mut world = HostWorldTree::new(&world_path).unwrap();

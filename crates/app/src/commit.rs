@@ -917,12 +917,12 @@ mod tests {
         let born = block_on(meta.lookup_ref(&Ref::branch(main.clone())))
             .unwrap()
             .unwrap();
-        assert_eq!(born.commit, Some(first.commit));
+        assert_eq!(born.commit, first.commit);
 
         // A second branch at the same commit forks the history: the next
         // commit continues the branch HEAD names.
         let feature = RefName::parse("feature").unwrap();
-        block_on(meta.create_ref(&Ref::branch(feature.clone()), first.commit, 1_500)).unwrap();
+        block_on(meta.create_ref(&Ref::branch(feature.clone()), first.commit)).unwrap();
         meta.with_head(Head::Branch(feature));
 
         let (previous, plan) = block_on(plan_commit(&meta, &discovered, &Scope::World)).unwrap();
@@ -946,7 +946,7 @@ mod tests {
         let main = block_on(meta.lookup_ref(&Ref::branch(main)))
             .unwrap()
             .unwrap();
-        assert_eq!(main.commit, Some(first.commit));
+        assert_eq!(main.commit, first.commit);
     }
 
     #[test]

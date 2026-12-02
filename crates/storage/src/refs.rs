@@ -40,27 +40,18 @@ pub async fn head_state<M: MetaStore>(meta: &M) -> Result<HeadState, M::Error> {
 }
 
 /// `head`, any worktree's, resolved against the refs: a branch without a
-/// commit is unborn, as in a fresh store.
+/// ref is unborn, as in a fresh store.
 pub async fn resolve_head<M: MetaStore>(meta: &M, head: Head) -> Result<HeadState, M::Error> {
     match head {
         Head::Branch(branch) => {
             let record = meta.lookup_ref(&Ref::branch(branch.clone())).await?;
-            Ok(match record.and_then(|record| record.commit) {
+            Ok(match record.map(|record| record.commit) {
                 Some(commit) => HeadState::Attached { branch, commit },
                 None => HeadState::Unborn { branch },
             })
         }
         Head::Detached(commit) => Ok(HeadState::Detached { commit }),
     }
-}
-
-/// The active ref - the one new commits hang from - or `None` when the
-/// store has no active ref row. A fresh store is not `None`: it starts
-/// with an active, unborn ref whose `commit` is `None`.
-pub async fn active_ref<M: MetaStore>(
-    meta: &M,
-) -> Result<Option<CommitRef>, CommitError<M::Error>> {
-    meta.active_ref().await.map_err(CommitError::Meta)
 }
 
 #[cfg(test)]
@@ -75,7 +66,7 @@ mod tests {
         let root = block_on(meta.create_commit(100, &[])).unwrap();
         let branch = |name| Ref::branch(RefName::parse(name).unwrap());
         for name in ["main", "feature/b", "feature/a"] {
-            block_on(meta.create_ref(&branch(name), root, 100)).unwrap();
+            block_on(meta.create_ref(&branch(name), root)).unwrap();
         }
         let listed: Vec<Ref> = block_on(list_refs_of(&meta, RefKind::Branch))
             .unwrap()
@@ -103,7 +94,7 @@ mod tests {
         );
 
         let root = block_on(meta.create_commit(100, &[])).unwrap();
-        block_on(meta.create_ref(&Ref::branch(main.clone()), root, 100)).unwrap();
+        block_on(meta.create_ref(&Ref::branch(main.clone()), root)).unwrap();
         assert_eq!(
             block_on(head_state(&meta)),
             Ok(HeadState::Attached {
