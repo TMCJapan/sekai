@@ -8,9 +8,9 @@ use sekai_app::SekaiStoreOpener as _;
 use sekai_storage_local::LocalStore;
 use sekai_storage_local::config::ConfigKey;
 use sekai_util::{RepoAddress, RepoName};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::remote::{client, endpoint, response_json, stored_token};
 use crate::cli::{RepoAddressArg, RepoCommand};
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
@@ -41,14 +41,16 @@ async fn create(
     style: Styler,
 ) -> anyhow::Result<()> {
     let address = resolve_address(store, address).await?;
-    let request = CreateRepoRequest {
+    let body = CreateRepoRequest {
         organization: address.organization().as_str(),
         name: address.name().as_str(),
         description,
     };
-    let response = client()?
-        .post(repos_endpoint(remote)?)
-        .json(&request)
+    let mut request = client()?.post(endpoint(remote, "v1/repos")?).json(&body);
+    if let Some(token) = stored_token(store, remote).await? {
+        request = request.bearer_auth(token);
+    }
+    let response = request
         .send()
         .await
         .with_context(|| format!("repo create of {address} failed to reach {remote}"))?;
@@ -138,14 +140,16 @@ async fn list(
             .map(|user_name| configured_organization(&user_name))
             .transpose()?,
     };
-    let mut endpoint = repos_endpoint(remote)?;
+    let mut url = endpoint(remote, "v1/repos")?;
     if let Some(organization) = &organization {
-        endpoint
-            .query_pairs_mut()
+        url.query_pairs_mut()
             .append_pair("organization", organization.as_str());
     }
-    let response = client()?
-        .get(endpoint)
+    let mut request = client()?.get(url);
+    if let Some(token) = stored_token(store, remote).await? {
+        request = request.bearer_auth(token);
+    }
+    let response = request
         .send()
         .await
         .with_context(|| format!("repo list from {remote} failed to reach the remote"))?;
@@ -166,49 +170,6 @@ async fn list(
         }
     }
     Ok(())
-}
-
-/// Decode a successful response body, or turn the remote's error body
-/// into the command's context chain.
-async fn response_json<T: DeserializeOwned>(
-    response: reqwest::Response,
-    operation: &str,
-) -> anyhow::Result<T> {
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        let message = match serde_json::from_str::<RemoteError>(&body) {
-            Ok(err) => format!("{} ({})", err.message, err.code),
-            Err(_) => body,
-        };
-        anyhow::bail!("{operation} failed (HTTP {status}): {message}");
-    }
-    response
-        .json()
-        .await
-        .with_context(|| format!("{operation} got an unreadable response"))
-}
-
-/// HTTP client for the remote API. reqwest's `rustls-no-provider`
-/// feature leaves the crypto provider to the binary (ADR-0042): install
-/// ring's once per process; a repeated install is a no-op.
-fn client() -> anyhow::Result<reqwest::Client> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .context("failed to build the HTTP client")
-}
-
-/// The collection endpoint under the remote's base URL. A trailing
-/// slash keeps `join` from dropping the base's last path segment, so a
-/// reverse-proxied base like `http://host/sekai` works too.
-fn repos_endpoint(base: &Url) -> anyhow::Result<Url> {
-    let mut base = base.clone();
-    if !base.path().ends_with('/') {
-        base.set_path(&format!("{}/", base.path()));
-    }
-    base.join("v1/repos").context("invalid remote URL")
 }
 
 /// `POST /v1/repos` request body (ADR-0042). An absent description is
@@ -254,14 +215,6 @@ impl RepoSummary {
     fn address(&self) -> String {
         format!("{}/{}", self.organization, self.name)
     }
-}
-
-/// The remote's error body: HTTP status plus one `{"code", "message"}`
-/// shape (ADR-0041).
-#[derive(Deserialize)]
-struct RemoteError {
-    code: String,
-    message: String,
 }
 
 #[cfg(test)]
@@ -326,26 +279,5 @@ mod tests {
             serde_json::to_string(&record).unwrap(),
             r#"{"organization":"my-org","name":"my-project","description":null}"#
         );
-    }
-
-    #[test]
-    fn reads_the_remote_error_body() {
-        let err: RemoteError =
-            serde_json::from_str(r#"{"code":"invalid_name","message":"bad name"}"#).unwrap();
-        assert_eq!(err.code, "invalid_name");
-        assert_eq!(err.message, "bad name");
-    }
-
-    #[test]
-    fn joins_the_collection_endpoint_onto_the_base() {
-        for (base, expected) in [
-            ("http://localhost:8787", "http://localhost:8787/v1/repos"),
-            ("http://localhost:8787/", "http://localhost:8787/v1/repos"),
-            ("http://host/sekai", "http://host/sekai/v1/repos"),
-            ("https://host/sekai/", "https://host/sekai/v1/repos"),
-        ] {
-            let base = Url::parse(base).unwrap();
-            assert_eq!(repos_endpoint(&base).unwrap().as_str(), expected);
-        }
     }
 }
