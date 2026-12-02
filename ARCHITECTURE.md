@@ -415,7 +415,15 @@ A new commit continues HEAD's commit - the trait rejects one whose
 parents omit it - and HEAD moves onto the new commit in the same
 transaction: the branch HEAD names moves (an unborn one is created), and
 a detached HEAD moves itself. A branch any worktree's HEAD names cannot
-be deleted or moved by a ref operation: only a commit moves it. Two
+be created, deleted, or moved by a ref operation, unborn too: only a
+commit (or a checkout) moves a HEAD, and creating the unborn branch a
+HEAD names would move that HEAD (deviation: Git creates it). `app`
+checks the opened worktree's HEAD before writing, so the command can
+say "the current branch"; a read of the backend's checked-out state
+refuses the other worktrees' before a lookup or start point, and the
+write's transaction repeats the check. A non-forced branch delete
+refuses a branch whose commit HEAD's history does not hold
+(`storage::graph::is_ancestor`). Two
 worktrees on different branches fork the history: each commit continues
 its own HEAD, not the newest commit in the store.
 

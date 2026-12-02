@@ -158,7 +158,10 @@ pub trait MetaStore {
 
     /// Create the ref `name` pointing at `commit`.
     ///
-    /// Fails when `name` already exists or `commit` does not.
+    /// Fails when `commit` does not exist, then when `name` already
+    /// exists, then when `name` is a branch any worktree's HEAD names:
+    /// creating the unborn branch a HEAD names would move that HEAD, and
+    /// only a commit or a checkout moves HEAD.
     fn create_ref(
         &mut self,
         name: &Ref,
@@ -182,6 +185,11 @@ pub trait MetaStore {
         &self,
         name: &Ref,
     ) -> impl Future<Output = Result<Option<CommitRef>, Self::Error>> + Send;
+
+    /// Whether some worktree's HEAD names `name`, born or unborn, the
+    /// opened worktree included. The ref writes ([`Self::create_ref`],
+    /// [`Self::move_ref`], [`Self::delete_ref`]) refuse such a branch.
+    fn checked_out(&self, name: &Ref) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Visit refs in full refname order (byte-wise).
     fn visit_refs<F>(&self, visit: F) -> impl Future<Output = Result<(), Self::Error>> + Send

@@ -55,7 +55,7 @@ pub use commit::{
     StatusTimings,
 };
 pub use diff::{ChunkDiff, DiffTimings, world_chunk_coords};
-pub use error::{AppError, Lookup, NameKind};
+pub use error::{AppError, Lookup, NameKind, RefOperation};
 pub use instance::SekaiInstance;
 pub use progress::{BuildProgress, Progress};
 pub use refs::ListedBranch;
