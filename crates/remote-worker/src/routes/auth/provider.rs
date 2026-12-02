@@ -7,6 +7,7 @@
 //! token can never reach the persistence or cookie layers.
 
 mod discord;
+mod github;
 
 use worker::{Env, Headers, Method, Request, RequestInit, Result, Url, wasm_bindgen::JsValue};
 
@@ -25,12 +26,14 @@ pub struct Profile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
     Discord,
+    GitHub,
 }
 
 impl Provider {
     pub fn parse(id: &str) -> Option<Self> {
         match id {
             "discord" => Some(Self::Discord),
+            "github" => Some(Self::GitHub),
             _ => None,
         }
     }
@@ -38,12 +41,14 @@ impl Provider {
     pub const fn id(self) -> &'static str {
         match self {
             Self::Discord => "discord",
+            Self::GitHub => "github",
         }
     }
 
     pub fn is_configured(self, env: &Env) -> bool {
         match self {
             Self::Discord => discord::is_configured(env),
+            Self::GitHub => github::is_configured(env),
         }
     }
 
@@ -56,6 +61,7 @@ impl Provider {
     ) -> Result<Url> {
         match self {
             Self::Discord => discord::authorize_url(env, redirect_uri, state, code_challenge),
+            Self::GitHub => github::authorize_url(env, redirect_uri, state, code_challenge),
         }
     }
 
@@ -70,6 +76,7 @@ impl Provider {
     ) -> Result<Profile> {
         match self {
             Self::Discord => discord::fetch_profile(env, code, redirect_uri, code_verifier).await,
+            Self::GitHub => github::fetch_profile(env, code, redirect_uri, code_verifier).await,
         }
     }
 }
@@ -107,6 +114,7 @@ mod tests {
             Provider::parse("discord").map(Provider::id),
             Some("discord")
         );
-        assert_eq!(Provider::parse("github"), None);
+        assert_eq!(Provider::parse("github").map(Provider::id), Some("github"));
+        assert_eq!(Provider::parse("gitlab"), None);
     }
 }

@@ -1,4 +1,5 @@
-//! `/api/auth`: Discord sign-in, account sessions, and identity linking.
+//! `/api/auth`: Discord and GitHub sign-in, account sessions, and identity
+//! linking.
 //!
 //! The static site only receives opaque cookies. Account state lives in D1
 //! and is provider-neutral: `users` own `identities` and `sessions`, so

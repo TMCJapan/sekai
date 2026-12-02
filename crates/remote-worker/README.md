@@ -40,23 +40,23 @@ the stored 30-day expiry.
 
 The browser only ever holds opaque cookie tokens (`__Host-` prefixed,
 `HttpOnly`, `Secure` on HTTPS); D1 stores the session token's SHA-256 hash.
-The OAuth flow uses `state` plus PKCE and is **server-side**: `auth_flows`
-stores the hash of `state` together with the PKCE verifier, redirect URI,
-mode, optional link target, and a 10-minute expiry. The callback consumes
-the row single-use (`DELETE ... RETURNING`) and checks the provider, so a
-flow cannot be replayed or redeemed at another provider's callback, and the
-browser can neither forge nor extend it. Provider access tokens are never
-persisted. Sign-in resolves the account in one atomic batch (a conditional
-user insert plus an identity upsert), and linking uses an owner-guarded
-upsert that refuses an identity owned by another user rather than merging
-accounts. The schema keeps credentials separate from the account: `users`
-own `identities` and `sessions`, so one user can link several providers and
-sign in from several devices. Each login creates an independent session
-that can be revoked individually, and identities are never merged
-automatically by email. To add a provider, add a `Provider` variant and a
-submodule under `src/routes/auth/provider/`; the callback, linking,
-conflict handling, and session management are shared, and each provider
-keeps its access token internal.
+The OAuth flow uses `state` plus PKCE (S256) and is **server-side**: `auth_flows`
+stores the hash of `state` together with the PKCE verifier, redirect URI, mode,
+optional link target, and a 10-minute expiry. The callback consumes the row
+single-use (`DELETE ... RETURNING`) and checks the provider, so a flow cannot be
+replayed or redeemed at another provider's callback, and the browser can neither
+forge nor extend it. Provider access tokens are never persisted. Sign-in
+resolves the account in one atomic batch (a conditional user insert plus an
+identity upsert), and linking uses an owner-guarded upsert that refuses an
+identity owned by another user rather than merging accounts. The schema keeps
+credentials separate from the account: `users` own `identities` and
+`sessions`, so one user can link several providers and sign in from several
+devices. Each login creates an independent session that can be revoked
+individually, and identities are never merged automatically by email. To add
+a provider, add a `Provider` variant and a submodule under
+`src/routes/auth/provider/`; the callback, linking, conflict handling, and
+session management are shared, and each provider keeps its access token
+internal.
 
 `start` is unauthenticated, so a pending-flow cap bounds `auth_flows`
 between cleanups; rate-limit `/api/auth/:provider/start` at the edge (e.g.
@@ -89,7 +89,7 @@ and `worker-build` (`cargo install worker-build`).
 cd crates/remote-worker
 wrangler d1 create sekai-remote     # once; paste the id into wrangler.toml
 wrangler d1 migrations apply sekai-remote --local
-cp .dev.vars.example .dev.vars      # Discord client id/secret
+cp .dev.vars.example .dev.vars      # Discord/GitHub client id/secret
 wrangler dev    # builds via worker-build, serves on http://localhost:8787
 curl http://localhost:8787/health   # {"status":"ok"}
 curl -X POST http://localhost:8787/v1/repos \
@@ -110,7 +110,8 @@ The site's Vite dev server proxies `/api` here, so the browser flow needs
 no CORS configuration. `.dev.vars.example` pins `APP_ORIGIN`/`SITE_ORIGIN`
 to the Vite origin (`http://localhost:5173`) for that setup; register
 `http://localhost:5173/api/auth/discord/callback` as an additional
-Discord redirect URL for local testing.
+Discord redirect URL and `http://localhost:5173/api/auth/github/callback`
+as an additional GitHub callback URL for local testing.
 
 ## Deploy
 
@@ -119,11 +120,14 @@ wrangler d1 create sekai-remote     # first deploy only; id goes in wrangler.tom
 wrangler d1 migrations apply sekai-remote --remote
 wrangler secret put DISCORD_CLIENT_ID
 wrangler secret put DISCORD_CLIENT_SECRET
+wrangler secret put GITHUB_CLIENT_ID
+wrangler secret put GITHUB_CLIENT_SECRET
 wrangler deploy
 ```
 
 Register `https://<origin>/api/auth/discord/callback` in the Discord
-developer portal, where `<origin>` is `APP_ORIGIN`.
+developer portal and `https://<origin>/api/auth/github/callback` in the
+GitHub OAuth app settings, where `<origin>` is `APP_ORIGIN`.
 
 Recommended layout: serve the static site and route `/api/*` to this
 worker on the same origin. For a split origin, set `APP_ORIGIN` to the
