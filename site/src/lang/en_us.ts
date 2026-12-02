@@ -129,6 +129,96 @@ export const copy: Dictionary = {
     built: "Built with Vue 3 and Vize",
     copyright: "© 2026 sekai contributors",
   },
+  auth: {
+    meta: {
+      login: {
+        title: "Sign in / Create an account — sekai",
+        description:
+          "Sign in to sekai or create an account with a Discord account.",
+      },
+      account: {
+        title: "Account — sekai",
+        description:
+          "Manage the sign-in methods and active devices on your sekai account.",
+      },
+    },
+    login: "Sign in",
+    account: "Account",
+    eyebrow: "sekai account",
+    loginHeading: "Sign in / Create an account",
+    loginLead:
+      "Continue with a Discord account. Your account is created on first sign-in, so registration and sign-in share the same entry point.",
+    facts: [
+      {
+        title: "One account across devices",
+        body: "Every browser gets its own session. Sign in from another browser or device with the same Discord account.",
+      },
+      {
+        title: "Built for more sign-in methods",
+        body: "Sign-in methods are stored against the account. GitHub or email can be added later without replacing the account.",
+      },
+      {
+        title: "Sign out device by device",
+        body: "Review active sessions on the account page and revoke only the devices you no longer use.",
+      },
+    ],
+    cardLabel: "sign in",
+    cardHeading: "Connect your account",
+    cardBody:
+      "The button below opens Discord's authorization screen. sekai only receives your username, display name, and avatar.",
+    discord: "Continue with Discord",
+    pending: "More sign-in methods are coming later.",
+    privacy: "No passwords are stored. Discord manages your credentials.",
+    signedInHeading: "You are signed in",
+    signedInBody: "This browser is connected to your account.",
+    openAccount: "Open account",
+    signOut: "Sign out",
+    unavailable:
+      "The authentication server could not be reached. Please try again later.",
+    linked: "The sign-in method was linked.",
+    errors: {
+      unconfigured: "Discord sign-in has not been configured yet.",
+      denied: "Sign-in was cancelled.",
+      state: "This sign-in link expired. Please try again.",
+      provider: "Could not reach Discord. Please try again later.",
+      identity_conflict:
+        "This sign-in method is already linked to another account.",
+      link_requires_login: "Sign in before linking a sign-in method.",
+      invalid_request: "The request could not be processed.",
+      unauthorized: "Sign-in is required.",
+      unknown: "Sign-in failed. Please try again.",
+    },
+  },
+  account: {
+    eyebrow: "account",
+    heading: "Account",
+    lead: "Manage the devices signed in to this account and the sign-in methods connected to it.",
+    signInFirst: "Sign in to view your account.",
+    profileLabel: "profile",
+    memberSince: "Member since",
+    accountId: "Account ID",
+    identitiesTitle: "Sign-in methods",
+    identitiesLead: "Several sign-in methods can be linked to one account.",
+    identitiesPending:
+      "Discord is the only method for now. More methods are coming later.",
+    identityLinked: "Linked",
+    identityLinkedNotice: "The sign-in method was linked.",
+    sessionsTitle: "Signed-in devices",
+    sessionsLead:
+      "Devices currently signed in to this account. Sign out any device you no longer use.",
+    current: "This device",
+    deviceUnknown: "Unknown device",
+    sessionCreated: "Signed in",
+    sessionLastSeen: "Last used",
+    revoke: "Sign out",
+    revoking: "Working…",
+    revokeError: "Could not sign the device out.",
+    logoutError: "Sign-out failed.",
+    sessionsError: "Could not load the signed-in devices.",
+    loading: "Loading…",
+    noSessions: "No devices are signed in.",
+    refresh: "Reload",
+  },
 };
 
 export const siteMeta = {
