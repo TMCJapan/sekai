@@ -1,15 +1,23 @@
 <script setup lang="ts">
+import { computed } from "vue";
+import { useAuth } from "../auth";
 import { repoUrl } from "../content";
 import { useI18n } from "../i18n";
 
 const { t, locale, setLocale } = useI18n();
+const { user, ready } = useAuth();
+
+const initial = computed(() => {
+  const name = user.value?.displayName.trim() ?? "";
+  return name ? name.slice(0, 1).toUpperCase() : "?";
+});
 </script>
 
 <template>
   <a class="skip-link" href="#main">{{ t.ui.skipToContent }}</a>
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="#top" aria-label="sekai">
+      <a class="brand" href="./#top" aria-label="sekai">
         <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
           <rect x="1" y="1" width="10" height="10" class="mark-blue" />
           <rect x="13" y="1" width="10" height="10" class="mark-cyan" />
@@ -20,8 +28,8 @@ const { t, locale, setLocale } = useI18n();
       </a>
 
       <nav class="site-nav" :aria-label="t.ui.primaryNav">
-        <a href="#feature">{{ t.nav.feature }}</a>
-        <a href="#install">{{ t.nav.install }}</a>
+        <a href="./#feature">{{ t.nav.feature }}</a>
+        <a href="./#install">{{ t.nav.install }}</a>
         <a class="nav-github" :href="repoUrl" target="_blank" rel="noreferrer">
           {{ t.nav.github }}
           <svg viewBox="0 0 12 12" aria-hidden="true">
@@ -48,6 +56,31 @@ const { t, locale, setLocale } = useI18n();
         >
           EN
         </button>
+      </div>
+
+      <div class="header-auth">
+        <a v-if="user" class="account-link" href="./account">
+          <img
+            v-if="user.avatarUrl"
+            class="account-avatar"
+            :src="user.avatarUrl"
+            alt=""
+            width="24"
+            height="24"
+            referrerpolicy="no-referrer"
+          />
+          <span
+            v-else
+            class="account-avatar account-avatar--fallback"
+            aria-hidden="true"
+          >
+            {{ initial }}
+          </span>
+          <span class="account-name">{{ user.displayName }}</span>
+        </a>
+        <a v-else class="login-link" href="./login" :aria-busy="!ready">
+          {{ t.auth.login }}
+        </a>
       </div>
     </div>
   </header>
@@ -144,6 +177,81 @@ const { t, locale, setLocale } = useI18n();
   stroke-linecap: square;
 }
 
+.header-auth {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.login-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-family: var(--font-data);
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  text-decoration: none;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.login-link:hover {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.account-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding-block: 0.3rem;
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+}
+
+.account-link:hover .account-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.account-avatar {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--paper-3);
+  object-fit: cover;
+}
+
+.account-avatar--fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-color: var(--moss);
+  background: var(--moss);
+  color: var(--paper);
+  font-family: var(--font-display);
+  font-size: 0.65rem;
+}
+
+.account-name {
+  max-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .locale-switch {
   display: flex;
   align-items: baseline;
@@ -187,6 +295,10 @@ const { t, locale, setLocale } = useI18n();
 
   .header-inner {
     gap: 1rem;
+  }
+
+  .account-name {
+    display: none;
   }
 
   .brand-name {

@@ -1,7 +1,8 @@
 # sekai site
 
-The main landing page for sekai. It is a single Vue 3 page compiled by
-[Vize](https://vizejs.dev) through [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
+The site for sekai: a landing page plus `/login` and `/account`, built as a
+Vue 3 multi-page app compiled by [Vize](https://vizejs.dev) through
+[`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
 
 ## Requirements
 
@@ -25,11 +26,49 @@ bun run typecheck
 ```
 
 The static output is written to `site/dist/`. `base` is `./`, so the build can be
-served from any path, including a GitHub Pages project site.
+served from any path, including a GitHub Pages project site. The site ships no
+server code: `/api/auth/*` is served by `crates/remote-worker`.
+
+## Authentication
+
+The header links to `/login`, which doubles as the registration page: the first
+successful Discord sign-in creates the account. `/account` lists the linked
+identities and every browser session, and can revoke them individually.
+
+The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
+browser only receives an opaque session cookie; the database stores its SHA-256
+hash. See the worker README for the D1 schema, Discord credentials, and
+deployment steps.
+
+Identities are linked with `/api/auth/<provider>/start?mode=link`; the callback
+adds the identity to the current account instead of creating a new one, and
+identities are never merged automatically by email.
+
+### Origin layout
+
+By default the site calls `/api/auth/*` on its own origin:
+
+- In development, `bun run dev` serves the site and Vite proxies `/api` to the
+  worker on `http://127.0.0.1:8787`. The backend is not part of this directory:
+  its local D1 database, Discord credentials, and `wrangler dev` setup live in
+  `crates/remote-worker/README.md`. Without the worker the pages render, but
+  sign-in reports that the authentication server is unavailable.
+- In production, route `/api/*` on the site's origin to the worker (for example
+  with a Cloudflare Worker route). Cookies stay same-origin and no CORS setup is
+  needed.
+- If the worker runs on another origin, set `VITE_API_BASE=https://api.example`
+  at build time, set `SITE_ORIGIN` on the worker, and configure
+  `AUTH_COOKIE_SAMESITE` as described in the worker README. Third-party cookie
+  blocking makes this the less reliable layout.
+
+```sh
+# site/.env.local, only for a split-origin deployment
+VITE_API_BASE=https://api.example
+```
 
 For deployment, `crates/remote-worker` serves `site/dist` as Worker static
 assets on the same origin as `/api/*`; its `[build]` step runs `bun run build`
-first. See the worker README for the deploy and local-development setup.
+first. See the worker README for the deploy steps.
 
 ## Checks
 
@@ -53,10 +92,13 @@ run with `bunx -b`.
 
 ## Layout
 
-- `src/App.vue` — page composition
-- `src/components/` — header, hero, world-map demo, workflow, install, footer
+- `src/App.vue` — page composition and `/login` / `/account` routing
+- `src/components/` — header, hero, world-map demo, workflow, install, auth, footer
 - `src/content.ts` — Japanese and English copy
 - `src/world.ts` — deterministic 32 × 32 chunk map and demo commits
+- `src/auth.ts` — session state and the `/api/auth/*` client
+- `src/api.ts` — API base URL and OAuth start links
+- `src/api-types.ts` — wire types mirroring the Rust DTOs
 - `src/styles.css` — design tokens and shared primitives
 
 Typography uses Noto Sans for Latin text and Noto Sans JP for Japanese, loaded

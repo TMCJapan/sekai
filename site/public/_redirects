@@ -1,0 +1,4 @@
+# Cloudflare Pages resolves `/login` to `login.html` on its own; only the
+# trailing-slash variants need pinning so relative asset URLs keep working.
+/login/ /login 301
+/account/ /account 301
