@@ -201,13 +201,6 @@ pub enum ResolveError<M> {
         /// Requested ref name.
         name: RefName,
     },
-    /// The ref exists but names no commit yet.
-    UnbornRef {
-        /// Requested ref name.
-        name: RefName,
-    },
-    /// The revision reads HEAD, but the store has no active ref.
-    NoActiveRef,
     /// The revision reads HEAD, whose branch has no commit yet.
     UnbornHead {
         /// Branch HEAD names.
@@ -235,8 +228,6 @@ impl<M: fmt::Debug> fmt::Display for ResolveError<M> {
             Self::Meta(_) => write!(f, "commit metadata failed"),
             Self::UnknownCommit { id } => write!(f, "unknown commit: {id}"),
             Self::UnknownRef { name } => write!(f, "unknown ref: {name}"),
-            Self::UnbornRef { name } => write!(f, "ref has no commit yet: {name}"),
-            Self::NoActiveRef => write!(f, "HEAD names no ref: the store has no active ref"),
             Self::UnbornHead { branch } => write!(
                 f,
                 "your current branch '{branch}' does not have any commits yet"
@@ -250,7 +241,7 @@ impl<M: fmt::Debug> fmt::Display for ResolveError<M> {
 ///
 /// `HEAD` is the commit of the opened worktree's HEAD. A commit ID must
 /// name a recorded commit, and a name is looked up as a branch; an unborn
-/// one has no commit to point at yet. A `~<n>` step then follows the first
+/// branch has no ref and is unknown. A `~<n>` step then follows the first
 /// parent `n` times, as Git's `get_nth_ancestor` does; a step past a root
 /// commit is an `UnknownRevision`. Parents are stored sorted by ID, so for a
 /// commit with several the first is the lowest-ID one; commits sekai records
@@ -300,14 +291,11 @@ async fn branch_commit<M: MetaStore>(
     meta: &M,
     name: RefName,
 ) -> Result<CommitId, ResolveError<M::Error>> {
-    let found = meta
-        .lookup_ref(&Ref::branch(name.clone()))
+    meta.lookup_ref(&Ref::branch(name.clone()))
         .await
-        .map_err(ResolveError::Meta)?;
-    let Some(record) = found else {
-        return Err(ResolveError::UnknownRef { name });
-    };
-    record.commit.ok_or(ResolveError::UnbornRef { name })
+        .map_err(ResolveError::Meta)?
+        .map(|record| record.commit)
+        .ok_or(ResolveError::UnknownRef { name })
 }
 
 #[cfg(test)]
@@ -332,14 +320,14 @@ mod tests {
         Revision::parse(text).unwrap()
     }
 
-    /// `root <- middle <- tip`, with `main` active on `tip`.
+    /// `root <- middle <- tip`, with `main` on `tip`.
     fn linear_history() -> (MemMeta, [CommitId; 3]) {
         let mut meta = MemMeta::default();
         let root = block_on(meta.create_commit(100, &[])).unwrap();
         let middle = block_on(meta.create_commit(200, &[root])).unwrap();
         let tip = block_on(meta.create_commit(300, &[middle])).unwrap();
         let main = RefName::parse("main").unwrap();
-        block_on(meta.create_ref(&Ref::branch(main.clone()), tip, 300)).unwrap();
+        block_on(meta.create_ref(&Ref::branch(main.clone()), tip)).unwrap();
         meta.with_head(Head::Branch(main));
         (meta, [root, middle, tip])
     }
@@ -432,12 +420,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unborn_ref_resolves_to_nothing() {
+    fn an_unborn_branch_is_unknown_by_name() {
         let mut meta = MemMeta::default();
-        meta.with_active_ref(&RefName::parse("main").unwrap());
+        meta.with_head(Head::Branch(RefName::parse("main").unwrap()));
         assert_eq!(
             block_on(resolve_revision(&meta, &revision("main"))),
-            Err(ResolveError::UnbornRef {
+            Err(ResolveError::UnknownRef {
                 name: RefName::parse("main").unwrap()
             })
         );
@@ -614,12 +602,10 @@ mod tests {
         .unwrap()
         .id;
         // A second history: its root shares no ancestor with `first`. No
-        // ref operation makes a ref unborn again, so the fake's open fields
-        // stand in for one.
-        let main = Ref::branch(RefName::parse("main").unwrap());
-        if let Some(record) = meta.refs.get_mut(&main) {
-            record.commit = None;
-        }
+        // ref operation makes HEAD's branch unborn again, so the fake's
+        // open fields stand in for one.
+        meta.refs
+            .remove(&Ref::branch(RefName::parse("main").unwrap()));
         let other = block_on(meta.apply_commit_incremental(
             200,
             &[],

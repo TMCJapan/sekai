@@ -58,6 +58,10 @@ first, then `Caused by:` lines), JSON-escaped.
 
 ## Compatibility
 
+Semantics change: `branch` lists an unborn branch only from the worktree
+whose HEAD names it. A linked worktree no longer lists the main
+worktree's unborn `main`. The payload shape is unchanged.
+
 Change (ADR-0043): the `repo` command gains `list`. Its payload is an
 array of repository summaries; `create` keeps its existing record
 payload. See the `repo` payload below.
@@ -388,6 +392,8 @@ outside the measured phases.
 
 `name` is the full refname. `commit` is `null` while the branch is
 unborn: a fresh store lists `main` that way, before its first commit.
+Only the opened worktree's own unborn branch is listed; another
+worktree's has no ref yet and does not appear.
 `head` is `true` on HEAD's branch. There are no patterns; filter with
 `jq` (`.result[] | select(.name | startswith("refs/heads/feature/"))`).
 

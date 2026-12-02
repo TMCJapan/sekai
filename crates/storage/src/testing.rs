@@ -12,7 +12,7 @@ use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use sekai_util::{
     ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, NamedScope, Ref, RefKind,
-    RefName, RegionHash, RootHash, ScopeName, chunk_coord::ChunkCoord, worktree::Head,
+    RegionHash, RootHash, ScopeName, chunk_coord::ChunkCoord, worktree::Head,
 };
 
 use crate::meta::{MetaStore, commit_hash};
@@ -43,20 +43,13 @@ pub enum MemError {
         /// Ref that was asked for.
         name: Ref,
     },
-    /// The store has no active ref to hang a new commit from.
-    NoActiveRef,
-    /// The new commit does not continue the active ref's target.
+    /// The new commit does not continue HEAD's commit.
     NotContinuing {
         /// Target the new commit had to include as a parent.
         base: CommitId,
     },
     /// The ref already exists.
     RefExists {
-        /// Ref that was asked for.
-        name: Ref,
-    },
-    /// The active ref cannot be removed or moved by a ref operation.
-    ActiveRefProtected {
         /// Ref that was asked for.
         name: Ref,
     },
@@ -157,22 +150,6 @@ impl MemMeta {
             self.root_nodes.insert(*hash, node);
         }
         Ok(())
-    }
-
-    /// Add an active ref, the way a fresh store looks: one ref, unborn,
-    /// waiting for the first commit.
-    ///
-    /// Any previously active ref is deactivated: the fake keeps the same
-    /// single-active-ref invariant as the backend.
-    pub fn with_active_ref(&mut self, name: &RefName) {
-        let name = &Ref::branch(name.clone());
-        for (ref_name, record) in &mut self.refs {
-            record.active = ref_name == name;
-        }
-        self.refs
-            .entry(name.clone())
-            .and_modify(|record| record.active = true)
-            .or_insert_with(|| CommitRef::new(name.clone(), None, true, 0));
     }
 }
 
@@ -399,7 +376,7 @@ impl MetaStore for MemMeta {
             Head::Branch(branch) => self
                 .refs
                 .get(&Ref::branch(branch.clone()))
-                .and_then(|record| record.commit),
+                .map(|record| record.commit),
             Head::Detached(commit) => Some(*commit),
         };
         // A born HEAD moves along its own history: unrelated parents would
@@ -429,8 +406,8 @@ impl MetaStore for MemMeta {
                 let name = Ref::branch(branch);
                 self.refs
                     .entry(name.clone())
-                    .and_modify(|record| record.commit = Some(id))
-                    .or_insert_with(|| CommitRef::new(name, Some(id), false, created_at_ms));
+                    .and_modify(|record| record.commit = id)
+                    .or_insert_with(|| CommitRef::new(name, id));
             }
             Head::Detached(_) => self.head = Some(Head::Detached(id)),
         }
@@ -441,7 +418,6 @@ impl MetaStore for MemMeta {
         &mut self,
         name: &Ref,
         commit: CommitId,
-        created_at_ms: u64,
     ) -> impl Future<Output = Result<(), MemError>> + Send {
         // Mirrors the backend: the commit is checked before the name.
         if !self.holds_commit(commit) {
@@ -450,10 +426,8 @@ impl MetaStore for MemMeta {
         if self.refs.contains_key(name) {
             return core::future::ready(Err(MemError::RefExists { name: name.clone() }));
         }
-        self.refs.insert(
-            name.clone(),
-            CommitRef::new(name.clone(), Some(commit), false, created_at_ms),
-        );
+        self.refs
+            .insert(name.clone(), CommitRef::new(name.clone(), commit));
         core::future::ready(Ok(()))
     }
 
@@ -472,7 +446,7 @@ impl MetaStore for MemMeta {
         let result = match self.refs.get_mut(name) {
             None => Err(MemError::UnknownRef { name: name.clone() }),
             Some(record) => {
-                record.commit = Some(commit);
+                record.commit = commit;
                 Ok(())
             }
         };
@@ -507,33 +481,6 @@ impl MetaStore for MemMeta {
 
     fn head(&self) -> impl Future<Output = Result<Head, MemError>> + Send {
         core::future::ready(self.head.clone().ok_or(MemError::UnknownWorktree))
-    }
-
-    fn active_ref(&self) -> impl Future<Output = Result<Option<CommitRef>, MemError>> + Send {
-        let active = self.refs.values().find(|record| record.active).cloned();
-        // Mirrors the backend: the target commit must exist.
-        if let Some(record) = &active
-            && let Some(commit) = record.commit
-            && !self.commits.iter().any(|held| held.id == commit)
-        {
-            return core::future::ready(Err(MemError::UnknownCommit { id: commit }));
-        }
-        core::future::ready(Ok(active))
-    }
-
-    fn activate_ref(&mut self, name: &Ref) -> impl Future<Output = Result<(), MemError>> + Send {
-        let Some(record) = self.refs.get(name) else {
-            return core::future::ready(Err(MemError::UnknownRef { name: name.clone() }));
-        };
-        if let Some(commit) = record.commit
-            && !self.commits.iter().any(|held| held.id == commit)
-        {
-            return core::future::ready(Err(MemError::UnknownCommit { id: commit }));
-        }
-        for record in self.refs.values_mut() {
-            record.active = record.name == *name;
-        }
-        core::future::ready(Ok(()))
     }
 
     fn set_scope(
@@ -578,7 +525,7 @@ impl MetaStore for MemMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sekai_util::{ChunkHash, Dimension, RegionKind};
+    use sekai_util::{ChunkHash, Dimension, RefName, RegionKind};
 
     const OVER: Dimension = Dimension::OVERWORLD;
     const REGION: RegionKind = RegionKind::Region;
@@ -621,7 +568,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .commit,
-            Some(second)
+            second
         );
     }
 
@@ -653,14 +600,14 @@ mod tests {
         let missing = CommitId([0xEE; 32]);
 
         assert_eq!(
-            block_on(meta.create_ref(&branch("dev"), missing, 0)),
+            block_on(meta.create_ref(&branch("dev"), missing)),
             Err(MemError::UnknownCommit { id: missing })
         );
-        block_on(meta.create_ref(&branch("dev"), root, 7)).unwrap();
+        block_on(meta.create_ref(&branch("dev"), root)).unwrap();
         let created = block_on(meta.lookup_ref(&branch("dev"))).unwrap().unwrap();
-        assert_eq!(created, CommitRef::new(branch("dev"), Some(root), false, 7));
+        assert_eq!(created, CommitRef::new(branch("dev"), root));
         assert_eq!(
-            block_on(meta.create_ref(&branch("dev"), root, 8)),
+            block_on(meta.create_ref(&branch("dev"), root)),
             Err(MemError::RefExists {
                 name: branch("dev")
             })
@@ -672,12 +619,12 @@ mod tests {
         let mut meta = store_with_ref();
         let first = block_on(meta.create_commit(1_000, &[])).unwrap();
         let second = block_on(meta.create_commit(2_000, &[first])).unwrap();
-        block_on(meta.create_ref(&branch("dev"), first, 7)).unwrap();
+        block_on(meta.create_ref(&branch("dev"), first)).unwrap();
 
         block_on(meta.move_ref(&branch("dev"), second)).unwrap();
         assert_eq!(
             block_on(meta.lookup_ref(&branch("dev"))).unwrap().unwrap(),
-            CommitRef::new(branch("dev"), Some(second), false, 7)
+            CommitRef::new(branch("dev"), second)
         );
         assert_eq!(
             block_on(meta.move_ref(&branch("gone"), first)),
@@ -717,7 +664,7 @@ mod tests {
         let first = block_on(meta.apply_commit_incremental(1_000, &[], &[present(0, 0, 1)]))
             .unwrap()
             .id;
-        block_on(meta.create_ref(&branch("other"), first, 0)).unwrap();
+        block_on(meta.create_ref(&branch("other"), first)).unwrap();
         meta.with_worktree(Head::Branch(RefName::parse("other").unwrap()));
         let second = block_on(meta.apply_commit_incremental(2_000, &[first], &[present(1, 0, 2)]))
             .unwrap()
@@ -725,7 +672,7 @@ mod tests {
         let target = |meta: &MemMeta, name| {
             block_on(meta.lookup_ref(&branch(name)))
                 .unwrap()
-                .and_then(|record| record.commit)
+                .map(|record| record.commit)
         };
         assert_eq!(
             (target(&meta, "main"), target(&meta, "other")),

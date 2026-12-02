@@ -41,11 +41,9 @@ CREATE TABLE commit_parents(
 );
 
 -- Named, movable pointers to commits: the store's branch model. A ref
--- whose `commit_id` is NULL is unborn - it names a history without a
--- commit yet. At most one ref is active, enforced by the partial index
--- below; the application keeps exactly one, because new commits hang
--- from it (the store's HEAD). `commit_id` has no cascade: the default
--- `NO ACTION` blocks deleting a commit a ref still names.
+-- always names a commit; a branch a HEAD names before its first commit
+-- is unborn and has no row, as in Git. `commit_id` has no cascade: the
+-- default `NO ACTION` blocks deleting a commit a ref still names.
 -- Names are full Git refnames (`refs/heads/main`), byte-wise and
 -- case-sensitive: `main` and `Main` are distinct, and `ORDER BY name`
 -- follows that byte order. Only the reserved `HEAD` spelling in the
@@ -53,14 +51,8 @@ CREATE TABLE commit_parents(
 CREATE TABLE refs(
     name TEXT NOT NULL COLLATE BINARY PRIMARY KEY
         CHECK (name GLOB 'refs/heads/?*'),
-    commit_id BLOB NULL REFERENCES commits(id),
-    active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1)),
-    created_at_ms INTEGER NOT NULL
+    commit_id BLOB NOT NULL REFERENCES commits(id)
 );
-
--- At most one active ref: the partial index covers the active rows only.
-CREATE UNIQUE INDEX idx_refs_active
-    ON refs(active) WHERE active = 1;
 
 -- The worktrees a store backs up. The store's own (main) worktree,
 -- registered at init, has a NULL `path`: it is the store root, so any

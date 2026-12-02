@@ -383,9 +383,10 @@ part of the public ID. See
 
 Ref objects are the store's movable pointers to commits: named
 branches. A ref names a commit and moves with the history it names; a
-branch without a commit is _unborn_. New commits land on `HEAD`, the
-HEAD of the worktree the store was opened from (below). A fresh store's
-HEAD names `main`, unborn.
+branch a HEAD names before its first commit is _unborn_ and has no ref,
+as in Git. New commits land on `HEAD`, the HEAD of the worktree the
+store was opened from (below). A fresh store has no refs, and its HEAD
+names `main`, unborn.
 
 The store keys refs by the full Git refname (`refs/heads/main`); commands
 and JSON show the short name (`main`).
@@ -416,8 +417,7 @@ transaction: the branch HEAD names moves (an unborn one is created), and
 a detached HEAD moves itself. A branch any worktree's HEAD names cannot
 be deleted or moved by a ref operation: only a commit moves it. Two
 worktrees on different branches fork the history: each commit continues
-its own HEAD, not the newest commit in the store. The legacy active-ref
-flag on `refs` no longer steers anything and is being removed.
+its own HEAD, not the newest commit in the store.
 
 Refs point at commit hashes. Like Git, identity is derived from content;
 a recorded commit is immutable, so a ref's target keeps resolving to the

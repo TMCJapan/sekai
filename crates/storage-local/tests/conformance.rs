@@ -942,7 +942,7 @@ async fn a_link_opens_its_worktree_under_any_spelling() {
     let store = LocalStore::open(base.join("store")).await.unwrap();
     let feature = sekai_util::Ref::branch(RefName::parse("feature").unwrap());
     let landed = store.meta().lookup_ref(&feature).await.unwrap().unwrap();
-    assert_eq!(landed.commit, parents.first().copied());
+    assert_eq!(Some(landed.commit), parents.first().copied());
 }
 
 /// Every spelling of the store root opens the main worktree: with a
@@ -983,7 +983,7 @@ async fn the_root_opens_the_main_worktree_under_any_spelling() {
     let store = LocalStore::open(&root).await.unwrap();
     let main = sekai_util::Ref::branch(RefName::default_branch());
     let landed = store.meta().lookup_ref(&main).await.unwrap().unwrap();
-    assert_eq!(landed.commit, parents.first().copied());
+    assert_eq!(Some(landed.commit), parents.first().copied());
 }
 
 /// A moved or copied store keeps its main worktree: the root still opens

@@ -156,20 +156,16 @@ pub trait MetaStore {
         entries: &[CommitEntry],
     ) -> impl Future<Output = Result<ApplyOutcome, Self::Error>> + Send;
 
-    /// Create the ref `name`, inactive, pointing at `commit`.
+    /// Create the ref `name` pointing at `commit`.
     ///
-    /// Fails when `name` already exists or `commit` does not. A new ref
-    /// always names a commit: the only unborn ref is the one a fresh store
-    /// starts with.
+    /// Fails when `name` already exists or `commit` does not.
     fn create_ref(
         &mut self,
         name: &Ref,
         commit: CommitId,
-        created_at_ms: u64,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
-    /// Point the existing ref `name` at `commit`, keeping its active flag
-    /// and creation time.
+    /// Point the existing ref `name` at `commit`.
     ///
     /// Fails when `name` or `commit` does not exist, and when `name` is any
     /// worktree's HEAD, unborn too: only a commit ([`Self::commit_tree`]
@@ -205,14 +201,6 @@ pub trait MetaStore {
     /// sees no locations. Fails when the store was opened from a location
     /// no worktree is registered at.
     fn head(&self) -> impl Future<Output = Result<Head, Self::Error>> + Send;
-
-    /// The active ref, or `None` when the store has none. Commits no
-    /// longer read or move it; it remains until the flag is dropped.
-    fn active_ref(&self) -> impl Future<Output = Result<Option<CommitRef>, Self::Error>> + Send;
-
-    /// Make `name` the active ref. The name and its non-`None` target must
-    /// exist.
-    fn activate_ref(&mut self, name: &Ref) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Store `scope`, replacing every area of an existing scope of the same
     /// name in one atomic step.

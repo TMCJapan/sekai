@@ -141,7 +141,7 @@ async fn each_worktree_commits_on_its_own_head() {
         instance
             .store_mut()
             .meta_mut()
-            .create_ref(&feature, first, 0)
+            .create_ref(&feature, first)
             .await
             .unwrap();
         instance
@@ -189,6 +189,37 @@ async fn each_worktree_commits_on_its_own_head() {
     // The store's own worktree stayed on `main`.
     let own = fixtures::open(&store).await.unwrap();
     assert_eq!(own.current_commit_id().await.unwrap(), Some(first));
+}
+
+/// An unborn branch has no ref: only the worktree whose HEAD names it
+/// lists it.
+#[tokio::test]
+async fn each_worktree_lists_only_its_own_unborn_branch() {
+    let root = tempdir();
+    let store = root.path().join("store");
+    let link = root.path().join("linked.sekai");
+    let feature = RefName::parse("feature").unwrap();
+    fixtures::init(&store)
+        .await
+        .unwrap()
+        .store()
+        .add_worktree(&link, Head::Branch(feature.clone()))
+        .await
+        .unwrap();
+
+    for (location, branch) in [(&store, main_branch()), (&link, feature)] {
+        let instance = fixtures::open(location).await.unwrap();
+        assert_eq!(
+            instance.list_branches().await.unwrap(),
+            [ListedBranch {
+                name: branch,
+                commit: None,
+                head: true,
+            }],
+            "{}",
+            location.display()
+        );
+    }
 }
 
 #[tokio::test]
