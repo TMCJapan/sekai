@@ -130,7 +130,7 @@ export const copy: Dictionary = {
       login: {
         title: "ログイン / 新規登録 — sekai",
         description:
-          "Discord アカウントで sekai にログイン、または新規登録します。",
+          "Discord / GitHub アカウントで sekai にログイン、または新規登録します。",
       },
       account: {
         title: "アカウント — sekai",
@@ -143,15 +143,15 @@ export const copy: Dictionary = {
     eyebrow: "sekai account",
     loginHeading: "ログイン / 新規登録",
     loginLead:
-      "Discord アカウントで続けられます。初回のログイン時にアカウントが作成されるため、登録とログインは同じ入口です。",
+      "Discord / GitHub アカウントで続けられます。初回のログイン時にアカウントが作成されるため、登録とログインは同じ入口です。",
     facts: [
       {
         title: "複数の端末で同じアカウント",
-        body: "端末ごとに独立したセッションを発行します。ブラウザを変えても、同じ Discord アカウントでログインできます。",
+        body: "端末ごとに独立したセッションを発行します。ブラウザを変えても、同じアカウントでログインできます。",
       },
       {
         title: "認証方法を追加できる設計",
-        body: "認証方法はアカウントに紐づけて保存します。今後 GitHub やメールアドレスを追加しても、同じアカウントを使えます。",
+        body: "認証方法はアカウントに紐づけて保存します。Discord と GitHub を連携でき、今後メールアドレスを追加しても同じアカウントを使えます。",
       },
       {
         title: "端末ごとにログアウト",
@@ -161,10 +161,11 @@ export const copy: Dictionary = {
     cardLabel: "sign in",
     cardHeading: "アカウントに接続",
     cardBody:
-      "下のボタンから Discord の認可画面に進みます。sekai が受け取るのは、ユーザー名、表示名、アイコンだけです。",
+      "下のボタンから各サービスの認可画面に進みます。sekai が受け取るのは、ユーザー名、表示名、アイコンだけです。",
     discord: "Discord で続ける",
+    github: "GitHub で続ける",
     pending: "その他の認証方法は準備中です。",
-    privacy: "パスワードは保存しません。認証情報は Discord が管理します。",
+    privacy: "パスワードは保存しません。認証情報は各サービスが管理します。",
     signedInHeading: "ログインしています",
     signedInBody: "このブラウザはアカウントに接続されています。",
     openAccount: "アカウントを開く",
@@ -173,11 +174,11 @@ export const copy: Dictionary = {
       "認証サーバーに接続できませんでした。時間をおいて、もう一度お試しください。",
     linked: "認証方法を連携しました。",
     errors: {
-      unconfigured: "Discord ログインはまだ設定されていません。",
+      unconfigured: "このログイン方法はまだ設定されていません。",
       denied: "ログインがキャンセルされました。",
       state: "ログインの有効期限が切れました。もう一度お試しください。",
       provider:
-        "Discord との通信に失敗しました。時間をおいて、もう一度お試しください。",
+        "認証サービスとの通信に失敗しました。時間をおいて、もう一度お試しください。",
       identity_conflict: "この認証方法は、別のアカウントに連携されています。",
       link_requires_login: "認証方法を連携するには、先にログインしてください。",
       invalid_request: "リクエストを処理できませんでした。",
@@ -196,7 +197,8 @@ export const copy: Dictionary = {
     identitiesTitle: "認証方法",
     identitiesLead: "複数の認証方法を同じアカウントに連携できます。",
     identitiesPending:
-      "現在は Discord のみ対応しています。ほかの認証方法は準備中です。",
+      "Discord と GitHub を連携できます。ほかの認証方法は準備中です。",
+    linkProvider: (name) => `${name} を連携`,
     identityLinked: "連携日",
     identityLinkedNotice: "認証方法を連携しました。",
     sessionsTitle: "ログイン中の端末",

@@ -118,6 +118,7 @@ export interface Dictionary {
     cardHeading: string;
     cardBody: string;
     discord: string;
+    github: string;
     pending: string;
     privacy: string;
     signedInHeading: string;
@@ -139,6 +140,7 @@ export interface Dictionary {
     identitiesTitle: string;
     identitiesLead: string;
     identitiesPending: string;
+    linkProvider: (name: string) => string;
     identityLinked: string;
     identityLinkedNotice: string;
     sessionsTitle: string;
