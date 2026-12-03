@@ -27,7 +27,9 @@ use worker::{
 
 use cookie::Cookies;
 use crypto::{pkce_challenge, random_token, sha256};
-use dto::{ErrorBody, OkResponse, SessionCreated, SessionResponse, SessionSummary, SessionsResponse};
+use dto::{
+    ErrorBody, OkResponse, SessionCreated, SessionResponse, SessionSummary, SessionsResponse,
+};
 use provider::Provider;
 use store::{LinkResult, LoadedSession};
 

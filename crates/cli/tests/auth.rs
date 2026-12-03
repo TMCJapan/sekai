@@ -49,6 +49,11 @@ fn mock_remote(responses: Vec<(u16, &'static str)>) -> (String, JoinHandle<Vec<C
                     Err(err) => panic!("accept failed: {err}"),
                 }
             };
+            // Accepted sockets inherit non-blocking mode on macOS and Windows.
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut request_line = String::new();
             reader.read_line(&mut request_line).unwrap();
