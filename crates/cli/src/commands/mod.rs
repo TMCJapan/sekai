@@ -23,6 +23,10 @@ use sekai_platform::{thread::ThreadRunner, time::Clock};
 use crate::cli::{Cli, Command, Selection, TimingArgs};
 use crate::style::Styler;
 
+/// Advice for a person after a failure, shown after the error and never
+/// in JSON. Only a refused `branch -d` has any yet.
+pub(crate) use branch::hint;
+
 /// Render Unix milliseconds as RFC 3339, falling back to raw millis when
 /// the timestamp does not fit.
 fn format_time(created_at_ms: u64) -> String {

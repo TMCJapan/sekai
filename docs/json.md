@@ -58,6 +58,11 @@ first, then `Caused by:` lines), JSON-escaped.
 
 ## Compatibility
 
+Change: `branch` gains create (`branch [-f] <name> [<start>]`) and
+delete (`branch -d` / `-D <branch>...`). Create returns the written ref,
+delete an array of the deleted ones; the listing payload is unchanged.
+See the `branch` payload below.
+
 Semantics change: `branch` lists an unborn branch only from the worktree
 whose HEAD names it. A linked worktree no longer lists the main
 worktree's unborn `main`. The payload shape is unchanged.
@@ -396,6 +401,28 @@ Only the opened worktree's own unborn branch is listed; another
 worktree's has no ref yet and does not appear.
 `head` is `true` on HEAD's branch. There are no patterns; filter with
 `jq` (`.result[] | select(.name | startswith("refs/heads/feature/"))`).
+
+`branch [-f] <name> [<start>]` returns the branch it wrote, `start`
+(default HEAD's commit) resolved:
+
+```jsonc
+{"name": "refs/heads/dev", "commit": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"}
+```
+
+`branch -d` / `-D <branch>...` returns the deleted branches in argument
+order, each with the commit it named:
+
+```jsonc
+[{"name": "refs/heads/dev", "commit": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"}]
+```
+
+Deletion stops at the first failure, leaving the branches after it
+(deviation: Git reports each failure and carries on), and the run is
+then an `error` envelope, though the branches before the failure are
+gone. The human output prints each deletion as it lands, so it shows
+them. A branch any worktree's HEAD names is never created, moved, or
+deleted, unborn too (deviation: Git creates the unborn branch a HEAD
+names); the refusal names no worktree path.
 
 ### `worktree`
 
