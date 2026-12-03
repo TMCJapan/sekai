@@ -131,8 +131,8 @@ fn tempdir(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 /// An initialized store in `root`, returned as the `--store` argument.
-fn init_store(root: &Path) -> String {
-    let store = root.join("store");
+fn init_store(root: impl AsRef<Path>) -> String {
+    let store = root.as_ref().join("store");
     let store = store.to_str().expect("temporary store path is UTF-8");
     let output = sekai(&["--store", store, "init"], b"");
     assert!(
@@ -143,8 +143,8 @@ fn init_store(root: &Path) -> String {
     store.to_owned()
 }
 
-fn config_path(root: &Path) -> std::path::PathBuf {
-    root.join("store/config.toml")
+fn config_path(root: impl AsRef<Path>) -> std::path::PathBuf {
+    root.as_ref().join("store/config.toml")
 }
 
 #[test]
