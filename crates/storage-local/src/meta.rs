@@ -360,22 +360,33 @@ async fn read_head<'c>(
     decode_worktree(&row).map(|worktree| worktree.head)
 }
 
-/// Refuse `name` when some worktree's HEAD names it, born or unborn: only
-/// a commit moves the branch a HEAD names.
-async fn refuse_checked_out<'c>(
+/// Whether some worktree's HEAD names `name`, born or unborn, in
+/// `executor`'s snapshot.
+async fn is_checked_out<'c>(
     executor: impl sqlx::SqliteExecutor<'c>,
     name: &Ref,
-) -> Result<(), StorageError> {
+) -> Result<bool, StorageError> {
     let held: Option<i64> = sqlx::query_scalar("SELECT 1 FROM worktrees WHERE head_ref = ?")
         .bind(name.full_name())
         .fetch_optional(executor)
         .await
         .map_err(db_err)?;
-    match held {
-        Some(_) => Err(StorageError::BranchCheckedOut {
+    Ok(held.is_some())
+}
+
+/// Fail when some worktree's HEAD names `name`, born or unborn: only
+/// a commit moves the branch a HEAD names, and creating an unborn one
+/// would move its HEAD.
+async fn ensure_not_checked_out<'c>(
+    executor: impl sqlx::SqliteExecutor<'c>,
+    name: &Ref,
+) -> Result<(), StorageError> {
+    if is_checked_out(executor, name).await? {
+        Err(StorageError::BranchCheckedOut {
             name: name.name.as_str().to_owned(),
-        }),
-        None => Ok(()),
+        })
+    } else {
+        Ok(())
     }
 }
 
@@ -946,11 +957,13 @@ impl sekai_storage::MetaStore for SqliteMeta {
         .map_err(db_err)?
         .rows_affected();
         if inserted == 0 {
-            tx.rollback().await.map_err(db_err)?;
             return Err(StorageError::RefExists {
                 name: name.name.as_str().to_owned(),
             });
         }
+        // After the insert, so a taken name reports as taken first; a
+        // refusal drops `tx`, which rolls the insert back.
+        ensure_not_checked_out(&mut *tx, name).await?;
         tx.commit().await.map_err(db_err)?;
         Ok(())
     }
@@ -958,7 +971,7 @@ impl sekai_storage::MetaStore for SqliteMeta {
     async fn move_ref(&mut self, name: &Ref, commit: CommitId) -> Result<(), StorageError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         check_commit_exists(&mut tx, commit).await?;
-        refuse_checked_out(&mut *tx, name).await?;
+        ensure_not_checked_out(&mut *tx, name).await?;
         let moved = sqlx::query("UPDATE refs SET commit_id = ? WHERE name = ?")
             .bind(commit_param(commit))
             .bind(name.full_name())
@@ -984,6 +997,10 @@ impl sekai_storage::MetaStore for SqliteMeta {
         row.map(|row| decode_ref(&row)).transpose()
     }
 
+    async fn checked_out(&self, name: &Ref) -> Result<bool, StorageError> {
+        is_checked_out(&self.pool, name).await
+    }
+
     async fn visit_refs<F>(&self, mut visit: F) -> Result<(), StorageError>
     where
         F: FnMut(&CommitRef) -> bool + Send,
@@ -1004,7 +1021,7 @@ impl sekai_storage::MetaStore for SqliteMeta {
         // One transaction, so no worktree can check the branch out between
         // the refusal and the DELETE.
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        refuse_checked_out(&mut *tx, name).await?;
+        ensure_not_checked_out(&mut *tx, name).await?;
         let deleted = sqlx::query("DELETE FROM refs WHERE name = ?")
             .bind(name.full_name())
             .execute(&mut *tx)
@@ -1593,21 +1610,57 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn creating_an_existing_ref_is_refused() {
+    async fn create_ref_refuses_a_taken_or_checked_out_name() {
         let mut meta = memory_meta().await;
         let main = branch(DEFAULT_REF_NAME);
         let feature = branch("feature");
+        let held = branch("held");
         let first = meta.create_commit(1_000, &[]).await.unwrap();
         let second = meta.create_commit(2_000, &[first]).await.unwrap();
+        meta.add_worktree(&key("/worlds/held"), on_branch("held"))
+            .await
+            .unwrap();
 
-        // HEAD's unborn branch has no row, so its name is free.
-        meta.create_ref(&main, first).await.unwrap();
-        assert_eq!(target(&meta, &main).await, Some(first));
+        // An unborn branch has no row, but the HEAD naming it holds the
+        // name: this worktree's and another's alike.
+        for name in [&main, &held] {
+            let err = meta.create_ref(name, first).await.unwrap_err();
+            assert!(
+                matches!(err, StorageError::BranchCheckedOut { .. }),
+                "{err}"
+            );
+            assert_eq!(target(&meta, name).await, None);
+        }
 
         meta.create_ref(&feature, first).await.unwrap();
         let err = meta.create_ref(&feature, second).await.unwrap_err();
         assert!(matches!(err, StorageError::RefExists { ref name } if name == "feature"));
         assert_eq!(target(&meta, &feature).await, Some(first));
+
+        // A taken name reports as taken, checked out or not.
+        let born = meta
+            .apply_commit_incremental(3_000, &[], &[])
+            .await
+            .unwrap()
+            .id;
+        let err = meta.create_ref(&main, first).await.unwrap_err();
+        assert!(matches!(err, StorageError::RefExists { ref name } if name == "main"));
+        assert_eq!(target(&meta, &main).await, Some(born));
+    }
+
+    #[tokio::test]
+    async fn checked_out_reports_every_worktrees_head() {
+        let meta = memory_meta().await;
+        let main = branch(DEFAULT_REF_NAME);
+        let held = branch("held");
+        let free = branch("free");
+        meta.add_worktree(&key("/worlds/held"), on_branch("held"))
+            .await
+            .unwrap();
+
+        assert!(meta.checked_out(&main).await.unwrap());
+        assert!(meta.checked_out(&held).await.unwrap());
+        assert!(!meta.checked_out(&free).await.unwrap());
     }
 
     #[tokio::test]

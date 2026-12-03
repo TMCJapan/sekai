@@ -1,7 +1,7 @@
 //! Worktrees: the worlds a store backs up, each with its own HEAD.
 
 use crate::commit::CommitId;
-use crate::refs::RefName;
+use crate::refs::{Ref, RefKind, RefName};
 
 /// What a worktree's HEAD stores: a branch name or a commit.
 ///
@@ -55,6 +55,11 @@ impl HeadState {
             Self::Detached { .. } => None,
         }
     }
+
+    /// Whether HEAD names the branch `name`, born or unborn.
+    pub fn names(&self, name: &Ref) -> bool {
+        name.kind == RefKind::Branch && self.branch() == Some(&name.name)
+    }
 }
 
 #[cfg(test)]
@@ -80,5 +85,17 @@ mod tests {
         );
         assert_eq!((unborn.commit(), unborn.branch()), (None, Some(&main)));
         assert_eq!((detached.commit(), detached.branch()), (Some(commit), None));
+
+        let named = Ref::branch(main);
+        let other = Ref::branch(RefName::parse("other").unwrap());
+        assert_eq!(
+            (
+                attached.names(&named),
+                unborn.names(&named),
+                detached.names(&named)
+            ),
+            (true, true, false)
+        );
+        assert!(!attached.names(&other));
     }
 }

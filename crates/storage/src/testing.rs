@@ -167,7 +167,7 @@ impl MemMeta {
     }
 
     /// Whether `name` is the branch some worktree's HEAD names.
-    fn checked_out(&self, name: &Ref) -> bool {
+    fn is_checked_out(&self, name: &Ref) -> bool {
         name.kind == RefKind::Branch
             && self
                 .head
@@ -426,6 +426,9 @@ impl MetaStore for MemMeta {
         if self.refs.contains_key(name) {
             return core::future::ready(Err(MemError::RefExists { name: name.clone() }));
         }
+        if self.is_checked_out(name) {
+            return core::future::ready(Err(MemError::BranchCheckedOut { name: name.clone() }));
+        }
         self.refs
             .insert(name.clone(), CommitRef::new(name.clone(), commit));
         core::future::ready(Ok(()))
@@ -440,7 +443,7 @@ impl MetaStore for MemMeta {
         if !self.holds_commit(commit) {
             return core::future::ready(Err(MemError::UnknownCommit { id: commit }));
         }
-        if self.checked_out(name) {
+        if self.is_checked_out(name) {
             return core::future::ready(Err(MemError::BranchCheckedOut { name: name.clone() }));
         }
         let result = match self.refs.get_mut(name) {
@@ -460,6 +463,10 @@ impl MetaStore for MemMeta {
         core::future::ready(Ok(self.refs.get(name).cloned()))
     }
 
+    fn checked_out(&self, name: &Ref) -> impl Future<Output = Result<bool, MemError>> + Send {
+        core::future::ready(Ok(self.is_checked_out(name)))
+    }
+
     fn visit_refs<F>(&self, mut visit: F) -> impl Future<Output = Result<(), MemError>> + Send
     where
         F: FnMut(&CommitRef) -> bool + Send,
@@ -473,7 +480,7 @@ impl MetaStore for MemMeta {
     }
 
     fn delete_ref(&mut self, name: &Ref) -> impl Future<Output = Result<bool, MemError>> + Send {
-        if self.checked_out(name) {
+        if self.is_checked_out(name) {
             return core::future::ready(Err(MemError::BranchCheckedOut { name: name.clone() }));
         }
         core::future::ready(Ok(self.refs.remove(name).is_some()))
@@ -612,6 +619,25 @@ mod tests {
                 name: branch("dev")
             })
         );
+        // HEAD's unborn branch has no ref, but its name is held.
+        assert_eq!(
+            block_on(meta.create_ref(&branch("main"), root)),
+            Err(MemError::BranchCheckedOut {
+                name: branch("main")
+            })
+        );
+    }
+
+    #[test]
+    fn checked_out_reports_every_worktrees_head() {
+        let mut meta = store_with_ref();
+        let dev = branch("dev");
+        let other = branch("other");
+
+        assert_eq!(block_on(meta.checked_out(&branch("main"))), Ok(true));
+        assert_eq!(block_on(meta.checked_out(&dev)), Ok(false));
+        meta.with_worktree(Head::Branch(RefName::parse("other").unwrap()));
+        assert_eq!(block_on(meta.checked_out(&other)), Ok(true));
     }
 
     #[test]

@@ -93,8 +93,9 @@ mod tests {
             })
         );
 
-        let root = block_on(meta.create_commit(100, &[])).unwrap();
-        block_on(meta.create_ref(&Ref::branch(main.clone()), root)).unwrap();
+        let root = block_on(meta.apply_commit_incremental(100, &[], &[]))
+            .unwrap()
+            .id;
         assert_eq!(
             block_on(head_state(&meta)),
             Ok(HeadState::Attached {

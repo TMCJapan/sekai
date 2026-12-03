@@ -97,6 +97,33 @@ pub async fn commit_ancestors<M: MetaStore>(
     Ok(order)
 }
 
+/// Whether `ancestor` is `descendant` or one of its ancestors: whether
+/// `descendant`'s history holds it, as Git's merge-base check asks.
+///
+/// Fails when `descendant` does not exist. The walk stops at the first
+/// match, so a recent ancestor costs only the commits above it.
+pub async fn is_ancestor<M: MetaStore>(
+    meta: &M,
+    ancestor: CommitId,
+    descendant: CommitId,
+) -> Result<bool, CommitError<M::Error>> {
+    let record = lookup_record(meta, descendant).await?;
+    if descendant == ancestor {
+        return Ok(true);
+    }
+    let mut seen: BTreeSet<CommitId> = BTreeSet::from([descendant]);
+    let mut pending: Vec<CommitId> = record.parents;
+    while let Some(id) = pending.pop() {
+        if id == ancestor {
+            return Ok(true);
+        }
+        if seen.insert(id) {
+            pending.extend(meta.commit_parents(id).await.map_err(CommitError::Meta)?);
+        }
+    }
+    Ok(false)
+}
+
 /// The history of `commit`: the commit itself followed by its
 /// ancestors, nearest first.
 ///
@@ -582,6 +609,34 @@ mod tests {
         );
         assert_eq!(walked[0].parents, [second]);
         assert!(walked[2].is_root());
+    }
+
+    #[test]
+    fn ancestry_holds_the_commit_itself_and_its_history_only() {
+        let mut meta = MemMeta::default();
+        let root = block_on(meta.create_commit(100, &[])).unwrap();
+        let left = block_on(meta.create_commit(200, &[root])).unwrap();
+        let right = block_on(meta.create_commit(300, &[root])).unwrap();
+        let merge = block_on(meta.create_commit(400, &[left, right])).unwrap();
+
+        for (ancestor, descendant, expected) in [
+            (root, root, true),
+            (root, merge, true),
+            (right, merge, true),
+            (merge, root, false),
+            (left, right, false),
+        ] {
+            assert_eq!(
+                block_on(is_ancestor(&meta, ancestor, descendant)),
+                Ok(expected),
+                "{ancestor} in {descendant}"
+            );
+        }
+        let missing = CommitId([7; 32]);
+        assert_eq!(
+            block_on(is_ancestor(&meta, root, missing)),
+            Err(CommitError::UnknownCommit { id: missing })
+        );
     }
 
     #[test]

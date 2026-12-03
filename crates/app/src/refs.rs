@@ -1,20 +1,27 @@
 //! Ref objects: the store's named, movable pointers to commits.
 //!
 //! A ref names a commit and moves with the history it names. New commits
-//! land on the HEAD of the worktree the store was opened from. This layer
-//! only reads refs: commits move HEAD's branch through the store, and no
-//! command creates or deletes a ref.
+//! land on the HEAD of the worktree the store was opened from and move
+//! HEAD's branch through the store; the commands here create, move, and
+//! delete the others.
+//!
+//! A branch any worktree's HEAD names is held: only a commit or a
+//! checkout moves it. The opened worktree's HEAD is checked here before
+//! anything is written; the store's checked-out query refuses the other
+//! worktrees' before a lookup or start point, and every write repeats the
+//! check inside its transaction.
 
+use alloc::borrow::ToOwned;
 use alloc::vec::Vec;
 
 use sekai_platform::{thread::ThreadRunner, time::Clock};
-use sekai_storage::SekaiStore;
+use sekai_storage::{MetaStore as _, ResolveError, SekaiStore, StorageError};
 use sekai_util::{
-    CommitId, RefKind, RefName,
+    CommitId, CommitRef, Ref, RefKind, RefName, Revision,
     worktree::{Head, HeadState},
 };
 
-use crate::error::AppError;
+use crate::error::{AppError, Lookup, NameKind, RefOperation, commit_error};
 use crate::instance::SekaiInstance;
 
 /// A branch as [`SekaiInstance::list_branches`] lists it from the opened
@@ -74,6 +81,133 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             );
         }
         Ok(branches)
+    }
+
+    /// Refuse a branch another worktree's HEAD names, reporting the store's
+    /// [`StorageError::BranchCheckedOut`]. The caller checks the opened
+    /// worktree first ([`AppError::CheckedOut`]); this runs before a start
+    /// point is resolved or a ref looked up, so the refusal keeps its
+    /// precedence. Every write repeats the check in its transaction.
+    async fn refuse_checked_out(&self, name: &Ref) -> Result<(), AppError> {
+        if self.store.meta().checked_out(name).await? {
+            return Err(AppError::Storage(StorageError::BranchCheckedOut {
+                name: name.name.as_str().to_owned(),
+            }));
+        }
+        Ok(())
+    }
+
+    /// Create the branch `name` at `start`, HEAD's commit by default, as
+    /// `git branch [-f] <name> [<start>]` does. Returns the ref with the
+    /// commit it names now.
+    ///
+    /// An existing branch fails with [`AppError::AlreadyExists`] unless
+    /// `force` moves it. A branch any worktree's HEAD names is refused,
+    /// forced or not, even onto the commit it already names, and so is the
+    /// unborn one a HEAD names (deviation: Git creates it, moving that HEAD
+    /// onto `start`): the opened worktree's with [`AppError::CheckedOut`],
+    /// another's with the store's `BranchCheckedOut`. Without `start`, an
+    /// unborn HEAD has no commit to start from.
+    pub async fn create_branch(
+        &mut self,
+        name: RefName,
+        start: Option<&Revision>,
+        force: bool,
+    ) -> Result<CommitRef, AppError> {
+        let name = Ref::branch(name);
+        let exists = self.store.meta().lookup_ref(&name).await?.is_some();
+        // Git checks the name before it resolves the start point.
+        if exists && !force {
+            return Err(AppError::AlreadyExists {
+                kind: NameKind::Branch,
+                name: name.name.as_str().to_owned(),
+            });
+        }
+        let head = self.head().await?;
+        if head.names(&name) {
+            let op = if exists {
+                RefOperation::ForceUpdate
+            } else {
+                RefOperation::Create
+            };
+            return Err(AppError::CheckedOut {
+                op,
+                name: name.name.as_str().to_owned(),
+            });
+        }
+        self.refuse_checked_out(&name).await?;
+        // The default start is the HEAD already read for the check above.
+        let commit = match start {
+            Some(revision) => self.resolve_revision(revision).await?,
+            None => match head {
+                HeadState::Attached { commit, .. } | HeadState::Detached { commit } => commit,
+                HeadState::Unborn { branch } => {
+                    return Err(AppError::Revision(ResolveError::UnbornHead { branch }));
+                }
+            },
+        };
+        let meta = self.store.meta_mut();
+        if exists {
+            meta.move_ref(&name, commit).await?;
+        } else {
+            meta.create_ref(&name, commit).await?;
+        }
+        Ok(CommitRef::new(name, commit))
+    }
+
+    /// Delete the branch `name`, as `git branch -d` does, or `-D` with
+    /// `force`, and return it with the commit it named.
+    ///
+    /// The opened worktree's HEAD branch fails with
+    /// [`AppError::CheckedOut`], checked before the name is looked up, and
+    /// another worktree's with the store's `BranchCheckedOut`; a missing
+    /// branch with [`AppError::NotFound`]. Without `force`, a branch whose
+    /// commit HEAD's history does not hold fails with
+    /// [`AppError::NotMerged`], as does every branch while HEAD is unborn.
+    pub async fn delete_branch(
+        &mut self,
+        name: RefName,
+        force: bool,
+    ) -> Result<CommitRef, AppError> {
+        let name = Ref::branch(name);
+        let head = self.head().await?;
+        if head.names(&name) {
+            return Err(AppError::CheckedOut {
+                op: RefOperation::Delete,
+                name: name.name.as_str().to_owned(),
+            });
+        }
+        self.refuse_checked_out(&name).await?;
+        let not_found = || AppError::NotFound {
+            kind: Lookup::Branch,
+            name: name.name.as_str().to_owned(),
+        };
+        let record = self
+            .store
+            .meta()
+            .lookup_ref(&name)
+            .await?
+            .ok_or_else(not_found)?;
+        if !force {
+            let merged = match head.commit() {
+                Some(tip) => {
+                    sekai_storage::graph::is_ancestor(self.store.meta(), record.commit, tip)
+                        .await
+                        .map_err(commit_error)?
+                }
+                None => false,
+            };
+            if !merged {
+                return Err(AppError::NotMerged {
+                    name: name.name.as_str().to_owned(),
+                });
+            }
+        }
+        if self.store.meta_mut().delete_ref(&name).await? {
+            Ok(record)
+        } else {
+            Err(not_found())
+        }
     }
 
     /// The commit the next one would continue: HEAD's commit.

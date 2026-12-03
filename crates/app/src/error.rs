@@ -82,10 +82,31 @@ pub enum NameKind {
 /// What a command looked up and did not find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lookup {
-    /// A branch to delete or check out.
+    /// A branch to delete.
     Branch,
     /// A named scope.
     Scope,
+}
+
+/// What a refused ref operation would have done to the current branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefOperation {
+    /// Create the branch, unborn until then.
+    Create,
+    /// Move the existing branch with `-f`.
+    ForceUpdate,
+    /// Delete the branch.
+    Delete,
+}
+
+impl Display for RefOperation {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Create => "create",
+            Self::ForceUpdate => "force update",
+            Self::Delete => "delete",
+        })
+    }
 }
 
 /// Failures while committing, checking out, or listing commits.
@@ -181,6 +202,24 @@ pub enum AppError {
         /// What the command looked for.
         kind: Lookup,
         /// The name.
+        name: String,
+    },
+    /// The branch is the opened worktree's HEAD, which only a commit or a
+    /// checkout moves (deviation: Git also creates the unborn branch a HEAD
+    /// names). Another worktree's HEAD is refused by the store, as
+    /// [`StorageError::BranchCheckedOut`](sekai_storage::StorageError::BranchCheckedOut).
+    #[error("cannot {op} the current branch '{name}'")]
+    CheckedOut {
+        /// What was refused.
+        op: RefOperation,
+        /// The branch.
+        name: String,
+    },
+    /// A non-forced delete refused a branch HEAD's history does not hold
+    /// (any branch while HEAD is unborn).
+    #[error("the branch '{name}' is not fully merged")]
+    NotMerged {
+        /// The branch.
         name: String,
     },
     /// Scope would select nothing.
