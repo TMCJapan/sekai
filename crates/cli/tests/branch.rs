@@ -267,6 +267,52 @@ async fn a_checked_out_branch_is_refused() {
 }
 
 #[test]
+fn rename_prints_one_line_and_moves_head() {
+    let root = tempdir("branch-rename");
+    let store = init(root.path());
+    let commit = first_commit(&store, root.path());
+    stdout(&sekai(&store, &["branch", "dev"]));
+
+    assert_eq!(
+        stdout(&sekai(&store, &["branch", "-m", "trunk"])),
+        "Renamed branch main to trunk.\n"
+    );
+    assert_eq!(
+        json(&sekai(&store, &["branch", "--json", "-M", "dev", "trunk2"])),
+        serde_json::json!({
+            "command": "branch",
+            "status": "ok",
+            "result": {"name": "refs/heads/trunk2", "old": "refs/heads/dev", "commit": commit},
+        })
+    );
+    assert_eq!(stdout(&sekai(&store, &["branch"])), "* trunk\n  trunk2\n");
+    assert_eq!(
+        failure(&sekai(&store, &["branch", "-m", "trunk2", "trunk"])),
+        (Some(1), "error: a branch named 'trunk' already exists\n")
+    );
+}
+
+/// A fresh store's unborn branch renames HEAD alone; a worktree on a
+/// renamed branch follows it.
+#[tokio::test]
+async fn rename_carries_unborn_and_linked_heads() {
+    let root = tempdir("branch-rename-heads");
+    let store = init(root.path());
+
+    assert_eq!(
+        json(&sekai(&store, &["branch", "--json", "-m", "trunk"]))["result"],
+        serde_json::json!({"name": "refs/heads/trunk", "old": "refs/heads/main", "commit": null})
+    );
+    assert_eq!(stdout(&sekai(&store, &["branch"])), "* trunk\n");
+
+    first_commit(&store, root.path());
+    stdout(&sekai(&store, &["branch", "side"]));
+    let link = linked_worktree(&store, root.path(), "side", "side").await;
+    stdout(&sekai(&store, &["branch", "-m", "side", "renamed"]));
+    assert_eq!(stdout(&sekai(&link, &["branch"])), "* renamed\n  trunk\n");
+}
+
+#[test]
 fn malformed_or_mixed_arguments_are_usage_errors() {
     let root = tempdir("branch-usage");
     let store = init(root.path());
@@ -277,6 +323,9 @@ fn malformed_or_mixed_arguments_are_usage_errors() {
         &["branch", "-d", "a", "-D", "b"],
         &["branch", "new", "-d", "a"],
         &["branch", "bad..name"],
+        &["branch", "-m"],
+        &["branch", "-m", "a", "b", "c"],
+        &["branch", "-m", "a", "-d", "b"],
     ] {
         assert_eq!(failure(&sekai(&store, args)).0, Some(2), "{args:?}");
     }
