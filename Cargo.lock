@@ -1836,12 +1836,16 @@ version = "0.1.0"
 name = "sekai-remote-worker"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "jiff",
  "sekai-util",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
+ "tokio",
  "uuid",
+ "web-sys",
  "worker",
 ]
 

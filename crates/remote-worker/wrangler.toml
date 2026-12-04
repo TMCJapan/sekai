@@ -14,3 +14,10 @@ binding = "DB"
 database_name = "sekai-remote"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
+
+# Daily reclaim of expired account sessions and OAuth flows (see the scheduled
+# handler in src/lib.rs). Auth traffic also cleans opportunistically; the cron
+# covers deployments with no sign-ins. Test locally with `wrangler dev
+# --test-scheduled` and `curl http://localhost:8787/cdn-cgi/handler/scheduled`.
+[triggers]
+crons = ["0 3 * * *"]

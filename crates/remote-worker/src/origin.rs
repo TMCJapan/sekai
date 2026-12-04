@@ -53,6 +53,19 @@ impl Origins {
         })
     }
 
+    /// The public origin of this worker, used to build the OAuth redirect
+    /// URI. Falls back to the origin the request reached, so a same-origin
+    /// deployment needs no `APP_ORIGIN`.
+    pub(crate) fn app(&self) -> &str {
+        self.app.as_deref().unwrap_or(&self.request)
+    }
+
+    /// The origin of the static site that receives sign-in and account
+    /// redirects; defaults to [`Self::app`].
+    pub(crate) fn site(&self) -> &str {
+        self.site.as_deref().unwrap_or_else(|| self.app())
+    }
+
     /// Whether `origin` may drive a state-changing request or receive
     /// credentialed CORS headers.
     pub(crate) fn allows(&self, origin: &str) -> bool {
@@ -142,6 +155,25 @@ mod tests {
         // subdomain or a different port.
         assert!(!split.allows("https://sub.site.example"));
         assert!(!split.allows("https://site.example:8443"));
+    }
+
+    #[test]
+    fn falls_back_to_the_request_origin_for_redirects() {
+        let same_origin = origins("https://worker.example", None, None);
+        assert_eq!(same_origin.app(), "https://worker.example");
+        assert_eq!(same_origin.site(), "https://worker.example");
+
+        let split = origins(
+            "https://worker.example",
+            Some("https://app.example"),
+            Some("https://site.example"),
+        );
+        assert_eq!(split.app(), "https://app.example");
+        assert_eq!(split.site(), "https://site.example");
+
+        let site_defaults_to_app =
+            origins("https://worker.example", Some("https://app.example"), None);
+        assert_eq!(site_defaults_to_app.site(), "https://app.example");
     }
 
     #[test]
