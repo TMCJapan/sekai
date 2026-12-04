@@ -37,3 +37,9 @@ cargo machete
 ## Schema change (when applicable)
 
 <!-- Old version rejected or migrated? Which test pins the version gate? -->
+
+<!--
+To skip the automated AI review for this pull request, add a line with
+`skip review` in square brackets anywhere in this description. (Written this
+way so the template itself does not skip every review.)
+-->
