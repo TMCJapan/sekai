@@ -11,6 +11,9 @@ name: OpenCodeReview
 #   variable  OCR_LLM_USE_ANTHROPIC  'true' for Anthropic Claude,
 #                                    'false' for an OpenAI-compatible endpoint
 #                                    (defaults to 'false' when unset)
+#
+# To skip the review for a pull request, put '[skip review]' anywhere in
+# the PR body.
 
 on:
   # Use pull_request_target instead of pull_request so that secrets are
@@ -37,7 +40,8 @@ jobs:
     timeout-minutes: 60
     if: >-
       github.event.pull_request.draft == false &&
-      github.event.pull_request.user.login != 'dependabot[bot]'
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      !contains(github.event.pull_request.body, '[skip review]')
 
     steps:
       - name: Run OpenCodeReview
