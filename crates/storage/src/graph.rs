@@ -267,11 +267,13 @@ impl<M: fmt::Debug> fmt::Display for ResolveError<M> {
 /// Resolve `revision` to a commit.
 ///
 /// `HEAD` is the commit of the opened worktree's HEAD. A commit ID must
-/// name a recorded commit, and a name is looked up as a branch; an unborn
-/// branch has no ref and is unknown. A `~<n>` step then follows the first
-/// parent `n` times, as Git's `get_nth_ancestor` does; a step past a root
-/// commit is an `UnknownRevision`. Parents are stored sorted by ID, so for a
-/// commit with several the first is the lowest-ID one; commits sekai records
+/// name a recorded commit, and a name is looked up as a branch, then as a
+/// remote-tracking ref, as Git resolves `origin/main`; a branch of the
+/// same short name shadows the remote-tracking ref. An unborn branch has
+/// no ref and is unknown. A `~<n>` step then follows the first parent `n`
+/// times, as Git's `get_nth_ancestor` does; a step past a root commit is
+/// an `UnknownRevision`. Parents are stored sorted by ID, so for a commit
+/// with several the first is the lowest-ID one; commits sekai records
 /// have one.
 pub async fn resolve_revision<M: MetaStore>(
     meta: &M,
@@ -280,7 +282,7 @@ pub async fn resolve_revision<M: MetaStore>(
     let mut commit = match revision.base() {
         RevisionBase::Head => head_commit(meta).await?,
         RevisionBase::Commit(id) => known_commit(meta, *id).await?,
-        RevisionBase::Name(name) => branch_commit(meta, name.clone()).await?,
+        RevisionBase::Name(name) => named_commit(meta, name.clone()).await?,
     };
     for _ in 0..revision.ancestor() {
         let parents = commit_parents(meta, commit).await?;
@@ -314,15 +316,20 @@ async fn known_commit<M: MetaStore>(
         .ok_or(ResolveError::UnknownCommit { id })
 }
 
-async fn branch_commit<M: MetaStore>(
+async fn named_commit<M: MetaStore>(
     meta: &M,
     name: RefName,
 ) -> Result<CommitId, ResolveError<M::Error>> {
-    meta.lookup_ref(&Ref::branch(name.clone()))
-        .await
-        .map_err(ResolveError::Meta)?
-        .map(|record| record.commit)
-        .ok_or(ResolveError::UnknownRef { name })
+    for candidate in [Ref::branch(name.clone()), Ref::remote(name.clone())] {
+        if let Some(record) = meta
+            .lookup_ref(&candidate)
+            .await
+            .map_err(ResolveError::Meta)?
+        {
+            return Ok(record.commit);
+        }
+    }
+    Err(ResolveError::UnknownRef { name })
 }
 
 #[cfg(test)]
@@ -389,6 +396,33 @@ mod tests {
                 &revision(&alloc::format!("{middle_hex}~"))
             )),
             Ok(root)
+        );
+    }
+
+    #[test]
+    fn revisions_resolve_remote_tracking_refs() {
+        let (mut meta, [root, _, tip]) = linear_history();
+        let remote = Ref::remote(RefName::parse("origin/main").unwrap());
+        block_on(meta.create_ref(&remote, root)).unwrap();
+
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision("origin/main"))),
+            Ok(root)
+        );
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision("origin/main~1"))),
+            Err(ResolveError::UnknownRevision {
+                revision: "origin/main~1".into()
+            })
+        );
+
+        // A branch of the same short name shadows the remote-tracking ref,
+        // as it does in Git.
+        let shadowing = Ref::branch(RefName::parse("origin/main").unwrap());
+        block_on(meta.create_ref(&shadowing, tip)).unwrap();
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision("origin/main"))),
+            Ok(tip)
         );
     }
 

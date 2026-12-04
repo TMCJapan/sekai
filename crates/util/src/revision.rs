@@ -31,8 +31,8 @@ pub enum RevisionBase {
     Head,
     /// A 64-digit hex commit ID.
     Commit(CommitId),
-    /// A ref name. [`RefName`] refuses commit-ID spellings, so a name
-    /// never doubles as a commit ID.
+    /// A branch or remote-tracking ref name. [`RefName`] refuses
+    /// commit-ID spellings, so a name never doubles as a commit ID.
     Name(RefName),
 }
 
@@ -147,6 +147,10 @@ mod tests {
         assert_eq!(parsed("@"), (RevisionBase::Head, 0));
         assert_eq!(Revision::head(), Revision::parse("HEAD").unwrap());
         assert_eq!(parsed("main"), (RevisionBase::Name(name("main")), 0));
+        assert_eq!(
+            parsed("origin/main"),
+            (RevisionBase::Name(name("origin/main")), 0)
+        );
         assert_eq!(parsed("HEAD/x"), (RevisionBase::Name(name("HEAD/x")), 0));
         let hex = "a".repeat(64);
         let id = CommitId::from_hex(hex.as_bytes()).unwrap();

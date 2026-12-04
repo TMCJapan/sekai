@@ -97,11 +97,11 @@ defaults (default source HEAD, required selection, `--overlay` keeps
 source-unknown files). Existing commands are unchanged.
 
 Change: commit arguments (`checkout`, `diff`) take a revision: a
-64-character commit ID, a branch, `HEAD`, or `@`, optionally followed by
-one `~<n>` (`HEAD~1`). A malformed revision is a usage error (exit
-2); a revision that names nothing, such as a step past the root commit
-(`unknown revision: HEAD~5`) or HEAD on an unborn branch, is a runtime
-error envelope.
+64-character commit ID, a branch, a remote-tracking ref (`origin/main`),
+`HEAD`, or `@`, optionally followed by one `~<n>` (`HEAD~1`). A
+malformed revision is a usage error (exit 2); a revision that names
+nothing, such as a step past the root commit (`unknown revision:
+HEAD~5`) or HEAD on an unborn branch, is a runtime error envelope.
 
 Breaking change: the `ref` command is removed. `command` no longer takes
 the value `ref`, and the ref record, deletion record, and ref array

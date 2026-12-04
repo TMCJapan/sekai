@@ -1131,6 +1131,10 @@ mod tests {
     fn branch(raw: &str) -> Ref {
         Ref::branch(RefName::parse(raw).unwrap())
     }
+
+    fn remote(raw: &str) -> Ref {
+        Ref::remote(RefName::parse(raw).unwrap())
+    }
     /// A temp dir whose name starts with the calling test's name
     /// (tempfile appends a random suffix), removed when its guard is
     /// dropped at the end of the test, panics included.
@@ -1397,6 +1401,9 @@ mod tests {
         for name in ["z", "a/b", "a-b", "A"] {
             meta.create_ref(&branch(name), root).await.unwrap();
         }
+        for name in ["origin/main", "a/b"] {
+            meta.create_ref(&remote(name), root).await.unwrap();
+        }
         let mut seen = Vec::new();
         meta.visit_refs(|record| {
             seen.push(record.name.full_name());
@@ -1407,7 +1414,7 @@ mod tests {
         let mut sorted = seen.clone();
         sorted.sort();
         assert_eq!(seen, sorted);
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 6);
         // Stored names are full refnames.
         let stored: Vec<String> = sqlx::query_scalar("SELECT name FROM refs ORDER BY name")
             .fetch_all(&meta.pool)
@@ -1601,9 +1608,19 @@ mod tests {
                 .execute(&meta.pool)
         };
         assert!(insert("main2", Some(commit_param(root))).await.is_err());
+        assert!(
+            insert("refs/tags/v1", Some(commit_param(root)))
+                .await
+                .is_err()
+        );
         assert!(insert("refs/heads/main", None).await.is_err());
         assert!(
             insert("refs/heads/main", Some(commit_param(root)))
+                .await
+                .is_ok()
+        );
+        assert!(
+            insert("refs/remotes/origin/main", Some(commit_param(root)))
                 .await
                 .is_ok()
         );

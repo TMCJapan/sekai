@@ -313,6 +313,24 @@ async fn open_refuses_a_version_2_store() {
     );
 }
 
+/// A store from before remote-tracking refs were accepted (version 5) is
+/// refused, not migrated.
+#[tokio::test]
+async fn open_refuses_a_version_5_store() {
+    let (dir, _guard) = tempdir("version-5");
+    let store = init(&dir).await;
+    drop(store);
+    std::fs::write(dir.join("version"), "5\n").unwrap();
+    let err = LocalStore::open(&dir).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            sekai_storage::StorageError::UnsupportedSchema { found: 5, .. }
+        ),
+        "unexpected error: {err}"
+    );
+}
+
 /// A store from before refs were keyed by full refname (version 1) is
 /// refused, not migrated.
 #[tokio::test]

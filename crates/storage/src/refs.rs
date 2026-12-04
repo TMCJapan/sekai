@@ -68,12 +68,25 @@ mod tests {
         for name in ["main", "feature/b", "feature/a"] {
             block_on(meta.create_ref(&branch(name), root)).unwrap();
         }
-        let listed: Vec<Ref> = block_on(list_refs_of(&meta, RefKind::Branch))
-            .unwrap()
-            .into_iter()
-            .map(|record| record.name)
-            .collect();
-        assert_eq!(listed, ["feature/a", "feature/b", "main"].map(branch));
+        let remote = |name| Ref::remote(RefName::parse(name).unwrap());
+        for name in ["origin/main", "origin/feature"] {
+            block_on(meta.create_ref(&remote(name), root)).unwrap();
+        }
+        let listed = |kind| -> Vec<Ref> {
+            block_on(list_refs_of(&meta, kind))
+                .unwrap()
+                .into_iter()
+                .map(|record| record.name)
+                .collect()
+        };
+        assert_eq!(
+            listed(RefKind::Branch),
+            ["feature/a", "feature/b", "main"].map(branch)
+        );
+        assert_eq!(
+            listed(RefKind::Remote),
+            ["origin/feature", "origin/main"].map(remote)
+        );
     }
 
     #[test]
