@@ -114,6 +114,7 @@ pub struct ErrorBody {
 pub fn provider_label(provider: &str) -> &'static str {
     match provider {
         "discord" => "Discord",
+        "github" => "GitHub",
         _ => "Unknown",
     }
 }
@@ -244,7 +245,8 @@ mod tests {
     #[test]
     fn labels_known_providers_only() {
         assert_eq!(provider_label("discord"), "Discord");
-        assert_eq!(provider_label("github"), "Unknown");
+        assert_eq!(provider_label("github"), "GitHub");
+        assert_eq!(provider_label("gitlab"), "Unknown");
     }
 
     #[test]

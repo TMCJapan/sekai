@@ -2,9 +2,14 @@
 DISCORD_CLIENT_ID=
 DISCORD_CLIENT_SECRET=
 
+# GitHub OAuth application credentials.
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+
 # Public origin that serves this worker. It becomes the OAuth redirect origin:
-# https://<origin>/api/auth/discord/callback must be registered in Discord.
-# Defaults to the request origin when unset.
+# https://<origin>/api/auth/discord/callback and
+# https://<origin>/api/auth/github/callback must be registered with the
+# providers. Defaults to the request origin when unset.
 # APP_ORIGIN=https://sekai.example
 
 # Public origin of the static site. Sign-in redirects land here.
