@@ -254,7 +254,8 @@ client/server around it is std + tokio.
   difference. One round trip - no deltas, no negotiation rounds. The
   client verifies and inserts everything (CAS dedup makes retries and
   resumes free), then updates remote-tracking refs
-  `remotes/<remote>/<name>`; local refs are never touched.
+  `refs/remotes/<remote>/<name>` (short `origin/main`); local refs are
+  never touched.
 - **push**: the client streams a `commands` record plus the object
   closure its new tips need (minus what its remote-tracking refs already
   cover). The server verifies every object, syncs blobs, then records

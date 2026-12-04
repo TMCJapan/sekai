@@ -2,9 +2,9 @@
 //!
 //! Refs are the store's branch model: a name bound to a commit that moves
 //! forward when a new commit lands on it. The store keys them by the full
-//! Git refname (`refs/heads/<name>`). A ref always names a commit; a
-//! branch a HEAD names before its first commit is *unborn* and has no ref
-//! yet, as in Git.
+//! Git refname (`refs/heads/<name>` and `refs/remotes/<remote>/<name>`).
+//! A ref always names a commit; a branch a HEAD names before its first
+//! commit is *unborn* and has no ref yet, as in Git.
 
 use alloc::string::String;
 use core::{fmt, str::FromStr};
@@ -17,11 +17,13 @@ use crate::name;
 /// commit.
 pub const DEFAULT_REF_NAME: &str = "main";
 
-/// Validated short ref name: the part after `refs/heads/`.
+/// Validated short ref name: the part after `refs/heads/` or
+/// `refs/remotes/`.
 ///
-/// Names are path-like (`main`, `feature/nightly`): 1-255 bytes of ASCII
-/// alphanumerics plus `.`, `_`, `-`, and `/`, with no empty `/`-separated
-/// component, no `..`, no trailing `.`, and no leading `-`.
+/// Names are path-like (`main`, `feature/nightly`, `origin/main`): 1-255
+/// bytes of ASCII alphanumerics plus `.`, `_`, `-`, and `/`, with no empty
+/// `/`-separated component, no `..`, no trailing `.`, and no leading `-`.
+/// A remote-tracking ref spells its remote and branch separated by `/`.
 /// Git refuses more shapes, such as a `.lock` suffix, which guard its
 /// files backend; sekai keeps refs in a database and accepts them. Only
 /// the exact name `HEAD` is reserved, and a name spelled like a commit ID
@@ -111,25 +113,29 @@ impl FromStr for RefName {
 pub enum RefKind {
     /// `refs/heads/<name>`.
     Branch,
+    /// `refs/remotes/<remote>/<name>`.
+    Remote,
 }
 
 impl RefKind {
     /// Every kind, in refname order.
-    const ALL: [Self; 1] = [Self::Branch];
+    const ALL: [Self; 2] = [Self::Branch, Self::Remote];
 
     /// Refname prefix of this namespace, trailing `/` included.
     pub const fn prefix(self) -> &'static str {
         match self {
             Self::Branch => "refs/heads/",
+            Self::Remote => "refs/remotes/",
         }
     }
 }
 
 /// A ref, identified by its namespace and short name.
 ///
-/// The store keys refs by the full Git refname (`refs/heads/main`), which
-/// [`Self::full_name`] and [`Self::from_full`] convert to and from. The
-/// derived order equals the byte order of the full refnames.
+/// The store keys refs by the full Git refname (`refs/heads/main`,
+/// `refs/remotes/origin/main`), which [`Self::full_name`] and
+/// [`Self::from_full`] convert to and from. The derived order equals the
+/// byte order of the full refnames.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ref {
     /// Namespace.
@@ -149,6 +155,12 @@ impl Ref {
         Self::new(RefKind::Branch, name)
     }
 
+    /// The remote-tracking ref `refs/remotes/<name>`, where `name`
+    /// spells `<remote>/<branch>`.
+    pub const fn remote(name: RefName) -> Self {
+        Self::new(RefKind::Remote, name)
+    }
+
     /// The full Git refname, such as `refs/heads/main`.
     pub fn full_name(&self) -> String {
         let mut full = String::from(self.kind.prefix());
@@ -156,8 +168,8 @@ impl Ref {
         full
     }
 
-    /// Parse a full refname. Anything outside `refs/heads/` fails with
-    /// [`RefNameError::UnknownNamespace`].
+    /// Parse a full refname. Anything outside `refs/heads/` and
+    /// `refs/remotes/` fails with [`RefNameError::UnknownNamespace`].
     pub fn from_full(raw: &str) -> Result<Self, RefNameError> {
         let (kind, short) = RefKind::ALL
             .into_iter()
@@ -210,6 +222,8 @@ mod tests {
         for raw in [
             "main",
             "feature/nightly",
+            "origin/main",
+            "origin/feature/nightly",
             "a",
             "x-y.z_w",
             "x-",
@@ -289,6 +303,10 @@ mod tests {
             Ref::from_full(&alloc::format!("refs/heads/{}", "a".repeat(64))),
             Err(RefNameError::CommitId)
         );
+        assert_eq!(
+            Ref::from_full(&alloc::format!("refs/remotes/{}", "a".repeat(64))),
+            Err(RefNameError::CommitId)
+        );
     }
 
     #[test]
@@ -322,25 +340,32 @@ mod tests {
 
     #[test]
     fn full_names_round_trip() {
-        for (full, short) in [
-            ("refs/heads/main", "main"),
-            ("refs/heads/feature/x", "feature/x"),
+        let name = |raw| RefName::parse(raw).unwrap();
+        for (full, expected) in [
+            ("refs/heads/main", Ref::branch(name("main"))),
+            ("refs/heads/feature/x", Ref::branch(name("feature/x"))),
+            ("refs/remotes/origin/main", Ref::remote(name("origin/main"))),
+            (
+                "refs/remotes/origin/feature/x",
+                Ref::remote(name("origin/feature/x")),
+            ),
         ] {
-            let r = Ref::from_full(full).unwrap();
-            assert_eq!(r, Ref::branch(RefName::parse(short).unwrap()));
-            assert_eq!(r.full_name(), full);
-            assert_eq!(r.to_string(), full);
+            let parsed = Ref::from_full(full).unwrap();
+            assert_eq!(parsed, expected, "{full}");
+            assert_eq!(parsed.full_name(), full);
+            assert_eq!(parsed.to_string(), full);
         }
     }
 
     #[test]
-    fn full_names_outside_heads_are_refused() {
+    fn full_names_outside_known_namespaces_are_refused() {
         for raw in [
             "main",
             "refs/tags/v1",
             "heads/main",
             "refs/main",
-            "refs/remotes/o/main",
+            "refs/remotes",
+            "refs/remotesx/o/main",
             "refs/heads",
         ] {
             assert_eq!(
@@ -350,8 +375,13 @@ mod tests {
             );
         }
         assert_eq!(Ref::from_full("refs/heads/"), Err(RefNameError::Empty));
+        assert_eq!(Ref::from_full("refs/remotes/"), Err(RefNameError::Empty));
         assert_eq!(
             Ref::from_full("refs/heads/HEAD"),
+            Err(RefNameError::Reserved(RefName::RESERVED))
+        );
+        assert_eq!(
+            Ref::from_full("refs/remotes/HEAD"),
             Err(RefNameError::Reserved(RefName::RESERVED))
         );
     }
@@ -364,6 +394,8 @@ mod tests {
             Ref::branch(name("a/b")),
             Ref::branch(name("a-b")),
             Ref::branch(name("A")),
+            Ref::remote(name("origin/main")),
+            Ref::remote(name("a/b")),
         ];
         let mut full: Vec<String> = refs.iter().map(Ref::full_name).collect();
         refs.sort();

@@ -23,8 +23,9 @@ payloads, exactly like checkout.
   with `you must specify path(s) to restore`. Whole-world rebuilding
   stays checkout's job.
 - `--source <rev>` / `-s <rev>` names the restore source: any revision
-  checkout accepts (a commit hash, a ref name, `HEAD`/`@`, optionally
-  one `~<n>` step). Omitted, it defaults to HEAD's commit
+  checkout accepts (a commit hash, a ref name such as a branch or
+  `origin/main`, `HEAD`/`@`, optionally one `~<n>` step). Omitted, it
+  defaults to HEAD's commit
   (`HEAD`) — sekai has no index, so HEAD replaces git's index default.
   An unborn HEAD (no commit to continue) fails with `no commit
   selected`.

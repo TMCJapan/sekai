@@ -382,14 +382,17 @@ part of the public ID. See
 ## Ref Objects
 
 Ref objects are the store's movable pointers to commits: named
-branches. A ref names a commit and moves with the history it names; a
-branch a HEAD names before its first commit is _unborn_ and has no ref,
-as in Git. New commits land on `HEAD`, the HEAD of the worktree the
-store was opened from (below). A fresh store has no refs, and its HEAD
-names `main`, unborn.
+branches and remote-tracking refs. A ref names a commit and moves with
+the history it names; a branch a HEAD names before its first commit is
+_unborn_ and has no ref, as in Git. New commits land on `HEAD`, the HEAD
+of the worktree the store was opened from (below). A fresh store has no
+refs, and its HEAD names `main`, unborn. Remote-tracking refs mirror a
+remote's branches under `refs/remotes/<remote>/<name>`; a future ref sync
+updates them without touching local branches, as in Git.
 
-The store keys refs by the full Git refname (`refs/heads/main`); commands
-and JSON show the short name (`main`).
+The store keys refs by the full Git refname (`refs/heads/main`,
+`refs/remotes/origin/main`); commands and JSON show the short name
+(`main`, `origin/main`).
 
 A worktree is one world the store backs up. The store's own (main)
 worktree is the store root itself and stores no path, so it follows the
@@ -440,12 +443,13 @@ gitrevisions sekai adopts:
 |---|---|
 | `HEAD`, `@` | the commit of the opened worktree's HEAD |
 | `<64-char commit ID>` | that commit |
-| `<branch>` | the branch's commit |
+| `<branch>`, `<remote>/<branch>` | the branch's or remote-tracking ref's commit |
 | `<start>~<n>`, `<start>~` | the `n`-th first-parent ancestor of one of the above (`~` is `~1`) |
 
 The grammar is checked when the command line is parsed (ADR-0013);
 `util::Revision` holds the result and `storage::graph::resolve_revision`
-resolves it against a store. `^`, `@{...}`, `:path`, and the other
+resolves it against a store, trying a branch before a remote-tracking ref
+of the same short name, as Git does. `^`, `@{...}`, `:path`, and the other
 gitrevisions forms are refused; the history is linear, so `^<n>` adds
 nothing over `~`. Only one `~<n>` follows the starting point: Git chains
 steps (`HEAD~~` is `HEAD~2`), but with `~` the only step, a second one
