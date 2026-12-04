@@ -3,7 +3,9 @@
 use crate::style::ColorChoice;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
-use sekai_app::{Area, ChunkCoord, Dimension, Rect, RegionKind, Revision, Scope, ScopeName};
+use sekai_app::{
+    Area, ChunkCoord, Dimension, Rect, RefName, RegionKind, Revision, Scope, ScopeName,
+};
 use sekai_storage_local::config::ConfigKey;
 use sekai_util::{RepoAddress, RepoName};
 use std::path::{Path, PathBuf};
@@ -131,7 +133,7 @@ pub enum Command {
     /// Restore selected world portions from a source commit (git restore):
     /// overwrites only the selection, records nothing, and moves no ref.
     Restore(RestoreArgs),
-    /// List branches.
+    /// List, create, or delete branches.
     Branch(BranchArgs),
     /// Manage worktrees: the worlds a store backs up, each with its own HEAD.
     Worktree {
@@ -188,13 +190,87 @@ impl Command {
     }
 }
 
-/// `branch`: list every branch. Filtering is left to the shell (`grep`,
-/// or `jq` over `--json`), so Git's `--list <pattern>` is not adopted.
+/// `branch`: list every branch, create one (`[-f] <name> [<start>]`), or
+/// delete some (`-d` / `-D <branch>...`). Filtering is left to the shell
+/// (`grep`, or `jq` over `--json`), so Git's `--list <pattern>` is not
+/// adopted.
+///
+/// `-d` and `-D` take the branches as their values, so `-f` goes before
+/// `-d` or after its branches (`-f -d a`, `-d a -f`), never between.
 #[derive(Debug, clap::Args)]
 pub struct BranchArgs {
+    /// Branch to create.
+    #[arg(value_name = "NAME", value_parser = RefName::parse)]
+    name: Option<RefName>,
+    /// Revision the new branch starts at (default: HEAD's commit): a
+    /// commit ID, a branch, or `HEAD` / `@`, optionally followed by one
+    /// `~<n>` (see `log`).
+    #[arg(requires = "name")]
+    start: Option<Revision>,
+    /// Delete branches whose commit HEAD's history holds.
+    #[arg(
+        short = 'd',
+        long,
+        value_name = "BRANCH",
+        num_args = 1..,
+        value_parser = RefName::parse,
+        conflicts_with_all = ["name", "force_delete"],
+    )]
+    delete: Vec<RefName>,
+    /// Delete branches even when HEAD's history does not hold them.
+    #[arg(
+        short = 'D',
+        value_name = "BRANCH",
+        num_args = 1..,
+        value_parser = RefName::parse,
+        conflicts_with = "name"
+    )]
+    force_delete: Vec<RefName>,
+    /// Create over an existing branch, moving it; with `-d`, the same as
+    /// `-D`. A branch any worktree's HEAD names is refused all the same.
+    #[arg(short = 'f', long)]
+    force: bool,
     /// Emit output as JSON instead of human text. See docs/json.md.
     #[arg(long)]
     pub json: bool,
+}
+
+impl BranchArgs {
+    /// What this invocation does. Total over every argument shape clap
+    /// accepts: `-d` and `-D` exclude each other and the create
+    /// positionals, so at most one of them names branches.
+    pub(crate) const fn operation(&self) -> BranchOperation<'_> {
+        if let Some(name) = &self.name {
+            return BranchOperation::Create {
+                name,
+                start: self.start.as_ref(),
+                force: self.force,
+            };
+        }
+        match (self.delete.as_slice(), self.force_delete.as_slice()) {
+            ([], []) => BranchOperation::List,
+            (names, []) => BranchOperation::Delete {
+                names,
+                force: self.force,
+            },
+            (_, names) => BranchOperation::Delete { names, force: true },
+        }
+    }
+}
+
+/// A `branch` run with its flags resolved.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BranchOperation<'a> {
+    /// No branch named: `branch`, with `-f` alone too.
+    List,
+    /// `[-f] <name> [<start>]`.
+    Create {
+        name: &'a RefName,
+        start: Option<&'a Revision>,
+        force: bool,
+    },
+    /// `-d <branch>...`, with `force` from `-f`, or `-D <branch>...`.
+    Delete { names: &'a [RefName], force: bool },
 }
 
 /// Worktree operations (ADR-0038).

@@ -991,15 +991,18 @@ fn parses_branch_listing() {
     assert!(cli.command.output_json());
 }
 
+/// A bare positional names a branch to create, never a pattern.
 #[test]
 fn branch_takes_no_patterns() {
     for argv in [
-        &["sekai", "branch", "dev"][..],
-        &["sekai", "branch", "--list", "m*"],
+        &["sekai", "branch", "--list", "m*"][..],
+        &["sekai", "branch", "-l", "m*"],
     ] {
         let err = Cli::try_parse_from(argv).expect_err("no patterns");
         assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
+    let err = Cli::try_parse_from(["sekai", "branch", "m*"]).expect_err("not a ref name");
+    assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
 }
 
 /// The `worktree list` arguments, or a panic for another command.

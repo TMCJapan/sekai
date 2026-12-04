@@ -40,7 +40,8 @@ pub(crate) fn envelope_err(command: &str, err: &anyhow::Error) -> anyhow::Result
 }
 
 /// Render a runtime failure for stderr: red bold `error:` prefix plus the
-/// anyhow context chain. Mirrors clap's own parse-error look.
+/// anyhow context chain, then a yellow `hint:` line when a command has
+/// advice for it. Mirrors clap's own parse-error look.
 pub(crate) fn render_error(err: &anyhow::Error, style: Styler) -> String {
     let chain = format!("{err:?}");
     let mut lines = chain.lines();
@@ -52,7 +53,10 @@ pub(crate) fn render_error(err: &anyhow::Error, style: Styler) -> String {
         out.push('\n');
         out.push_str(line);
     }
-    out
+    match crate::commands::hint(err) {
+        Some(hint) => format!("{out}\n{}: {hint}", style.yellow("hint")),
+        None => out,
+    }
 }
 
 #[cfg(test)]
