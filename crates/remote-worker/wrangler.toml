@@ -3,7 +3,16 @@ main = "build/index.js"
 compatibility_date = "2026-10-02"
 
 [build]
-command = "cargo install -q worker-build@^0.9 && worker-build --release"
+# Build the site first so `assets.directory` always exists; the worker build
+# itself is unchanged. This needs Bun, like the site's own tooling.
+command = "(cd ../../site && bun install --frozen-lockfile && bun run build) && cargo install -q worker-build@^0.9 && worker-build --release"
+
+# Serve the Vite build (`site/dist`). Only the API prefixes enter the Rust
+# router; every other path is served directly by the static-assets layer, so
+# the site and `/api/*` share one origin and browser cookies stay first-party.
+[assets]
+directory = "../../site/dist"
+run_worker_first = ["/api/*", "/v1/*", "/health"]
 
 # Single D1 database for the worker: the repository registry queried by
 # `POST /v1/repos` (ADR-0044) and the account state behind `/api/auth`.

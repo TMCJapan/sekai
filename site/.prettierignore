@@ -1,0 +1,2 @@
+# Vize formats Vue SFCs; Bun disagrees on inline template expressions.
+*.vue

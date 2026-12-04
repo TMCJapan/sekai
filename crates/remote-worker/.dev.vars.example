@@ -26,5 +26,7 @@ GITHUB_CLIENT_SECRET=
 
 # Local development behind the Vite proxy (bun run dev in site/). The public
 # origin is the Vite server, which forwards /api to wrangler dev.
+# For the same-origin Worker build (`bun run build` + `wrangler dev` on 8787),
+# use http://localhost:8787 here, or leave both unset to use the request origin.
 APP_ORIGIN=http://localhost:5173
 SITE_ORIGIN=http://localhost:5173
