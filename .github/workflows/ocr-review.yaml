@@ -53,7 +53,7 @@ jobs:
           llm_auth_token: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
           llm_model: ${{ vars.OCR_LLM_MODEL }}
           llm_use_anthropic: ${{ vars.OCR_LLM_USE_ANTHROPIC || 'false' }}
-          llm_extra_body: '{"reasoning": {"enabled": false}, "stream": true}'
+          llm_extra_body: '{"reasoning": {"effort": "low"}, "stream": true}'
           llm_timeout: '600'
           review_task_timeout: '30'
           sticky_summary: 'true'
