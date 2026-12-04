@@ -1,20 +1,47 @@
 //! The route map of the HTTP API (ADR-0041).
 //!
 //! One module per resource: a handler lives next to its wire types, and
-//! new endpoints register here. The repository surface grows into
-//! `repos` (read, delete, sync push/pull) as ADR-0041 lands; wire DTOs
-//! move into the `remote` crate's codec when it exists (ADR-0042).
+//! new endpoints register here. `auth` serves the static site's account
+//! pages; the repository surface grows into `repos` (read, delete, sync
+//! push/pull) as ADR-0041 lands.
 
+mod auth;
 mod health;
 mod repos;
 
 use worker::Router;
 
-/// The whole API surface. Handlers are plain functions, so the map
-/// stays readable as the surface grows.
-pub fn router() -> Router<'static, ()> {
-    Router::new()
+use crate::origin::AllowedOrigin;
+
+/// The D1 binding declared in `wrangler.toml`: the repository registry
+/// (ADR-0044) and the account state behind `/api/auth` share one database.
+pub(crate) const DB_BINDING: &str = "DB";
+
+/// The methods the API surface serves, kept next to the registrations
+/// below. A preflight may only request one of these; the browser matches
+/// the actual request against the route map, which reports 404/405 per
+/// path, so no per-path preflight table is needed.
+pub(crate) const API_METHODS: &[&str] = &["GET", "POST", "DELETE"];
+
+/// Whether a preflight's requested method is one the API serves.
+pub(crate) fn serves_method(method: &str) -> bool {
+    let method = method.trim();
+    API_METHODS
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(method))
+}
+
+/// The whole API surface. Handlers are plain functions, so the map stays
+/// readable as the surface grows. The origin the CORS boundary allowed
+/// rides along as router data, so state-changing handlers enforce the
+/// boundary's decision instead of re-resolving the allow-list.
+pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
+    Router::with_data(cors)
         .get("/health", health::get)
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
+        .get_async("/api/auth/session", auth::session)
+        .post_async("/api/auth/logout", auth::logout)
+        .get_async("/api/auth/sessions", auth::sessions)
+        .delete_async("/api/auth/sessions/:id", auth::revoke_session)
 }

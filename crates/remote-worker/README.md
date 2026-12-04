@@ -22,6 +22,24 @@ move the address without changing its identity. Listing reads the same
 table in address order, optionally filtered by `?organization=`
 ([ADR-0043](../../docs/adr/0043-repo-list.md)).
 
+`/api/auth` backs the static site's account pages against the same `DB`
+database (`migrations/0002_auth.sql`):
+
+- `GET /api/auth/session` reports the signed-in account and its provider
+  identities, or an anonymous body; it refreshes the session cookie so
+  its lifetime slides with the stored 30-day expiry.
+- `GET /api/auth/sessions` lists the account's live browser sessions.
+- `DELETE /api/auth/sessions/:id` revokes one of them.
+- `POST /api/auth/logout` revokes the cookie's own session and clears it.
+
+The browser only ever holds an opaque cookie token (`__Host-` prefixed,
+`HttpOnly`, `Secure` on HTTPS); D1 stores its SHA-256 hash. The fetch
+entry point is the CORS boundary: it resolves one origin allow-list (the
+request origin plus `APP_ORIGIN` and `SITE_ORIGIN`), answers credentialed
+preflights, and passes the resolved origin to handlers as router data, so
+the state-changing endpoints enforce the same decision as a CSRF check.
+See `.dev.vars.example` for the split-deployment variables.
+
 ## Develop
 
 Prerequisites: the `wasm32-unknown-unknown` target (pinned in the

@@ -3,12 +3,14 @@
 use serde::Serialize;
 use worker::{Request, Response, Result, RouteContext};
 
+use crate::origin::AllowedOrigin;
+
 #[derive(Serialize)]
 struct Health {
     status: &'static str,
 }
 
-pub fn get(_: Request, _: RouteContext<()>) -> Result<Response> {
+pub fn get(_: Request, _: RouteContext<AllowedOrigin>) -> Result<Response> {
     Response::from_json(&Health { status: "ok" })
 }
 

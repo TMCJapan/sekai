@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Cloudflare Workers host for the Sekai remote sync HTTP API"
+description = "Cloudflare Workers host for the Sekai remote sync and account HTTP API"
 keywords = ["minecraft", "version-control", "cloudflare-workers"]
 
 [lib]
@@ -14,8 +14,10 @@ crate-type = ["cdylib"]
 workspace = true
 
 [dependencies]
+jiff.workspace = true
 sekai-util.workspace = true
 serde.workspace = true
+sha2.workspace = true
 uuid.workspace = true
 worker.workspace = true
 
