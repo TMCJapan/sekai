@@ -32,12 +32,13 @@ server code: `/api/auth/*` is served by `crates/remote-worker`.
 ## Authentication
 
 The header links to `/login`, which doubles as the registration page: the first
-successful Discord sign-in creates the account. `/account` lists the linked
-identities and every browser session, and can revoke them individually.
+successful Discord or GitHub sign-in creates the account. `/account` lists the
+linked identities and every browser session, and can revoke them individually.
+Unlinked providers can be attached to the account from the same page.
 
 The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
 browser only receives an opaque session cookie; the database stores its SHA-256
-hash. See the worker README for the D1 schema, Discord credentials, and
+hash. See the worker README for the D1 schema, provider credentials, and
 deployment steps.
 
 Identities are linked with `/api/auth/<provider>/start?mode=link`; the callback
@@ -50,9 +51,9 @@ By default the site calls `/api/auth/*` on its own origin:
 
 - In development, `bun run dev` serves the site and Vite proxies `/api` to the
   worker on `http://127.0.0.1:8787`. The backend is not part of this directory:
-  its local D1 database, Discord credentials, and `wrangler dev` setup live in
-  `crates/remote-worker/README.md`. Without the worker the pages render, but
-  sign-in reports that the authentication server is unavailable.
+  its local D1 database, Discord/GitHub credentials, and `wrangler dev` setup
+  live in `crates/remote-worker/README.md`. Without the worker the pages render,
+  but sign-in reports that the authentication server is unavailable.
 - In production, route `/api/*` on the site's origin to the worker (for example
   with a Cloudflare Worker route). Cookies stay same-origin and no CORS setup is
   needed.

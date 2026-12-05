@@ -134,7 +134,7 @@ export const copy: Dictionary = {
       login: {
         title: "Sign in / Create an account — sekai",
         description:
-          "Sign in to sekai or create an account with a Discord account.",
+          "Sign in to sekai or create an account with Discord or GitHub.",
       },
       account: {
         title: "Account — sekai",
@@ -147,15 +147,15 @@ export const copy: Dictionary = {
     eyebrow: "sekai account",
     loginHeading: "Sign in / Create an account",
     loginLead:
-      "Continue with a Discord account. Your account is created on first sign-in, so registration and sign-in share the same entry point.",
+      "Continue with Discord or GitHub. Your account is created on first sign-in, so registration and sign-in share the same entry point.",
     facts: [
       {
         title: "One account across devices",
-        body: "Every browser gets its own session. Sign in from another browser or device with the same Discord account.",
+        body: "Every browser gets its own session. Sign in from another browser or device with the same account.",
       },
       {
         title: "Built for more sign-in methods",
-        body: "Sign-in methods are stored against the account. GitHub or email can be added later without replacing the account.",
+        body: "Sign-in methods are stored against the account. Link Discord and GitHub today; email can be added later without replacing the account.",
       },
       {
         title: "Sign out device by device",
@@ -165,10 +165,12 @@ export const copy: Dictionary = {
     cardLabel: "sign in",
     cardHeading: "Connect your account",
     cardBody:
-      "The button below opens Discord's authorization screen. sekai only receives your username, display name, and avatar.",
+      "Each button below opens that provider's authorization screen. sekai only receives your username, display name, and avatar.",
     discord: "Continue with Discord",
+    github: "Continue with GitHub",
     pending: "More sign-in methods are coming later.",
-    privacy: "No passwords are stored. Discord manages your credentials.",
+    privacy:
+      "No passwords are stored. Your credentials stay with the sign-in provider.",
     signedInHeading: "You are signed in",
     signedInBody: "This browser is connected to your account.",
     openAccount: "Open account",
@@ -177,10 +179,10 @@ export const copy: Dictionary = {
       "The authentication server could not be reached. Please try again later.",
     linked: "The sign-in method was linked.",
     errors: {
-      unconfigured: "Discord sign-in has not been configured yet.",
+      unconfigured: "This sign-in method has not been configured yet.",
       denied: "Sign-in was cancelled.",
       state: "This sign-in link expired. Please try again.",
-      provider: "Could not reach Discord. Please try again later.",
+      provider: "Could not reach the sign-in provider. Please try again later.",
       identity_conflict:
         "This sign-in method is already linked to another account.",
       link_requires_login: "Sign in before linking a sign-in method.",
@@ -200,7 +202,8 @@ export const copy: Dictionary = {
     identitiesTitle: "Sign-in methods",
     identitiesLead: "Several sign-in methods can be linked to one account.",
     identitiesPending:
-      "Discord is the only method for now. More methods are coming later.",
+      "Discord and GitHub can be linked. More methods are coming later.",
+    linkProvider: (name) => `Link ${name}`,
     identityLinked: "Linked",
     identityLinkedNotice: "The sign-in method was linked.",
     sessionsTitle: "Signed-in devices",

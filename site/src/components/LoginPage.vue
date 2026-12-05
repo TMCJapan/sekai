@@ -5,10 +5,12 @@ import { authStartUrl } from "../api";
 import { useAuth } from "../auth";
 import { useI18n } from "../i18n";
 import DiscordMark from "./DiscordMark.vue";
+import GitHubMark from "./GitHubMark.vue";
 
 const { t } = useI18n();
 const { user, identities, unavailable, logout } = useAuth();
 const discordStartUrl = authStartUrl("discord");
+const githubStartUrl = authStartUrl("github");
 
 const errorCode = ref<string | null>(null);
 const linked = ref(false);
@@ -39,12 +41,7 @@ const errorMessage = computed(() => {
   return messages[errorCode.value as AuthErrorCode] ?? messages.unknown;
 });
 
-const discordIdentity = computed(
-  () =>
-    identities.value.find((identity) => identity.provider === "discord") ??
-    identities.value[0] ??
-    null,
-);
+const primaryIdentity = computed(() => identities.value[0] ?? null);
 
 const initial = computed(() => {
   const name = user.value?.displayName.trim() ?? "";
@@ -118,8 +115,8 @@ async function signOut(): Promise<void> {
             </span>
             <div>
               <h2 class="auth-profile-name">{{ user.displayName }}</h2>
-              <p v-if="discordIdentity?.username" class="auth-profile-handle">
-                @{{ discordIdentity.username }}
+              <p v-if="primaryIdentity?.username" class="auth-profile-handle">
+                @{{ primaryIdentity.username }}
               </p>
             </div>
           </div>
@@ -143,9 +140,13 @@ async function signOut(): Promise<void> {
           <h2 class="auth-card-title">{{ t.auth.cardHeading }}</h2>
           <p class="auth-card-text">{{ t.auth.cardBody }}</p>
 
-          <a class="btn btn--solid discord-button" :href="discordStartUrl">
+          <a class="btn btn--solid provider-button" :href="discordStartUrl">
             <DiscordMark />
             <span>{{ t.auth.discord }}</span>
+          </a>
+          <a class="btn btn--solid provider-button" :href="githubStartUrl">
+            <GitHubMark />
+            <span>{{ t.auth.github }}</span>
           </a>
 
           <p class="auth-pending">{{ t.auth.pending }}</p>
