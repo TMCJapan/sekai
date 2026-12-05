@@ -1,4 +1,5 @@
 /build
+/preview-artifacts
 /.wrangler
 /node_modules
 /.dev.vars

@@ -2,10 +2,11 @@ name = "sekai-remote"
 main = "build/index.js"
 compatibility_date = "2026-10-02"
 
+# Pin worker-build so CI and local builds use the same compiler shim.
 [build]
 # Build the site first so `assets.directory` always exists; the worker build
 # itself is unchanged. This needs Bun, like the site's own tooling.
-command = "(cd ../../site && bun install --frozen-lockfile && bun run build) && cargo install -q worker-build@^0.9 && worker-build --release"
+command = "(cd ../../site && bun install --frozen-lockfile && bun run build) && cargo install -q --locked worker-build@0.9.0 && worker-build --release"
 
 # Serve the Vite build (`site/dist`). Only the API prefixes enter the Rust
 # router; every other path is served directly by the static-assets layer, so
@@ -16,12 +17,29 @@ run_worker_first = ["/api/*", "/v1/*", "/health"]
 
 # Single D1 database for the worker: the repository registry queried by
 # `POST /v1/repos` (ADR-0044) and the account state behind `/api/auth`.
-# Run `wrangler d1 create sekai-remote` and replace the placeholder id before
-# deploying; local development only needs the binding name.
+# Run `wrangler d1 create sekai-remote` and replace the committed id with the
+# one it prints before deploying to your account; local development only needs
+# the binding name.
 [[d1_databases]]
 binding = "DB"
 database_name = "sekai-remote"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "f2fb974c-baa5-43a9-a73d-82dd54c5900e"
+migrations_dir = "migrations"
+
+# Worker Previews (one per pull request, built by
+# `.github/workflows/remote-worker.yaml` and deployed by
+# `.github/workflows/remote-worker-deploy.yaml`) bind their own D1 database so
+# a preview can never read or write production data. Create it once with
+# `wrangler d1 create sekai-remote-preview` and replace the committed id below
+# and in `wrangler.preview-migrations.jsonc` and `wrangler.preview-ci.jsonc`
+# with the one it prints. Preview migrations are applied by CI; for a manual
+# deploy run
+# `wrangler d1 migrations apply sekai-remote-preview --remote
+# --config wrangler.preview-migrations.jsonc`.
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "sekai-remote-preview"
+database_id = "f157c4f8-9aef-4929-b4c8-aa09dab8df1d"
 migrations_dir = "migrations"
 
 # Daily reclaim of expired account sessions and OAuth flows (see the scheduled

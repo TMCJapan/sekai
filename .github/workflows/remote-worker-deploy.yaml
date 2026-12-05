@@ -1,0 +1,352 @@
+name: Remote worker deploy
+
+# Privileged half of the Worker Preview flow. The `Remote worker` workflow
+# builds the PR without secrets; this workflow downloads that build and deploys
+# it with the Cloudflare token.
+#
+# This workflow must never check out pull request code or execute the PR's
+# build command. Everything it deploys comes from the build artifact, using a
+# trusted `wrangler.preview-ci.jsonc` checked out from the default branch. That
+# separation is what lets fork PRs get previews without exposing the token.
+#
+# Do not switch this to `pull_request_target`: checking out or building the PR
+# head in a workflow with secrets is the pwn-request pattern this design avoids.
+on:
+  # jactionlint ignore=dangerous-triggers
+  workflow_run:
+    workflows: [Remote worker]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  # Fork runs have no `pull_requests` entry, so key on the head repository and
+  # branch, which are unique per pull request. The migration job has its own
+  # shared lock.
+  group: remote-worker-deploy-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_repository.id || github.event.workflow_run.id }}-${{ github.event.workflow_run.head_branch || 'unknown' }}
+  cancel-in-progress: false
+  queue: max
+
+env:
+  # Keep in sync with `.github/workflows/release.yaml`.
+  WRANGLER_VERSION: 4.171.0
+
+jobs:
+  prepare:
+    name: Resolve preview request
+    if: |
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      actions: read
+      pull-requests: read
+
+    outputs:
+      action: ${{ steps.resolve.outputs.action }}
+      pr: ${{ steps.resolve.outputs.pr }}
+
+    steps:
+      - name: Download preview request
+        id: request
+        # A skipped build still has a request; a failed request job does not.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: remote-worker-request
+          path: ${{ runner.temp }}/remote-worker-request
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          REQUEST_DIR: ${{ runner.temp }}/remote-worker-request
+        run: |
+          set -euo pipefail
+          request="$REQUEST_DIR/request.json"
+          action=""
+          label=""
+          request_pr=""
+          request_sha=""
+          if [ -d "$REQUEST_DIR" ] && [ -n "$(find "$REQUEST_DIR" -type l -print -quit)" ]; then
+            echo "request artifact contains a symlink" >&2
+            exit 1
+          fi
+          if [ -f "$request" ]; then
+            request_pr=$(jq -r '.number | select(type == "number") | select(. > 0)' "$request")
+            # The request comes from the unprivileged run; the live PR lookup
+            # below is what ties its PR number back to this workflow run.
+            request_sha=$(jq -r '.head_sha // ""' "$request")
+            action=$(jq -r '.action // ""' "$request")
+            label=$(jq -r '.label // ""' "$request")
+          fi
+          # Same-repository runs expose a trusted PR number; fork runs do not.
+          pr="$PR_NUMBER"
+          if [ -z "$pr" ]; then
+            pr="$request_pr"
+          fi
+          if [ -z "$pr" ] && [ -n "$HEAD_REPO" ]; then
+            owner="${HEAD_REPO%%/*}"
+            pr=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" \
+              -f state=all -f "head=$owner:$HEAD_BRANCH" \
+              --jq '.[0].number // empty')
+          fi
+          case "$pr" in
+            ''|0|*[!0-9]*) echo "cannot resolve pull request for run $RUN_ID" >&2; exit 1 ;;
+          esac
+
+          pr_json=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr")
+          state=$(jq -r '.state' <<<"$pr_json")
+          user=$(jq -r '.user.login' <<<"$pr_json")
+          head_repo=$(jq -r '.head.repo.full_name // ""' <<<"$pr_json")
+          head_ref=$(jq -r '.head.ref' <<<"$pr_json")
+          base_ref=$(jq -r '.base.ref' <<<"$pr_json")
+          has_preview=$(jq -r '[.labels[].name] | index("preview") != null' <<<"$pr_json")
+
+          test "$base_ref" = 'main'
+
+          # A forged request artifact must not be able to address another
+          # pull request's preview. A closed PR may have lost its fork repo,
+          # so only compare the repo there when GitHub still reports one.
+          test "$head_ref" = "$HEAD_BRANCH"
+          if [ "$state" = open ] || [ -n "$head_repo" ]; then
+            test "$head_repo" = "$HEAD_REPO"
+          fi
+          # Closed events may report a different run SHA; only an open PR with
+          # the preview label is a deploy request that needs the artifact to
+          # match the trusted head commit.
+          if [ "$state" = open ] && [ "$has_preview" = true ] && [ -n "$request_sha" ]; then
+            test "$request_sha" = "$HEAD_SHA"
+          fi
+
+          # Only an explicit label removal or close may delete a preview; an
+          # unrelated label event on a PR that never had one does nothing.
+          cleanup_event=false
+          if [ "$action" = closed ]; then
+            cleanup_event=true
+          elif [ "$action" = unlabeled ] && [ "$label" = preview ]; then
+            cleanup_event=true
+          fi
+
+          if [ "$user" = 'dependabot[bot]' ]; then
+            action=none
+          elif [ "$state" = open ] && [ "$has_preview" = true ]; then
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?name=remote-worker-preview" \
+              --jq '[.artifacts[] | select(.expired == false)] | length')
+            if [ "$count" -gt 0 ]; then action=deploy; else action=none; fi
+          elif [ "$state" != open ] || [ "$cleanup_event" = true ]; then
+            action=cleanup
+          else
+            action=none
+          fi
+
+          {
+            echo "action=$action"
+            echo "pr=$pr"
+          } >> "$GITHUB_OUTPUT"
+
+  migrate:
+    name: Apply preview migrations
+    needs: prepare
+    if: needs.prepare.outputs.action == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      actions: read
+      contents: read
+
+    # Every preview shares one D1 database, so migrations from concurrent
+    # previews must not race each other. Keep every queued job: a dropped
+    # migration would leave that preview unable to serve.
+    concurrency:
+      group: remote-worker-preview-migrations
+      cancel-in-progress: false
+      queue: max
+
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # Never the pull request: the preview config is a trusted
+          # base-branch file.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Download preview build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: remote-worker-preview
+          path: ${{ runner.temp }}/remote-worker-preview
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Link preview artifacts
+        run: |
+          set -euo pipefail
+          artifacts="$RUNNER_TEMP/remote-worker-preview"
+          if [ -n "$(find "$artifacts" -type l -print -quit)" ]; then
+            echo "preview artifact contains a symlink" >&2
+            exit 1
+          fi
+          test -f "$artifacts/build/index.js"
+          test -f "$artifacts/build/index_bg.wasm"
+          test -d "$artifacts/site-dist"
+          test -d "$artifacts/migrations"
+          ln -s "$artifacts" crates/remote-worker/preview-artifacts
+
+      - name: Apply migrations
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: crates/remote-worker
+          wranglerVersion: ${{ env.WRANGLER_VERSION }}
+          command: d1 migrations apply DB --remote --force --config wrangler.preview-ci.jsonc
+
+  deploy:
+    name: Deploy pr-${{ needs.prepare.outputs.pr }}
+    needs: [prepare, migrate]
+    if: needs.prepare.outputs.action == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    permissions:
+      actions: read
+      contents: read
+      # `wrangler preview` records the deployment on the pull request.
+      # jactionlint ignore=excessive-permissions
+      deployments: write
+      # The job posts the preview URL as a sticky pull request comment.
+      # jactionlint ignore=excessive-permissions
+      pull-requests: write
+
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Download preview build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: remote-worker-preview
+          path: ${{ runner.temp }}/remote-worker-preview
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Link preview artifacts
+        run: |
+          set -euo pipefail
+          artifacts="$RUNNER_TEMP/remote-worker-preview"
+          if [ -n "$(find "$artifacts" -type l -print -quit)" ]; then
+            echo "preview artifact contains a symlink" >&2
+            exit 1
+          fi
+          test -f "$artifacts/build/index.js"
+          test -f "$artifacts/build/index_bg.wasm"
+          test -d "$artifacts/site-dist"
+          test -d "$artifacts/migrations"
+          ln -s "$artifacts" crates/remote-worker/preview-artifacts
+
+      - name: Deploy preview
+        id: preview
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        env:
+          # `workflow_run` events have no top-level pull request, so give
+          # Wrangler the validated PR number for its deployment annotations.
+          PULL_REQUEST_NUMBER: ${{ needs.prepare.outputs.pr }}
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: crates/remote-worker
+          wranglerVersion: ${{ env.WRANGLER_VERSION }}
+          # Keep Previews under the production Worker even if the artifact or a
+          # branch name says otherwise.
+          command: preview --name pr-${{ needs.prepare.outputs.pr }} --worker-name sekai-remote --config wrangler.preview-ci.jsonc
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Smoke-test preview
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.preview-url }}
+        run: |
+          set -euo pipefail
+          test -n "$PREVIEW_URL"
+          PREVIEW_URL="${PREVIEW_URL%/}"
+          check() {
+            curl --fail --show-error --silent --max-time 30 --retry 5 --retry-delay 2 \
+              "$PREVIEW_URL$1" > "$RUNNER_TEMP/smoke-response"
+            grep -q "$2" "$RUNNER_TEMP/smoke-response"
+          }
+          check /health '"status":"ok"'
+          # Exercises the preview D1 binding, which must not be production.
+          check /v1/repos '^\['
+          check /api/auth/session '"user":null'
+
+      - name: Comment preview URL
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIEW_URL: ${{ steps.preview.outputs.preview-url }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          body=$(
+            printf '<!-- remote-worker-preview -->\n**Remote worker preview:** %s\n\nCommit: %s\n\n' \
+              "$PREVIEW_URL" "$HEAD_SHA"
+            printf 'Push a new commit to redeploy this preview.'
+          )
+          comment_id=$(
+            gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" |
+              jq -s 'add | map(select(
+                  .user.login == "github-actions[bot]" and
+                  (.body | contains("<!-- remote-worker-preview -->"))
+                )) | last | .id // empty'
+          )
+          if [ -n "$comment_id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" -f body="$body" >/dev/null
+          else
+            gh pr comment "$PR_NUMBER" --body "$body"
+          fi
+
+  cleanup:
+    name: Delete preview pr-${{ needs.prepare.outputs.pr }}
+    needs: prepare
+    if: needs.prepare.outputs.action == 'cleanup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # Delete with the base branch's configuration, never the PR's.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Delete preview
+        # A Preview that never deployed (for example, a failed build) has
+        # nothing to delete; the Preview limit also reaps stale entries.
+        continue-on-error: true
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: crates/remote-worker
+          wranglerVersion: ${{ env.WRANGLER_VERSION }}
+          command: preview delete --name pr-${{ needs.prepare.outputs.pr }} --worker-name sekai-remote --skip-confirmation
