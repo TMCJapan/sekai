@@ -2,7 +2,7 @@
 
 Cloudflare Workers host for the sekai remote sync HTTP API
 ([ADR-0041](../../docs/adr/0041-remote-sync-http-api.md)) and for the static
-site's account API.
+site and its account API.
 
 This is the edge deployment of the API, separate from the self-hosted
 `sekai serve`: it compiles to `wasm32-unknown-unknown` with
@@ -83,14 +83,14 @@ split-deployment variables.
 
 Prerequisites: the `wasm32-unknown-unknown` target (pinned in the
 workspace `rust-toolchain.toml`), [wrangler](https://developers.cloudflare.com/workers/wrangler/),
-and `worker-build` (`cargo install worker-build`).
+[Bun](https://bun.com) 1.4+, and `worker-build` (`cargo install worker-build`).
 
 ```sh
 cd crates/remote-worker
 wrangler d1 create sekai-remote     # once; paste the id into wrangler.toml
 wrangler d1 migrations apply sekai-remote --local
 cp .dev.vars.example .dev.vars      # Discord/GitHub client id/secret
-wrangler dev    # builds via worker-build, serves on http://localhost:8787
+wrangler dev    # builds the site + worker, serves on http://localhost:8787
 curl http://localhost:8787/health   # {"status":"ok"}
 curl -X POST http://localhost:8787/v1/repos \
   -H 'Content-Type: application/json' \
@@ -106,12 +106,31 @@ curl http://localhost:8787/api/auth/session
 # {"user":null,"identities":[]}
 ```
 
-The site's Vite dev server proxies `/api` here, so the browser flow needs
-no CORS configuration. `.dev.vars.example` pins `APP_ORIGIN`/`SITE_ORIGIN`
-to the Vite origin (`http://localhost:5173`) for that setup; register
+The same server also serves the site at `http://localhost:8787/`.
+
+### Hosting the site
+
+The `[assets]` block in `wrangler.toml` serves the Vite build
+(`site/dist`) from this Worker. `run_worker_first` sends `/api/*`,
+`/v1/*`, and `/health` through the Rust router; every other path is
+served directly by the static-assets layer. Because the site and API
+share an origin, leave `VITE_API_BASE` empty and no `APP_ORIGIN` /
+`SITE_ORIGIN` is needed (the worker falls back to the request origin);
+cookies stay first-party with the default `AUTH_COOKIE_SAMESITE=lax`.
+
+The `[build]` command runs `bun install --frozen-lockfile && bun run
+build` in `site/` before `worker-build`, so `wrangler dev` and `wrangler
+deploy` always package the current site. `site/dist` stays git-ignored.
+
+For UI hot reload, run Vite separately (`bun run dev` in `site/`) and
+keep `wrangler dev` on 8787; the site's dev server proxies `/api` to the
+worker. `.dev.vars.example` pins `APP_ORIGIN`/`SITE_ORIGIN` to the Vite
+origin (`http://localhost:5173`) for that setup; register
 `http://localhost:5173/api/auth/discord/callback` as an additional
 Discord redirect URL and `http://localhost:5173/api/auth/github/callback`
-as an additional GitHub callback URL for local testing.
+as an additional GitHub callback URL for local testing. For a
+same-origin local run of the built site on 8787, leave both unset (or set
+both to `http://localhost:8787`) and register the 8787 callbacks instead.
 
 ## Deploy
 
@@ -122,25 +141,34 @@ wrangler secret put DISCORD_CLIENT_ID
 wrangler secret put DISCORD_CLIENT_SECRET
 wrangler secret put GITHUB_CLIENT_ID
 wrangler secret put GITHUB_CLIENT_SECRET
-wrangler deploy
+wrangler deploy                     # builds site/dist and the worker
 ```
 
+The custom build needs Bun on `PATH`. In CI, install it before
+`wrangler deploy` (for example with `oven-sh/setup-bun`).
+
+`wrangler deploy` serves the site at `/` and the API on the same origin.
 Register `https://<origin>/api/auth/discord/callback` in the Discord
 developer portal and `https://<origin>/api/auth/github/callback` in the
-GitHub OAuth app settings, where `<origin>` is `APP_ORIGIN`.
+GitHub OAuth app settings, where `<origin>` is `APP_ORIGIN` when set and
+the request origin otherwise (the Worker's custom domain or `workers.dev`
+hostname).
 
-Recommended layout: serve the static site and route `/api/*` to this
-worker on the same origin. For a split origin, set `APP_ORIGIN` to the
-worker's public origin, `SITE_ORIGIN` to the static site's origin, build
-the site with `VITE_API_BASE=<worker origin>`, and set
-`AUTH_COOKIE_SAMESITE=none` only when the two origins are different
-sites. Same-site subdomains keep `lax` and avoid third-party cookie
-blocking, so they are the more reliable split.
+For a split origin, set `APP_ORIGIN` to the worker's public origin,
+`SITE_ORIGIN` to the static site's origin, build the site with
+`VITE_API_BASE=<worker origin>`, and set `AUTH_COOKIE_SAMESITE=none`
+only when the two origins are different sites. Same-site subdomains keep
+`lax` and avoid third-party cookie blocking, so they are the more
+reliable split.
 
 ## Notes
 
 - The crate is a `cdylib` built by `worker-build` (see `[build]` in
   `wrangler.toml`); `build/` is generated output and git-ignored.
+- Static assets are served by the platform, so a new top-level API prefix
+  must be added to `assets.run_worker_first` or the router will not see it.
+- `_headers` and `_redirects` from `site/public` apply to asset responses
+  only; API responses carry the headers the Worker itself sets.
 - Migrations in `migrations/` create the D1 tables and must be applied
   before serving; local and remote databases are tracked separately.
 - The daily cron (`[triggers]`) reclaims expired sessions and flows. Test

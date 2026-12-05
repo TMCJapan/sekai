@@ -2,3 +2,5 @@
 /dist
 /sekai-store
 /.sekai
+/site/node_modules
+/site/dist
