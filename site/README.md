@@ -32,12 +32,13 @@ server code: `/api/auth/*` is served by `crates/remote-worker`.
 ## Authentication
 
 The header links to `/login`, which doubles as the registration page: the first
-successful Discord sign-in creates the account. `/account` lists the linked
-identities and every browser session, and can revoke them individually.
+successful Discord or GitHub sign-in creates the account. `/account` lists the
+linked identities and every browser session, and can revoke them individually.
+Unlinked providers can be attached to the account from the same page.
 
 The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
 browser only receives an opaque session cookie; the database stores its SHA-256
-hash. See the worker README for the D1 schema, Discord credentials, and
+hash. See the worker README for the D1 schema, provider credentials, and
 deployment steps.
 
 ### Origin layout
@@ -64,7 +65,7 @@ VITE_API_BASE=https://api.example
 ```sh
 # terminal 1
 cd crates/remote-worker
-cp .dev.vars.example .dev.vars   # Discord client id/secret
+cp .dev.vars.example .dev.vars   # Discord/GitHub client id/secret
 wrangler d1 migrations apply sekai-auth --local
 wrangler dev                     # http://127.0.0.1:8787
 

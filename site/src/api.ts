@@ -16,3 +16,9 @@ export function authStartUrl(provider: string, mode?: "link"): string {
   const query = mode ? `?mode=${mode}` : "";
   return apiUrl(`/api/auth/${provider}/start${query}`);
 }
+
+/** Sign-in methods offered by the UI; each id resolves in `providers::get`. */
+export const AUTH_PROVIDERS = [
+  { id: "discord", label: "Discord" },
+  { id: "github", label: "GitHub" },
+] as const;
