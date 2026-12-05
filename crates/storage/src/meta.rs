@@ -186,9 +186,11 @@ pub trait MetaStore {
     /// HEADs are renamed.
     ///
     /// Renaming onto itself changes nothing. Fails when `old` neither
-    /// exists nor is named by a HEAD, then, without `force`, when `new`
-    /// exists, then when `new` is a branch any worktree's HEAD names, born
-    /// or unborn: overwriting or creating it would move that HEAD.
+    /// exists nor is named by a HEAD, then when `new` exists, unless
+    /// `force` overwrites it with a born `old` (an unborn `old` would
+    /// move its HEADs onto `new`'s commit with no checkout), then when
+    /// `new` is a branch any worktree's HEAD names, born or unborn:
+    /// overwriting or creating it would move that HEAD.
     fn rename_ref(
         &mut self,
         old: &Ref,

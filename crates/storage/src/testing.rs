@@ -175,7 +175,7 @@ impl MemMeta {
         if old == new {
             return Ok(commit);
         }
-        if self.refs.contains_key(new) && !force {
+        if self.refs.contains_key(new) && (!force || commit.is_none()) {
             return Err(MemError::RefExists { name: new.clone() });
         }
         if self.is_checked_out(new) {
@@ -727,6 +727,19 @@ mod tests {
         assert_eq!(
             meta.worktrees[0],
             Head::Branch(RefName::parse("taken").unwrap())
+        );
+
+        // An unborn branch has no ref to replace `taken` with, so even
+        // `force` leaves it.
+        assert_eq!(
+            block_on(meta.rename_ref(&branch("main"), &branch("taken"), true)),
+            Err(MemError::RefExists {
+                name: branch("taken")
+            })
+        );
+        assert_eq!(
+            block_on(meta.lookup_ref(&branch("taken"))),
+            Ok(Some(CommitRef::new(branch("taken"), root)))
         );
 
         // HEAD's unborn branch renames HEAD only.

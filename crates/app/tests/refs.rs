@@ -702,33 +702,6 @@ async fn renaming_heads_branch_moves_head_and_the_next_commit() {
 }
 
 #[tokio::test]
-async fn another_worktrees_head_follows_its_branch() {
-    let root = tempdir();
-    let (mut instance, _, tip) = store_with_history(root.path()).await;
-    instance
-        .create_branch(name("side"), None, false)
-        .await
-        .unwrap();
-    let link = add_worktree(&instance, root.path(), "side", Head::Branch(name("side"))).await;
-
-    assert_eq!(
-        rename(&mut instance, Some("side"), "renamed", false)
-            .await
-            .unwrap(),
-        renamed("side", "renamed", Some(tip))
-    );
-    drop(instance);
-    let linked = fixtures::open(&link).await.unwrap();
-    assert_eq!(
-        linked.head().await.unwrap(),
-        HeadState::Attached {
-            branch: name("renamed"),
-            commit: tip
-        }
-    );
-}
-
-#[tokio::test]
 async fn only_force_renames_over_an_existing_branch() {
     let root = tempdir();
     let (mut instance, first, tip) = store_with_history(root.path()).await;
@@ -792,34 +765,68 @@ async fn a_rename_never_lands_on_a_checked_out_branch() {
 }
 
 #[tokio::test]
-async fn an_unborn_branch_renames_its_head_only() {
+async fn an_unborn_branch_renames_its_heads_but_never_over_a_branch() {
     let root = tempdir();
-    let mut instance = fixtures::init(root.path().join("store")).await.unwrap();
+    let (mut instance, _, tip) = store_with_history(root.path()).await;
+    instance
+        .create_branch(name("dev"), None, false)
+        .await
+        .unwrap();
+    let link = add_worktree(&instance, root.path(), "fresh", Head::Branch(name("fresh"))).await;
+    drop(instance);
+    let mut linked = fixtures::open(&link).await.unwrap();
+
+    // Its HEADs would land on `dev`'s commit with no checkout.
+    for force in [false, true] {
+        assert_err(
+            rename(&mut linked, None, "dev", force).await,
+            &AppError::AlreadyExists {
+                kind: NameKind::Branch,
+                name: "dev".to_owned(),
+            },
+        );
+    }
+    assert_eq!(target(&linked, "dev").await, Some(tip));
+    assert_err(
+        rename(&mut linked, Some("dev"), "fresh", false).await,
+        &current_branch(RefOperation::Create, "fresh"),
+    );
 
     assert_eq!(
-        rename(&mut instance, None, "trunk", false).await.unwrap(),
-        renamed(DEFAULT_REF_NAME, "trunk", None)
+        rename(&mut linked, None, "trunk", false).await.unwrap(),
+        renamed("fresh", "trunk", None)
     );
     assert_eq!(
-        instance.head().await.unwrap(),
+        linked.head().await.unwrap(),
         HeadState::Unborn {
             branch: name("trunk")
         }
     );
-    assert_eq!(target(&instance, "trunk").await, None);
+    assert_eq!(target(&linked, "trunk").await, None);
 }
 
 #[tokio::test]
 async fn a_rename_needs_an_existing_branch() {
     let root = tempdir();
     let (mut instance, _, tip) = store_with_history(root.path()).await;
+    instance
+        .create_branch(name("taken"), None, false)
+        .await
+        .unwrap();
 
-    for (old, new) in [("missing", "x"), ("missing", "missing")] {
+    // A missing `old` is reported before anything about `new`: taken,
+    // or held by HEAD past `force`.
+    for (new, force) in [
+        ("x", false),
+        ("missing", false),
+        ("taken", false),
+        ("main", true),
+    ] {
         assert_err(
-            rename(&mut instance, Some(old), new, false).await,
+            rename(&mut instance, Some("missing"), new, force).await,
             &AppError::NotFound {
                 kind: Lookup::Branch,
-                name: old.to_owned(),
+                name: "missing".to_owned(),
             },
         );
     }

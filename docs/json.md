@@ -428,7 +428,9 @@ unborn branch, whose HEADs alone are renamed:
 {"name": "refs/heads/trunk", "old": "refs/heads/main", "commit": null}
 ```
 
-Every worktree whose HEAD names the branch follows the new name.
+Every worktree whose HEAD names the branch follows the new name. An
+unborn branch is never renamed over an existing one, even with `-M`
+(deviation: Git moves its HEADs onto that branch's commit).
 
 Deletion stops at the first failure, leaving the branches after it
 (deviation: Git reports each failure and carries on), and the run is

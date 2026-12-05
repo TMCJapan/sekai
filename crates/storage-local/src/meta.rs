@@ -1017,7 +1017,9 @@ impl sekai_storage::MetaStore for SqliteMeta {
             .fetch_optional(&mut *tx)
             .await
             .map_err(db_err)?;
-        if taken.is_some() && !force {
+        // An unborn `old` has no ref to put in `new`'s place, so even
+        // `force` keeps an existing `new`.
+        if taken.is_some() && (!force || commit.is_none()) {
             return Err(StorageError::RefExists {
                 name: new.name.as_str().to_owned(),
             });
@@ -1742,6 +1744,19 @@ mod tests {
         assert_eq!(target(&meta, &branch("dev")).await, None);
         assert_eq!(target(&meta, &branch("taken")).await, Some(root));
         let full = |raw: &str| Some(format!("refs/heads/{raw}"));
+        assert_eq!(
+            head_refs(&meta).await,
+            [full("main"), full("taken"), full("held")]
+        );
+
+        // An unborn branch has no ref to replace `taken` with, so even
+        // `force` leaves it.
+        let err = meta
+            .rename_ref(&branch("main"), &branch("taken"), true)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::RefExists { ref name } if name == "taken"));
+        assert_eq!(target(&meta, &branch("taken")).await, Some(root));
         assert_eq!(
             head_refs(&meta).await,
             [full("main"), full("taken"), full("held")]

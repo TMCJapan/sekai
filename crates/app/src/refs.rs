@@ -227,14 +227,17 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     ///
     /// Every worktree HEAD that names `old` follows it to `new` in the
     /// same step, and an unborn `old` renames only those HEADs. Renaming
-    /// onto itself changes nothing. An existing `new` fails with
-    /// [`AppError::AlreadyExists`] unless `force` overwrites it. A `new`
-    /// any worktree's HEAD names is refused, born or unborn (deviation:
-    /// Git renames onto the unborn branch a HEAD names, making it born):
-    /// the opened worktree's with [`AppError::CheckedOut`], another's
-    /// with the store's `BranchCheckedOut`. A missing `old` fails with
-    /// [`AppError::NotFound`], and a detached HEAD has no branch to
-    /// default to ([`AppError::NoCurrentBranch`]).
+    /// onto itself changes nothing. The checks run in Git's order. A
+    /// missing `old` fails with [`AppError::NotFound`], and a detached
+    /// HEAD has no branch to default to ([`AppError::NoCurrentBranch`]).
+    /// An existing `new` then fails with [`AppError::AlreadyExists`]
+    /// unless `force` overwrites it, and an unborn `old` never does
+    /// (deviation: Git moves its HEADs onto `new`'s commit with no
+    /// checkout). A `new` any worktree's HEAD names is refused last, born
+    /// or unborn (deviation: Git renames onto the unborn branch a HEAD
+    /// names, making it born): the opened worktree's with
+    /// [`AppError::CheckedOut`], another's with the store's
+    /// `BranchCheckedOut`.
     pub async fn rename_branch(
         &mut self,
         old: Option<RefName>,
@@ -247,25 +250,8 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             None => head.branch().cloned().ok_or(AppError::NoCurrentBranch)?,
         });
         let to = Ref::branch(new);
-        if from != to {
-            let exists = self.store.meta().lookup_ref(&to).await?.is_some();
-            if exists && !force {
-                return Err(AppError::AlreadyExists {
-                    kind: NameKind::Branch,
-                    name: to.name.as_str().to_owned(),
-                });
-            }
-            if head.names(&to) {
-                return Err(AppError::CheckedOut {
-                    op: if exists {
-                        RefOperation::ForceUpdate
-                    } else {
-                        RefOperation::Create
-                    },
-                    name: to.name.as_str().to_owned(),
-                });
-            }
-        }
+        // The store checks inside its transaction, in Git's order; only
+        // the wording of its refusals is the app's.
         let commit = self
             .store
             .meta_mut()
@@ -275,6 +261,18 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
                 StorageError::UnknownRef { .. } => AppError::NotFound {
                     kind: Lookup::Branch,
                     name: from.name.as_str().to_owned(),
+                },
+                StorageError::RefExists { .. } => AppError::AlreadyExists {
+                    kind: NameKind::Branch,
+                    name: to.name.as_str().to_owned(),
+                },
+                StorageError::BranchCheckedOut { .. } if head.names(&to) => AppError::CheckedOut {
+                    op: if head.commit().is_some() {
+                        RefOperation::ForceUpdate
+                    } else {
+                        RefOperation::Create
+                    },
+                    name: to.name.as_str().to_owned(),
                 },
                 other => AppError::Storage(other),
             })?;
