@@ -2,10 +2,13 @@
 //!
 //! Account, identity, and session ids are time-ordered UUID v7 values stored
 //! as 16-byte BLOBs, matching the repository registry. Tokens never reach a
-//! table in plaintext: sessions store the SHA-256 hash of the cookie token and
-//! flows store the hash of the OAuth `state`. The flow row also keeps the PKCE
-//! verifier, redirect URI, mode, link target, and expiry server-side, so the
-//! browser cannot forge or extend a flow; it is consumed single-use.
+//! table in plaintext: sessions store the SHA-256 hash of the session token and
+//! flows store the hash of the OAuth `state`. A session is one opaque
+//! credential: a browser cookie and a CLI bearer token are the same token, so
+//! either transport authenticates the same row (ADR-0045). The flow row also
+//! keeps the PKCE verifier, redirect URI, mode, link target, and expiry
+//! server-side, so the browser cannot forge or extend a flow; it is consumed
+//! single-use.
 //!
 //! Every statement is built as a backend-neutral [`Statement`] (SQL plus bound
 //! [`Param`]s). Production binds them through the D1 JS bridge; the native tests
@@ -141,10 +144,12 @@ struct OwnerRow {
     user_id: Uuid,
 }
 
-/// A freshly minted session; the raw token only ever reaches the cookie.
+/// A freshly minted session; the raw token only ever reaches the client.
 #[derive(Debug)]
 pub struct CreatedSession {
+    pub id: Uuid,
     pub token: String,
+    pub created_at: i64,
     pub expires_at: i64,
 }
 
@@ -183,7 +188,9 @@ fn touch_statement(session_id: &Uuid, last_seen_at: i64, expires_at: i64) -> Sta
     )
 }
 
-/// Look up a session by its raw cookie token, sliding its expiry forward.
+/// Look up a session by its raw token, sliding its expiry forward. Cookie
+/// and bearer authentication both call this: the token is the credential,
+/// not the transport.
 pub async fn load(db: &D1Database, token: &str, now: i64) -> Result<Option<LoadedSession>> {
     let row: Option<SessionJoinRow> = prepare(db, &load_statement(&sha256(token), now))?
         .first(None)
@@ -288,7 +295,8 @@ fn insert_session_statement(
     )
 }
 
-/// Create a browser session and return the raw token for its cookie.
+/// Create a session and return its raw token: the browser cookie and a CLI
+/// bearer token are the same credential.
 pub async fn create_session(
     db: &D1Database,
     user_id: Uuid,
@@ -296,6 +304,7 @@ pub async fn create_session(
 ) -> Result<CreatedSession> {
     let token = random_token(32)?;
     let token_hash = sha256(&token);
+    let id = new_id();
     let now = now_millis();
     let expires_at = now + SESSION_TTL_MS;
     let user_agent =
@@ -304,7 +313,7 @@ pub async fn create_session(
     prepare(
         db,
         &insert_session_statement(
-            &new_id(),
+            &id,
             &token_hash,
             &user_id,
             now,
@@ -315,7 +324,12 @@ pub async fn create_session(
     .run()
     .await?;
 
-    Ok(CreatedSession { token, expires_at })
+    Ok(CreatedSession {
+        id,
+        token,
+        created_at: now,
+        expires_at,
+    })
 }
 
 /// The three statements of a sign-in, run as one D1 batch (an implicit write

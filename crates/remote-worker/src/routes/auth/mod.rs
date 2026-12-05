@@ -3,25 +3,33 @@
 //!
 //! The static site only receives opaque cookies. Account state lives in D1
 //! and is provider-neutral: `users` own `identities` and `sessions`, so
-//! several devices and several sign-in methods can share one account. The
-//! OAuth flow is server-side and single-use (see `store`); the browser holds
-//! only the `state` that names its flow.
+//! several devices and several sign-in methods can share one account. A
+//! session is one credential: a browser cookie and a CLI bearer token are the
+//! same token, so either transport authenticates the same row (ADR-0045).
+//! The OAuth flow is server-side and single-use (see `store`); the browser
+//! holds only the `state` that names its flow.
 
+mod bearer;
 mod cookie;
 mod crypto;
 mod dto;
 mod provider;
 mod store;
 
+pub use self::bearer::me;
+
 use serde::Serialize;
 use uuid::Uuid;
 use worker::{
-    D1Database, Request, Response, Result, RouteContext, Url, console_error, console_warn,
+    D1Database, Request, Response, Result, RouteContext, Url, console_error, console_log,
+    console_warn,
 };
 
 use cookie::Cookies;
 use crypto::{pkce_challenge, random_token, sha256};
-use dto::{ErrorBody, OkResponse, SessionResponse, SessionSummary, SessionsResponse};
+use dto::{
+    ErrorBody, OkResponse, SessionCreated, SessionResponse, SessionSummary, SessionsResponse,
+};
 use provider::Provider;
 use store::{LinkResult, LoadedSession};
 
@@ -226,6 +234,38 @@ pub async fn sessions(request: Request, ctx: RouteContext<AllowedOrigin>) -> Res
         .map(|row| SessionSummary::new(row, &loaded.session.id))
         .collect();
     json(&SessionsResponse { sessions }, 200)
+}
+
+/// `POST /api/auth/sessions`: mint an additional session token.
+///
+/// The browser already holds one session cookie; this creates another row
+/// for a CLI and returns the plaintext once. The new token is an ordinary
+/// session: it works as a bearer or a cookie and is revoked through the
+/// same endpoints.
+pub async fn create_session(
+    request: Request,
+    ctx: RouteContext<AllowedOrigin>,
+) -> Result<Response> {
+    if ctx.data.is_none() {
+        return AuthError::InvalidRequest.respond();
+    }
+    let db = ctx.d1(DB_BINDING)?;
+    let cookies = Cookies::new(&request, &ctx.env)?;
+    let Some((_, loaded)) = current_session(&request, &db, &cookies).await? else {
+        return AuthError::Unauthorized.respond();
+    };
+    console_log!("POST /api/auth/sessions: user={}", loaded.user.id);
+    let user_agent = request.headers().get("user-agent")?;
+    let created = store::create_session(&db, loaded.user.id, user_agent.as_deref()).await?;
+    json(
+        &SessionCreated {
+            id: created.id,
+            token: created.token,
+            created_at: created.created_at,
+            expires_at: created.expires_at,
+        },
+        201,
+    )
 }
 
 /// `DELETE /api/auth/sessions/:id`: revoke one of the account's sessions.

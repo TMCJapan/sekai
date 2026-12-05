@@ -7,12 +7,21 @@ use std::net::TcpListener;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-/// One captured HTTP request: the request line, the content type, and
-/// the body.
+/// One captured HTTP request: the request line, the headers, and the body.
 struct Captured {
     request_line: String,
+    headers: Vec<(String, String)>,
     content_type: Option<String>,
     body: String,
+}
+
+impl Captured {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(header, _)| header.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// A one-shot mock remote: accepts a single connection, captures the
@@ -35,11 +44,17 @@ fn mock_remote(status: u16, body: &'static str) -> (String, std::thread::JoinHan
                 Err(err) => panic!("accept failed: {err}"),
             }
         };
+        // Accepted sockets inherit non-blocking mode on macOS and Windows.
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut request_line = String::new();
         reader.read_line(&mut request_line).unwrap();
         let mut content_length = 0usize;
         let mut content_type = None;
+        let mut headers = Vec::new();
         loop {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
@@ -47,11 +62,14 @@ fn mock_remote(status: u16, body: &'static str) -> (String, std::thread::JoinHan
                 break;
             }
             let (name, value) = line.split_once(':').unwrap();
+            let name = name.trim().to_owned();
+            let value = value.trim().to_owned();
             if name.eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse().unwrap();
+                content_length = value.parse().unwrap();
             } else if name.eq_ignore_ascii_case("content-type") {
-                content_type = Some(value.trim().to_owned());
+                content_type = Some(value.clone());
             }
+            headers.push((name, value));
         }
         let mut request_body = vec![0u8; content_length];
         reader.read_exact(&mut request_body).unwrap();
@@ -64,6 +82,7 @@ fn mock_remote(status: u16, body: &'static str) -> (String, std::thread::JoinHan
         stream.flush().unwrap();
         Captured {
             request_line: request_line.trim().to_owned(),
+            headers,
             content_type,
             body: String::from_utf8(request_body).unwrap(),
         }
@@ -72,9 +91,13 @@ fn mock_remote(status: u16, body: &'static str) -> (String, std::thread::JoinHan
 }
 
 fn sekai(args: &[&str]) -> Output {
+    // Run from an empty directory so a real `.sekai` in the repository
+    // cannot supply credentials to these tests.
+    let cwd = tempfile::tempdir().unwrap();
     Command::new(env!("CARGO_BIN_EXE_sekai"))
         .args(["--color", "never"])
         .args(args)
+        .current_dir(cwd.path())
         .output()
         .unwrap()
 }
@@ -135,6 +158,11 @@ fn creates_a_repository_over_http() {
     );
     let captured = server.join().unwrap();
     assert_eq!(captured.request_line, "POST /v1/repos HTTP/1.1");
+    assert_eq!(
+        captured.header("authorization"),
+        None,
+        "a logged-out command sends no bearer token"
+    );
     assert_eq!(captured.content_type.as_deref(), Some("application/json"));
     assert_eq!(
         captured.body,
