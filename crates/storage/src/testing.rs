@@ -166,6 +166,37 @@ impl MemMeta {
         self.worktrees.push(head);
     }
 
+    /// [`MetaStore::rename_ref`], mirroring the backend's order of checks.
+    fn rename(&mut self, old: &Ref, new: &Ref, force: bool) -> Result<Option<CommitId>, MemError> {
+        let commit = self.refs.get(old).map(|record| record.commit);
+        if commit.is_none() && !self.is_checked_out(old) {
+            return Err(MemError::UnknownRef { name: old.clone() });
+        }
+        if old == new {
+            return Ok(commit);
+        }
+        if self.refs.contains_key(new) && (!force || commit.is_none()) {
+            return Err(MemError::RefExists { name: new.clone() });
+        }
+        if self.is_checked_out(new) {
+            return Err(MemError::BranchCheckedOut { name: new.clone() });
+        }
+        self.refs.remove(new);
+        if let Some(commit) = commit {
+            self.refs.remove(old);
+            self.refs
+                .insert(new.clone(), CommitRef::new(new.clone(), commit));
+        }
+        for head in self.head.iter_mut().chain(&mut self.worktrees) {
+            if old.kind == RefKind::Branch
+                && matches!(head, Head::Branch(branch) if *branch == old.name)
+            {
+                *head = Head::Branch(new.name.clone());
+            }
+        }
+        Ok(commit)
+    }
+
     /// Whether `name` is the branch some worktree's HEAD names.
     fn is_checked_out(&self, name: &Ref) -> bool {
         name.kind == RefKind::Branch
@@ -456,6 +487,15 @@ impl MetaStore for MemMeta {
         core::future::ready(result)
     }
 
+    fn rename_ref(
+        &mut self,
+        old: &Ref,
+        new: &Ref,
+        force: bool,
+    ) -> impl Future<Output = Result<Option<CommitId>, MemError>> + Send {
+        core::future::ready(self.rename(old, new, force))
+    }
+
     fn lookup_ref(
         &self,
         name: &Ref,
@@ -638,6 +678,80 @@ mod tests {
         assert_eq!(block_on(meta.checked_out(&dev)), Ok(false));
         meta.with_worktree(Head::Branch(RefName::parse("other").unwrap()));
         assert_eq!(block_on(meta.checked_out(&other)), Ok(true));
+    }
+
+    #[test]
+    fn rename_ref_carries_heads_and_guards_the_new_name() {
+        let mut meta = store_with_ref();
+        let root = block_on(meta.create_commit(1_000, &[])).unwrap();
+        for name in ["dev", "taken"] {
+            block_on(meta.create_ref(&branch(name), root)).unwrap();
+        }
+        meta.with_worktree(Head::Branch(RefName::parse("dev").unwrap()));
+        meta.with_worktree(Head::Branch(RefName::parse("held").unwrap()));
+
+        assert_eq!(
+            block_on(meta.rename_ref(&branch("gone"), &branch("x"), true)),
+            Err(MemError::UnknownRef {
+                name: branch("gone")
+            })
+        );
+        assert_eq!(
+            block_on(meta.rename_ref(&branch("dev"), &branch("dev"), false)),
+            Ok(Some(root))
+        );
+        assert_eq!(
+            block_on(meta.rename_ref(&branch("dev"), &branch("taken"), false)),
+            Err(MemError::RefExists {
+                name: branch("taken")
+            })
+        );
+        // A HEAD's branch, born or unborn, is never the new name.
+        for held in ["main", "held"] {
+            assert_eq!(
+                block_on(meta.rename_ref(&branch("taken"), &branch(held), true)),
+                Err(MemError::BranchCheckedOut { name: branch(held) })
+            );
+        }
+
+        // `force` overwrites; the worktree on `dev` follows the rename.
+        assert_eq!(
+            block_on(meta.rename_ref(&branch("dev"), &branch("taken"), true)),
+            Ok(Some(root))
+        );
+        assert_eq!(block_on(meta.lookup_ref(&branch("dev"))), Ok(None));
+        assert_eq!(
+            block_on(meta.lookup_ref(&branch("taken"))),
+            Ok(Some(CommitRef::new(branch("taken"), root)))
+        );
+        assert_eq!(
+            meta.worktrees[0],
+            Head::Branch(RefName::parse("taken").unwrap())
+        );
+
+        // An unborn branch has no ref to replace `taken` with, so even
+        // `force` leaves it.
+        assert_eq!(
+            block_on(meta.rename_ref(&branch("main"), &branch("taken"), true)),
+            Err(MemError::RefExists {
+                name: branch("taken")
+            })
+        );
+        assert_eq!(
+            block_on(meta.lookup_ref(&branch("taken"))),
+            Ok(Some(CommitRef::new(branch("taken"), root)))
+        );
+
+        // HEAD's unborn branch renames HEAD only.
+        assert_eq!(
+            block_on(meta.rename_ref(&branch("main"), &branch("trunk"), false)),
+            Ok(None)
+        );
+        assert_eq!(
+            block_on(meta.head()),
+            Ok(Head::Branch(RefName::parse("trunk").unwrap()))
+        );
+        assert_eq!(block_on(meta.lookup_ref(&branch("trunk"))), Ok(None));
     }
 
     #[test]

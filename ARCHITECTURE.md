@@ -426,9 +426,15 @@ say "the current branch"; a read of the backend's checked-out state
 refuses the other worktrees' before a lookup or start point, and the
 write's transaction repeats the check. A non-forced branch delete
 refuses a branch whose commit HEAD's history does not hold
-(`storage::graph::is_ancestor`). Two
-worktrees on different branches fork the history: each commit continues
-its own HEAD, not the newest commit in the store.
+(`storage::graph::is_ancestor`). Renaming a branch is the exception
+that moves HEADs: every HEAD that names it follows the new name in the
+same transaction (an unborn branch renames only its HEADs, and never
+over an existing branch, even forced: its HEADs would land on that
+branch's commit with no checkout; deviation: Git moves them there), and
+the new name is held like any other write (deviation: Git renames onto
+the unborn branch a HEAD names). Two worktrees on different branches fork
+the history: each commit continues its own HEAD, not the newest commit
+in the store.
 
 Refs point at commit hashes. Like Git, identity is derived from content;
 a recorded commit is immutable, so a ref's target keeps resolving to the

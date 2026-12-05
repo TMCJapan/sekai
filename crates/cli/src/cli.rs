@@ -190,13 +190,16 @@ impl Command {
     }
 }
 
-/// `branch`: list every branch, create one (`[-f] <name> [<start>]`), or
-/// delete some (`-d` / `-D <branch>...`). Filtering is left to the shell
-/// (`grep`, or `jq` over `--json`), so Git's `--list <pattern>` is not
-/// adopted.
+/// `branch`: list, create, delete, or rename branches.
 ///
-/// `-d` and `-D` take the branches as their values, so `-f` goes before
-/// `-d` or after its branches (`-f -d a`, `-d a -f`), never between.
+/// It lists every branch, creates one (`[-f] <name> [<start>]`), deletes
+/// some (`-d` / `-D <branch>...`), or renames one (`-m` / `-M [<old>]
+/// <new>`). Filtering is left to the shell (`grep`, or `jq` over
+/// `--json`), so Git's `--list <pattern>` is not adopted.
+///
+/// `-d`, `-D`, `-m`, and `-M` take the branches as their values, so `-f`
+/// goes before the flag or after its branches (`-f -d a`, `-d a -f`),
+/// never between.
 #[derive(Debug, clap::Args)]
 pub struct BranchArgs {
     /// Branch to create.
@@ -214,7 +217,7 @@ pub struct BranchArgs {
         value_name = "BRANCH",
         num_args = 1..,
         value_parser = RefName::parse,
-        conflicts_with_all = ["name", "force_delete"],
+        conflicts_with_all = ["name", "force_delete", "rename", "force_rename"],
     )]
     delete: Vec<RefName>,
     /// Delete branches even when HEAD's history does not hold them.
@@ -223,11 +226,32 @@ pub struct BranchArgs {
         value_name = "BRANCH",
         num_args = 1..,
         value_parser = RefName::parse,
-        conflicts_with = "name"
+        conflicts_with_all = ["name", "rename", "force_rename"],
     )]
     force_delete: Vec<RefName>,
-    /// Create over an existing branch, moving it; with `-d`, the same as
-    /// `-D`. A branch any worktree's HEAD names is refused all the same.
+    /// Rename a branch, HEAD's when only the new name is given. Every
+    /// worktree on it follows the new name.
+    #[arg(
+        short = 'm',
+        long = "move",
+        value_names = ["OLD", "NEW"],
+        num_args = 1..=2,
+        value_parser = RefName::parse,
+        conflicts_with_all = ["name", "force_rename"],
+    )]
+    rename: Vec<RefName>,
+    /// Rename a branch even over an existing one.
+    #[arg(
+        short = 'M',
+        value_names = ["OLD", "NEW"],
+        num_args = 1..=2,
+        value_parser = RefName::parse,
+        conflicts_with = "name"
+    )]
+    force_rename: Vec<RefName>,
+    /// Create over an existing branch, moving it; with `-d` or `-m`, the
+    /// same as `-D` or `-M`. A branch any worktree's HEAD names is refused
+    /// all the same.
     #[arg(short = 'f', long)]
     force: bool,
     /// Emit output as JSON instead of human text. See docs/json.md.
@@ -237,8 +261,9 @@ pub struct BranchArgs {
 
 impl BranchArgs {
     /// What this invocation does. Total over every argument shape clap
-    /// accepts: `-d` and `-D` exclude each other and the create
-    /// positionals, so at most one of them names branches.
+    /// accepts: `-d`, `-D`, `-m`, `-M`, and the create positionals exclude
+    /// one another, so at most one of them names branches, and `-m` / `-M`
+    /// name one or two.
     pub(crate) const fn operation(&self) -> BranchOperation<'_> {
         if let Some(name) = &self.name {
             return BranchOperation::Create {
@@ -248,12 +273,26 @@ impl BranchArgs {
             };
         }
         match (self.delete.as_slice(), self.force_delete.as_slice()) {
-            ([], []) => BranchOperation::List,
-            (names, []) => BranchOperation::Delete {
-                names,
-                force: self.force,
+            ([], []) => {}
+            (names, []) => {
+                return BranchOperation::Delete {
+                    names,
+                    force: self.force,
+                };
+            }
+            (_, names) => return BranchOperation::Delete { names, force: true },
+        }
+        let (names, force) = match (self.rename.as_slice(), self.force_rename.as_slice()) {
+            (names, []) => (names, self.force),
+            (_, names) => (names, true),
+        };
+        match names.split_last() {
+            Some((new, old)) => BranchOperation::Rename {
+                old: old.first(),
+                new,
+                force,
             },
-            (_, names) => BranchOperation::Delete { names, force: true },
+            None => BranchOperation::List,
         }
     }
 }
@@ -271,6 +310,12 @@ pub enum BranchOperation<'a> {
     },
     /// `-d <branch>...`, with `force` from `-f`, or `-D <branch>...`.
     Delete { names: &'a [RefName], force: bool },
+    /// `-m [<old>] <new>`, with `force` from `-f`, or `-M [<old>] <new>`.
+    Rename {
+        old: Option<&'a RefName>,
+        new: &'a RefName,
+        force: bool,
+    },
 }
 
 /// Worktree operations (ADR-0038).

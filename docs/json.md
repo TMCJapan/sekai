@@ -58,6 +58,10 @@ first, then `Caused by:` lines), JSON-escaped.
 
 ## Compatibility
 
+Change: `branch` gains rename (`branch -m` / `-M [<old>] <new>`), which
+returns the renamed branch with its old name. See the `branch` payload
+below.
+
 Change: `branch` gains create (`branch [-f] <name> [<start>]`) and
 delete (`branch -d` / `-D <branch>...`). Create returns the written ref,
 delete an array of the deleted ones; the listing payload is unchanged.
@@ -416,13 +420,25 @@ order, each with the commit it named:
 [{"name": "refs/heads/dev", "commit": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"}]
 ```
 
+`branch -m` / `-M [<old>] <new>` returns the renamed branch, HEAD's
+when `<old>` is omitted, with the name it had. `commit` is `null` for an
+unborn branch, whose HEADs alone are renamed:
+
+```jsonc
+{"name": "refs/heads/trunk", "old": "refs/heads/main", "commit": null}
+```
+
+Every worktree whose HEAD names the branch follows the new name. An
+unborn branch is never renamed over an existing one, even with `-M`
+(deviation: Git moves its HEADs onto that branch's commit).
+
 Deletion stops at the first failure, leaving the branches after it
 (deviation: Git reports each failure and carries on), and the run is
 then an `error` envelope, though the branches before the failure are
 gone. The human output prints each deletion as it lands, so it shows
-them. A branch any worktree's HEAD names is never created, moved, or
-deleted, unborn too (deviation: Git creates the unborn branch a HEAD
-names); the refusal names no worktree path.
+them. A branch any worktree's HEAD names is never created, moved, deleted,
+or renamed onto, unborn too (deviation: Git creates the unborn branch a
+HEAD names, and renames onto it); the refusal names no worktree path.
 
 ### `worktree`
 

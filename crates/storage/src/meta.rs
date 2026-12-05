@@ -180,6 +180,24 @@ pub trait MetaStore {
         commit: CommitId,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
+    /// Rename `old` to `new`, moving every worktree HEAD that names `old`
+    /// along in the same step. Returns the commit `old` named, `None` when
+    /// it is unborn: a HEAD names it with no ref behind it, and only the
+    /// HEADs are renamed.
+    ///
+    /// Renaming onto itself changes nothing. Fails when `old` neither
+    /// exists nor is named by a HEAD, then when `new` exists, unless
+    /// `force` overwrites it with a born `old` (an unborn `old` would
+    /// move its HEADs onto `new`'s commit with no checkout), then when
+    /// `new` is a branch any worktree's HEAD names, born or unborn:
+    /// overwriting or creating it would move that HEAD.
+    fn rename_ref(
+        &mut self,
+        old: &Ref,
+        new: &Ref,
+        force: bool,
+    ) -> impl Future<Output = Result<Option<CommitId>, Self::Error>> + Send;
+
     /// The ref `name`, or `None` when it does not exist.
     fn lookup_ref(
         &self,
@@ -188,7 +206,8 @@ pub trait MetaStore {
 
     /// Whether some worktree's HEAD names `name`, born or unborn, the
     /// opened worktree included. The ref writes ([`Self::create_ref`],
-    /// [`Self::move_ref`], [`Self::delete_ref`]) refuse such a branch.
+    /// [`Self::move_ref`], [`Self::delete_ref`], and [`Self::rename_ref`]
+    /// for its new name) refuse such a branch.
     fn checked_out(&self, name: &Ref) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Visit refs in full refname order (byte-wise).

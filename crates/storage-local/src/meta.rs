@@ -988,6 +988,63 @@ impl sekai_storage::MetaStore for SqliteMeta {
         Ok(())
     }
 
+    async fn rename_ref(
+        &mut self,
+        old: &Ref,
+        new: &Ref,
+        force: bool,
+    ) -> Result<Option<CommitId>, StorageError> {
+        // One transaction, so no worktree can check `new` out, or `old`
+        // out of reach, between the checks and the writes.
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let commit = sqlx::query("SELECT name, commit_id FROM refs WHERE name = ?")
+            .bind(old.full_name())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .map(|row| decode_ref(&row).map(|record| record.commit))
+            .transpose()?;
+        if commit.is_none() && !is_checked_out(&mut *tx, old).await? {
+            return Err(StorageError::UnknownRef {
+                name: old.name.as_str().to_owned(),
+            });
+        }
+        if old == new {
+            return Ok(commit);
+        }
+        let taken: Option<i64> = sqlx::query_scalar("SELECT 1 FROM refs WHERE name = ?")
+            .bind(new.full_name())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        // An unborn `old` has no ref to put in `new`'s place, so even
+        // `force` keeps an existing `new`.
+        if taken.is_some() && (!force || commit.is_none()) {
+            return Err(StorageError::RefExists {
+                name: new.name.as_str().to_owned(),
+            });
+        }
+        ensure_not_checked_out(&mut *tx, new).await?;
+        sqlx::query("DELETE FROM refs WHERE name = ?")
+            .bind(new.full_name())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        for statement in [
+            "UPDATE refs SET name = ?2 WHERE name = ?1",
+            "UPDATE worktrees SET head_ref = ?2 WHERE head_ref = ?1",
+        ] {
+            sqlx::query(statement)
+                .bind(old.full_name())
+                .bind(new.full_name())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(commit)
+    }
+
     async fn lookup_ref(&self, name: &Ref) -> Result<Option<CommitRef>, StorageError> {
         let row = sqlx::query("SELECT name, commit_id FROM refs WHERE name = ?")
             .bind(name.full_name())
@@ -1623,6 +1680,99 @@ mod tests {
             insert("refs/remotes/origin/main", Some(commit_param(root)))
                 .await
                 .is_ok()
+        );
+    }
+
+    /// The branch each worktree's HEAD names, the main worktree's first.
+    async fn head_refs(meta: &SqliteMeta) -> Vec<Option<String>> {
+        sqlx::query_scalar("SELECT head_ref FROM worktrees ORDER BY path IS NOT NULL, path")
+            .fetch_all(&meta.pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rename_ref_carries_heads_and_guards_the_new_name() {
+        let mut meta = memory_meta().await;
+        let root = meta.create_commit(1_000, &[]).await.unwrap();
+        for name in ["dev", "taken"] {
+            meta.create_ref(&branch(name), root).await.unwrap();
+        }
+        meta.add_worktree(&key("/worlds/dev"), on_branch("dev"))
+            .await
+            .unwrap();
+        meta.add_worktree(&key("/worlds/held"), on_branch("held"))
+            .await
+            .unwrap();
+
+        let err = meta
+            .rename_ref(&branch("gone"), &branch("x"), true)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::UnknownRef { ref name } if name == "gone"));
+        assert_eq!(
+            meta.rename_ref(&branch("dev"), &branch("dev"), false)
+                .await
+                .unwrap(),
+            Some(root)
+        );
+        let err = meta
+            .rename_ref(&branch("dev"), &branch("taken"), false)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::RefExists { ref name } if name == "taken"));
+        // A HEAD's branch, born or unborn, is never the new name.
+        for held in ["main", "held"] {
+            let err = meta
+                .rename_ref(&branch("taken"), &branch(held), true)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, StorageError::BranchCheckedOut { ref name } if name == held),
+                "{err}"
+            );
+        }
+        assert_eq!(target(&meta, &branch("taken")).await, Some(root));
+
+        // `force` overwrites; the worktree on `dev` follows the rename.
+        assert_eq!(
+            meta.rename_ref(&branch("dev"), &branch("taken"), true)
+                .await
+                .unwrap(),
+            Some(root)
+        );
+        assert_eq!(target(&meta, &branch("dev")).await, None);
+        assert_eq!(target(&meta, &branch("taken")).await, Some(root));
+        let full = |raw: &str| Some(format!("refs/heads/{raw}"));
+        assert_eq!(
+            head_refs(&meta).await,
+            [full("main"), full("taken"), full("held")]
+        );
+
+        // An unborn branch has no ref to replace `taken` with, so even
+        // `force` leaves it.
+        let err = meta
+            .rename_ref(&branch("main"), &branch("taken"), true)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::RefExists { ref name } if name == "taken"));
+        assert_eq!(target(&meta, &branch("taken")).await, Some(root));
+        assert_eq!(
+            head_refs(&meta).await,
+            [full("main"), full("taken"), full("held")]
+        );
+
+        // The main worktree's unborn branch renames its HEAD only.
+        assert_eq!(
+            meta.rename_ref(&branch("main"), &branch("trunk"), false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(target(&meta, &branch("trunk")).await, None);
+        assert_eq!(
+            head_refs(&meta).await,
+            [full("trunk"), full("taken"), full("held")]
         );
     }
 
