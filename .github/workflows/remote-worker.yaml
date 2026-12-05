@@ -1,0 +1,153 @@
+name: Remote worker
+
+# Unprivileged half of the Worker Preview flow: build the worker from the pull
+# request without secrets and upload it. `remote-worker-deploy.yaml` runs after
+# this workflow completes, downloads the artifact, and deploys it with the
+# Cloudflare token. Keeping the build separate is what makes previews work for
+# pull requests from forks, whose runs never receive repository secrets.
+#
+# A preview is built when the `preview` label is added (or the PR is opened
+# with it) and rebuilt on every push while the label is attached. Cleanup runs
+# when the label is removed or the PR closes.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, labeled, unlabeled, closed]
+
+permissions:
+  contents: read
+
+# Queue runs instead of cancelling an in-flight one so every request reaches the
+# deploy workflow in order; a dropped cleanup run would leave its preview
+# behind.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep in sync with `rust-toolchain.toml`.
+  RUST_TOOLCHAIN: 1.100.0
+
+jobs:
+  build:
+    name: Build preview
+    # Build when the preview label is attached (or the PR is opened with it),
+    # and rebuild on pushes while it stays attached. The label is the
+    # maintainer approval that admits fork pull requests to the deploy
+    # workflow.
+    if: >
+      (
+        (github.event.action == 'labeled' && github.event.label.name == 'preview') ||
+        (github.event.action == 'opened' && contains(github.event.pull_request.labels.*.name, 'preview')) ||
+        (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'preview'))
+      ) &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # Build the PR head, not GitHub's synthetic merge commit, so the
+          # preview matches the commit linked in the PR comment.
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Setup Rust toolchain and cache
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+          components: ""
+          cache-key: remote-worker-preview
+
+      # The site build needs Bun. Do not restore its cache: this job publishes
+      # an artifact, and fork runs can write cache entries.
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+
+      - name: Build site
+        working-directory: site
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Build worker
+        working-directory: crates/remote-worker
+        run: |
+          # Keep in sync with the `[build]` command in `wrangler.toml`.
+          cargo install -q --locked worker-build@0.9.0
+          worker-build --release
+
+      - name: Stage preview artifacts
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/remote-worker-preview"
+          mkdir -p "$dest"
+          cp -a crates/remote-worker/build "$dest/build"
+          cp -a crates/remote-worker/migrations "$dest/migrations"
+          cp -a site/dist "$dest/site-dist"
+
+      - name: Upload preview build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: remote-worker-preview
+          path: ${{ runner.temp }}/remote-worker-preview
+          if-no-files-found: error
+          retention-days: 1
+          # `site/dist` may contain dotfiles (for example `.well-known`).
+          include-hidden-files: true
+
+  request:
+    name: Record preview request
+    # Runs for preview deployments and cleanup only. The privileged workflow
+    # uses the recorded PR number even when the build job is skipped; this job
+    # never checks out the PR.
+    if: >
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      (
+        github.event.action == 'closed' ||
+        (github.event.action == 'labeled' && github.event.label.name == 'preview') ||
+        (github.event.action == 'unlabeled' && github.event.label.name == 'preview') ||
+        (github.event.action == 'opened' && contains(github.event.pull_request.labels.*.name, 'preview')) ||
+        (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'preview'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Write request
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/remote-worker-request"
+          mkdir -p "$dest"
+          jq -n \
+            --argjson number "$PR_NUMBER" \
+            --arg head_sha "$HEAD_SHA" \
+            --arg action "$ACTION" \
+            --arg label "$LABEL" \
+            '{
+              number: $number,
+              head_sha: $head_sha,
+              action: $action,
+              label: $label
+            }' > "$dest/request.json"
+
+      - name: Upload request
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: remote-worker-request
+          path: ${{ runner.temp }}/remote-worker-request
+          if-no-files-found: error
+          retention-days: 1

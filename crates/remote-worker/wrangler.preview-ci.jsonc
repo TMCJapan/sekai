@@ -1,0 +1,42 @@
+// Trusted configuration for the preview deploy workflow
+// (`.github/workflows/remote-worker-deploy.yaml`). The workflow is triggered by
+// a `workflow_run`, so this file is always read from the default branch and a
+// pull request cannot change it.
+//
+// The worker and site are built by the unprivileged `pull_request` workflow
+// and unpacked into `preview-artifacts/`; `no_bundle` uploads that build as-is
+// instead of running any build command or bundler from the pull request.
+//
+// Keep `compatibility_date` and the API prefixes in sync with `wrangler.toml`,
+// and `database_id` in sync with its `previews.d1_databases` entry and with
+// `wrangler.preview-migrations.jsonc`.
+{
+  "name": "sekai-remote",
+  "main": "preview-artifacts/build/index.js",
+  "compatibility_date": "2026-10-02",
+  "no_bundle": true,
+  "assets": {
+    "directory": "preview-artifacts/site-dist",
+    "run_worker_first": ["/api/*", "/v1/*", "/health"]
+  },
+  // Used by `wrangler d1 migrations apply`; the preview command above takes
+  // its bindings from the `previews` block below.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sekai-remote-preview",
+      "database_id": "f157c4f8-9aef-4929-b4c8-aa09dab8df1d",
+      "migrations_dir": "preview-artifacts/migrations"
+    }
+  ],
+  "previews": {
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "sekai-remote-preview",
+        "database_id": "f157c4f8-9aef-4929-b4c8-aa09dab8df1d",
+        "migrations_dir": "preview-artifacts/migrations"
+      }
+    ]
+  }
+}

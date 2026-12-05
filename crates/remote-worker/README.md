@@ -82,8 +82,10 @@ split-deployment variables.
 ## Develop
 
 Prerequisites: the `wasm32-unknown-unknown` target (pinned in the
-workspace `rust-toolchain.toml`), [wrangler](https://developers.cloudflare.com/workers/wrangler/),
-[Bun](https://bun.com) 1.4+, and `worker-build` (`cargo install worker-build`).
+workspace `rust-toolchain.toml`), [wrangler](https://developers.cloudflare.com/workers/wrangler/)
+4.136.3 or newer (the config uses its Worker Previews features),
+[Bun](https://bun.com) 1.4+, and `worker-build`
+(`cargo install --locked worker-build@0.9.0`).
 
 ```sh
 cd crates/remote-worker
@@ -144,8 +146,8 @@ wrangler secret put GITHUB_CLIENT_SECRET
 wrangler deploy                     # builds site/dist and the worker
 ```
 
-The custom build needs Bun on `PATH`. In CI, install it before
-`wrangler deploy` (for example with `oven-sh/setup-bun`).
+The custom build needs Bun on `PATH`; the release and preview build workflows
+install it with `oven-sh/setup-bun` before building.
 
 `wrangler deploy` serves the site at `/` and the API on the same origin.
 Register `https://<origin>/api/auth/discord/callback` in the Discord
@@ -161,14 +163,105 @@ only when the two origins are different sites. Same-site subdomains keep
 `lax` and avoid third-party cookie blocking, so they are the more
 reliable split.
 
+### From CI
+
+Stable `v*` tags (no `-rc` suffix) deploy from `.github/workflows/release.yaml`
+after the release gate. Opening a pull request with the `preview` label,
+adding the label, or pushing to a labeled PR deploys a Worker Preview built by
+`.github/workflows/remote-worker.yaml` and deployed by
+`.github/workflows/remote-worker-deploy.yaml`: each is named `pr-<number>`,
+serves on its own `workers.dev` URL, and is deleted when the label is removed
+or the PR closes (cleanup is best-effort; the Preview limit reaps stale
+entries). Every deploy updates the sticky PR comment with the deployed commit.
+Previews bind the separate `sekai-remote-preview` database
+(`previews` in `wrangler.toml`), so preview traffic never reads or writes
+production data. That database is shared by every preview, so a migration
+from one PR is visible to the others. CI applies pending migrations before
+deploying in both cases.
+
+Fork PRs are supported. The `pull_request` workflow builds the worker without
+secrets and uploads it; a separate `workflow_run` workflow
+(`.github/workflows/remote-worker-deploy.yaml`) then deploys that artifact with
+the Cloudflare token from the default branch and a trusted
+`wrangler.preview-ci.jsonc`. The privileged job never checks out pull request
+code or executes its build scripts; it only uploads the artifact built by the
+unprivileged run, so a fork cannot reach the token. Because that config comes
+from the default branch, a PR that adds a binding or changes the assets/API
+config needs the corresponding `wrangler.preview-ci.jsonc` change on `main`
+before the preview can use it. The first run from a new contributor may wait
+for a maintainer to approve the workflow run. Dependabot PRs are skipped. The deploy
+workflow only takes effect once it is on `main`, because `workflow_run` always
+loads the file from the default branch. Preview URLs are public by default; use
+Cloudflare Access or a custom domain policy if they should not be reachable by
+URL.
+
+One-time setup:
+
+1. Create a `preview` label in the repository (for example
+   `gh label create preview`); adding it to a PR is the deploy trigger.
+
+2. Create both D1 databases, then put the production id in the top-level
+   `d1_databases` binding and the preview id in the `previews` binding
+   (`wrangler.toml`), `wrangler.preview-migrations.jsonc`, and
+   `wrangler.preview-ci.jsonc`:
+
+   ```sh
+   wrangler d1 create sekai-remote
+   wrangler d1 create sekai-remote-preview
+   ```
+
+3. Create a Cloudflare API token with **Workers Scripts:Edit** and
+   **D1:Edit**, then add it with the account id as the repository secrets
+   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Create a `production`
+   environment under **Settings -> Environments** if you want required
+   reviewers or environment-scoped secrets there; previews read the repository
+   secrets in the privileged deploy workflow, so keep the token at repository
+   level (or duplicate it there). If the environment restricts deployment
+   branches or tags, allow `v*` tags or releases cannot deploy.
+
+4. Set the production worker secrets once; deploys preserve them:
+
+   ```sh
+   wrangler secret put DISCORD_CLIENT_ID
+   wrangler secret put DISCORD_CLIENT_SECRET
+   wrangler secret put GITHUB_CLIENT_ID
+   wrangler secret put GITHUB_CLIENT_SECRET
+   ```
+
+5. Previews do not inherit worker secrets. To test sign-in there, seed the
+   Preview base configuration and register that preview's callback origin
+   (each preview has a different origin, so a dedicated preview OAuth app is
+   simplest):
+
+   ```sh
+   wrangler preview base-config secret put DISCORD_CLIENT_ID
+   wrangler preview base-config secret put DISCORD_CLIENT_SECRET
+   wrangler preview base-config secret put GITHUB_CLIENT_ID
+   wrangler preview base-config secret put GITHUB_CLIENT_SECRET
+   ```
+
+   The base configuration only applies to previews created afterwards. Every
+   preview, including fork PRs, can read these secrets, so use a dedicated
+   preview OAuth app and never reuse production credentials. Keep production
+   bindings out of the Preview base configuration for the same reason. The
+   unauthenticated API (`/health`, `/v1/repos`) works without secrets.
+
 ## Notes
 
 - The crate is a `cdylib` built by `worker-build` (see `[build]` in
   `wrangler.toml`); `build/` is generated output and git-ignored.
 - Static assets are served by the platform, so a new top-level API prefix
-  must be added to `assets.run_worker_first` or the router will not see it.
+  must be added to `assets.run_worker_first` (and to
+  `wrangler.preview-ci.jsonc` for previews) or the router will not see it.
 - `_headers` and `_redirects` from `site/public` apply to asset responses
   only; API responses carry the headers the Worker itself sets.
+- Worker Previews require Wrangler 4.136.3 or newer. `wrangler preview` reads
+  the `previews` block, while `wrangler d1 migrations apply` only reads
+  top-level bindings; `wrangler.preview-migrations.jsonc` bridges the two for
+  manual use.
+- `wrangler.preview-ci.jsonc` is the trusted config for the CI deploy job. It
+  has no `[build]` command and sets `no_bundle`, so the job uploads the
+  artifact built by the pull request workflow without running any PR code.
 - Migrations in `migrations/` create the D1 tables and must be applied
   before serving; local and remote databases are tracked separately.
 - The daily cron (`[triggers]`) reclaims expired sessions and flows. Test

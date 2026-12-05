@@ -1,0 +1,16 @@
+// Manual counterpart to the CI config (`wrangler.preview-ci.jsonc`).
+// `wrangler preview` reads the `previews.d1_databases` binding from
+// wrangler.toml, but `wrangler d1 migrations apply` only looks at top-level
+// bindings. This file exposes the same Preview database to the migration
+// command; keep `database_id` in sync with the `previews` block and
+// `wrangler.preview-ci.jsonc`.
+{
+  "d1_databases": [
+    {
+      "binding": "PREVIEW_DB",
+      "database_name": "sekai-remote-preview",
+      "database_id": "f157c4f8-9aef-4929-b4c8-aa09dab8df1d",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
