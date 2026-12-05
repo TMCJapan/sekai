@@ -1,5 +1,6 @@
 import { copy as en, siteMeta as enMeta } from "./lang/en_us";
 import { copy as ja, siteMeta as jaMeta } from "./lang/ja_jp";
+import type { AuthErrorCode } from "./api-types";
 
 export type Locale = "ja" | "en";
 
@@ -7,6 +8,11 @@ export interface FeatItem {
   title: string;
   body: string;
   detail: string;
+}
+
+export interface AuthFact {
+  title: string;
+  body: string;
 }
 
 export interface WorkflowStep {
@@ -96,6 +102,59 @@ export interface Dictionary {
     project: Array<{ label: string; href: string }>;
     built: string;
     copyright: string;
+  };
+  auth: {
+    meta: {
+      login: { title: string; description: string };
+      account: { title: string; description: string };
+    };
+    login: string;
+    account: string;
+    eyebrow: string;
+    loginHeading: string;
+    loginLead: string;
+    facts: AuthFact[];
+    cardLabel: string;
+    cardHeading: string;
+    cardBody: string;
+    discord: string;
+    pending: string;
+    privacy: string;
+    signedInHeading: string;
+    signedInBody: string;
+    openAccount: string;
+    signOut: string;
+    unavailable: string;
+    linked: string;
+    errors: Record<AuthErrorCode | "unknown", string>;
+  };
+  account: {
+    eyebrow: string;
+    heading: string;
+    lead: string;
+    signInFirst: string;
+    profileLabel: string;
+    memberSince: string;
+    accountId: string;
+    identitiesTitle: string;
+    identitiesLead: string;
+    identitiesPending: string;
+    identityLinked: string;
+    identityLinkedNotice: string;
+    sessionsTitle: string;
+    sessionsLead: string;
+    current: string;
+    deviceUnknown: string;
+    sessionCreated: string;
+    sessionLastSeen: string;
+    revoke: string;
+    revoking: string;
+    revokeError: string;
+    logoutError: string;
+    sessionsError: string;
+    loading: string;
+    noSessions: string;
+    refresh: string;
   };
 }
 

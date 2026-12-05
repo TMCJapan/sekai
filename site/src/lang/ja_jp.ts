@@ -125,6 +125,96 @@ export const copy: Dictionary = {
     built: "Vue 3 と Vize で構築",
     copyright: "© 2026 sekai contributors",
   },
+  auth: {
+    meta: {
+      login: {
+        title: "ログイン / 新規登録 — sekai",
+        description:
+          "Discord アカウントで sekai にログイン、または新規登録します。",
+      },
+      account: {
+        title: "アカウント — sekai",
+        description:
+          "sekai アカウントの認証方法と、ログイン中の端末を管理します。",
+      },
+    },
+    login: "ログイン",
+    account: "アカウント",
+    eyebrow: "sekai account",
+    loginHeading: "ログイン / 新規登録",
+    loginLead:
+      "Discord アカウントで続けられます。初回のログイン時にアカウントが作成されるため、登録とログインは同じ入口です。",
+    facts: [
+      {
+        title: "複数の端末で同じアカウント",
+        body: "端末ごとに独立したセッションを発行します。ブラウザを変えても、同じ Discord アカウントでログインできます。",
+      },
+      {
+        title: "認証方法を追加できる設計",
+        body: "認証方法はアカウントに紐づけて保存します。今後 GitHub やメールアドレスを追加しても、同じアカウントを使えます。",
+      },
+      {
+        title: "端末ごとにログアウト",
+        body: "アカウント画面でログイン中の端末を確認し、使わなくなったセッションだけを解除できます。",
+      },
+    ],
+    cardLabel: "sign in",
+    cardHeading: "アカウントに接続",
+    cardBody:
+      "下のボタンから Discord の認可画面に進みます。sekai が受け取るのは、ユーザー名、表示名、アイコンだけです。",
+    discord: "Discord で続ける",
+    pending: "その他の認証方法は準備中です。",
+    privacy: "パスワードは保存しません。認証情報は Discord が管理します。",
+    signedInHeading: "ログインしています",
+    signedInBody: "このブラウザはアカウントに接続されています。",
+    openAccount: "アカウントを開く",
+    signOut: "ログアウト",
+    unavailable:
+      "認証サーバーに接続できませんでした。時間をおいて、もう一度お試しください。",
+    linked: "認証方法を連携しました。",
+    errors: {
+      unconfigured: "Discord ログインはまだ設定されていません。",
+      denied: "ログインがキャンセルされました。",
+      state: "ログインの有効期限が切れました。もう一度お試しください。",
+      provider:
+        "Discord との通信に失敗しました。時間をおいて、もう一度お試しください。",
+      identity_conflict: "この認証方法は、別のアカウントに連携されています。",
+      link_requires_login: "認証方法を連携するには、先にログインしてください。",
+      invalid_request: "リクエストを処理できませんでした。",
+      unauthorized: "ログインが必要です。",
+      unknown: "ログインに失敗しました。もう一度お試しください。",
+    },
+  },
+  account: {
+    eyebrow: "account",
+    heading: "アカウント",
+    lead: "ログイン中の端末と、このアカウントに接続されている認証方法を管理します。",
+    signInFirst: "アカウントを表示するにはログインしてください。",
+    profileLabel: "profile",
+    memberSince: "登録日",
+    accountId: "アカウント ID",
+    identitiesTitle: "認証方法",
+    identitiesLead: "複数の認証方法を同じアカウントに連携できます。",
+    identitiesPending:
+      "現在は Discord のみ対応しています。ほかの認証方法は準備中です。",
+    identityLinked: "連携日",
+    identityLinkedNotice: "認証方法を連携しました。",
+    sessionsTitle: "ログイン中の端末",
+    sessionsLead:
+      "このアカウントでログインしている端末の一覧です。使わなくなった端末は個別にログアウトできます。",
+    current: "この端末",
+    deviceUnknown: "不明な端末",
+    sessionCreated: "ログイン",
+    sessionLastSeen: "最終利用",
+    revoke: "ログアウト",
+    revoking: "処理中…",
+    revokeError: "端末のログアウトに失敗しました。",
+    logoutError: "ログアウトに失敗しました。",
+    sessionsError: "ログイン中の端末を取得できませんでした。",
+    loading: "読み込み中…",
+    noSessions: "ログイン中の端末はありません。",
+    refresh: "再読み込み",
+  },
 };
 
 export const siteMeta = {
