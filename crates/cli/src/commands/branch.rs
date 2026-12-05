@@ -1,7 +1,9 @@
 //! Branch subcommand execution, DTOs, and output rendering.
 
 use anyhow::Context as _;
-use sekai_app::{AppError, CommitRef, ListedBranch, Ref, RefName, Revision, SekaiInstance};
+use sekai_app::{
+    AppError, CommitRef, ListedBranch, Ref, RefName, RenamedBranch, Revision, SekaiInstance,
+};
 use sekai_storage_local::LocalStore;
 use serde::Serialize;
 
@@ -20,6 +22,9 @@ pub async fn run(store: &str, args: &BranchArgs, style: Styler) -> anyhow::Resul
         }
         BranchOperation::Delete { names, force } => {
             delete(&mut instance, names, force, args.json).await
+        }
+        BranchOperation::Rename { old, new, force } => {
+            rename(&mut instance, old, new, force, args.json).await
         }
     }
 }
@@ -90,6 +95,30 @@ async fn delete(
     Ok(())
 }
 
+/// Rename one branch and report it in one line (deviation: Git prints
+/// nothing).
+async fn rename(
+    instance: &mut Instance,
+    old: Option<&RefName>,
+    new: &RefName,
+    force: bool,
+    json: bool,
+) -> anyhow::Result<()> {
+    let renamed = instance
+        .rename_branch(old.cloned(), new.clone(), force)
+        .await?;
+    if json {
+        println!("{}", envelope_ok("branch", &RenameJson::from(&renamed))?);
+    } else {
+        println!(
+            "Renamed branch {} to {}.",
+            renamed.old.as_str(),
+            renamed.new.as_str()
+        );
+    }
+    Ok(())
+}
+
 /// Advice for a person after a refused `-d`, as Git gives it; JSON
 /// carries none.
 pub(crate) fn hint(err: &anyhow::Error) -> Option<String> {
@@ -136,6 +165,25 @@ impl From<&CommitRef> for RefJson {
         Self {
             name: record.name.full_name(),
             commit: record.commit.to_string(),
+        }
+    }
+}
+
+/// A renamed branch: its full refname now and before, and its commit
+/// (`null` while unborn).
+#[derive(Serialize)]
+struct RenameJson {
+    name: String,
+    old: String,
+    commit: Option<String>,
+}
+
+impl From<&RenamedBranch> for RenameJson {
+    fn from(renamed: &RenamedBranch) -> Self {
+        Self {
+            name: Ref::branch(renamed.new.clone()).full_name(),
+            old: Ref::branch(renamed.old.clone()).full_name(),
+            commit: renamed.commit.map(|commit| commit.to_string()),
         }
     }
 }
@@ -216,6 +264,29 @@ mod tests {
     }
 
     #[test]
+    fn resolves_a_rename_with_or_without_its_old_name() {
+        let (old, new) = (name("old"), name("new"));
+        for (args, expected_old, force) in [
+            (&["-m", "new"][..], None, false),
+            (&["-m", "old", "new"], Some(&old), false),
+            (&["-M", "new"], None, true),
+            (&["-f", "-m", "old", "new"], Some(&old), true),
+        ] {
+            operation_of(args, |op| {
+                assert_eq!(
+                    op,
+                    BranchOperation::Rename {
+                        old: expected_old,
+                        new: &new,
+                        force
+                    },
+                    "{args:?}"
+                );
+            });
+        }
+    }
+
+    #[test]
     fn refuses_mixed_or_incomplete_operations() {
         for args in [
             &["-d"][..],
@@ -225,6 +296,12 @@ mod tests {
             &["dev", "HEAD", "extra"],
             &["bad..name"],
             &["-d", "bad..name"],
+            &["-m"],
+            &["-m", "a", "b", "c"],
+            &["-m", "a", "-M", "b"],
+            &["-m", "a", "-d", "b"],
+            &["-D", "a", "-M", "b"],
+            &["dev", "-m", "a"],
         ] {
             let parsed = Cli::try_parse_from(["sekai", "branch"].iter().chain(args));
             assert!(parsed.is_err(), "{args:?}");
@@ -277,6 +354,24 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&BranchJson::from(&branch("main", None, true))).unwrap(),
             r#"{"name":"refs/heads/main","commit":null,"head":true}"#
+        );
+    }
+
+    #[test]
+    fn renders_renamed_branch_json() {
+        let commit = CommitId([5; 32]);
+        let renamed = |commit| RenamedBranch {
+            old: name("old"),
+            new: name("new"),
+            commit,
+        };
+        assert_eq!(
+            serde_json::to_string(&RenameJson::from(&renamed(Some(commit)))).unwrap(),
+            format!(r#"{{"name":"refs/heads/new","old":"refs/heads/old","commit":"{commit}"}}"#)
+        );
+        assert_eq!(
+            serde_json::to_string(&RenameJson::from(&renamed(None))).unwrap(),
+            r#"{"name":"refs/heads/new","old":"refs/heads/old","commit":null}"#
         );
     }
 

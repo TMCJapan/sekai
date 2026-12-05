@@ -58,7 +58,7 @@ pub use diff::{ChunkDiff, DiffTimings, world_chunk_coords};
 pub use error::{AppError, Lookup, NameKind, RefOperation};
 pub use instance::SekaiInstance;
 pub use progress::{BuildProgress, Progress};
-pub use refs::ListedBranch;
+pub use refs::{ListedBranch, RenamedBranch};
 pub use restore::RestoreOptions;
 pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener};
 pub use sekai_util::{

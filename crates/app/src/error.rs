@@ -215,6 +215,10 @@ pub enum AppError {
         /// The branch.
         name: String,
     },
+    /// A rename named no branch while the opened worktree's HEAD is
+    /// detached, so there is no current branch to rename.
+    #[error("cannot rename the current branch while not on any")]
+    NoCurrentBranch,
     /// A non-forced delete refused a branch HEAD's history does not hold
     /// (any branch while HEAD is unborn).
     #[error("the branch '{name}' is not fully merged")]

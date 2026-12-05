@@ -24,6 +24,18 @@ use sekai_util::{
 use crate::error::{AppError, Lookup, NameKind, RefOperation, commit_error};
 use crate::instance::SekaiInstance;
 
+/// A branch [`SekaiInstance::rename_branch`] renamed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenamedBranch {
+    /// The name it had.
+    pub old: RefName,
+    /// The name it has now.
+    pub new: RefName,
+    /// Its commit; `None` for an unborn branch, whose HEADs alone were
+    /// renamed.
+    pub commit: Option<CommitId>,
+}
+
 /// A branch as [`SekaiInstance::list_branches`] lists it from the opened
 /// worktree: `head` depends on where the store was opened, and the unborn
 /// branch HEAD names is listed with no ref behind it.
@@ -208,6 +220,69 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
         } else {
             Err(not_found())
         }
+    }
+
+    /// Rename the branch `old`, HEAD's by default, to `new`, as
+    /// `git branch -m [<old>] <new>` does, or `-M` with `force`.
+    ///
+    /// Every worktree HEAD that names `old` follows it to `new` in the
+    /// same step, and an unborn `old` renames only those HEADs. Renaming
+    /// onto itself changes nothing. An existing `new` fails with
+    /// [`AppError::AlreadyExists`] unless `force` overwrites it. A `new`
+    /// any worktree's HEAD names is refused, born or unborn (deviation:
+    /// Git renames onto the unborn branch a HEAD names, making it born):
+    /// the opened worktree's with [`AppError::CheckedOut`], another's
+    /// with the store's `BranchCheckedOut`. A missing `old` fails with
+    /// [`AppError::NotFound`], and a detached HEAD has no branch to
+    /// default to ([`AppError::NoCurrentBranch`]).
+    pub async fn rename_branch(
+        &mut self,
+        old: Option<RefName>,
+        new: RefName,
+        force: bool,
+    ) -> Result<RenamedBranch, AppError> {
+        let head = self.head().await?;
+        let from = Ref::branch(match old {
+            Some(old) => old,
+            None => head.branch().cloned().ok_or(AppError::NoCurrentBranch)?,
+        });
+        let to = Ref::branch(new);
+        if from != to {
+            let exists = self.store.meta().lookup_ref(&to).await?.is_some();
+            if exists && !force {
+                return Err(AppError::AlreadyExists {
+                    kind: NameKind::Branch,
+                    name: to.name.as_str().to_owned(),
+                });
+            }
+            if head.names(&to) {
+                return Err(AppError::CheckedOut {
+                    op: if exists {
+                        RefOperation::ForceUpdate
+                    } else {
+                        RefOperation::Create
+                    },
+                    name: to.name.as_str().to_owned(),
+                });
+            }
+        }
+        let commit = self
+            .store
+            .meta_mut()
+            .rename_ref(&from, &to, force)
+            .await
+            .map_err(|error| match error {
+                StorageError::UnknownRef { .. } => AppError::NotFound {
+                    kind: Lookup::Branch,
+                    name: from.name.as_str().to_owned(),
+                },
+                other => AppError::Storage(other),
+            })?;
+        Ok(RenamedBranch {
+            old: from.name,
+            new: to.name,
+            commit,
+        })
     }
 
     /// The commit the next one would continue: HEAD's commit.
