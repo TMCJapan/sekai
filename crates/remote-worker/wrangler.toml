@@ -2,6 +2,11 @@ name = "sekai-remote"
 main = "build/index.js"
 compatibility_date = "2026-10-02"
 
+# Serve Worker Previews on workers.dev URLs. This is applied by
+# `wrangler deploy`, not by `wrangler preview`, and needs a one-time
+# workers.dev subdomain on the account.
+preview_urls = true
+
 # Pin worker-build so CI and local builds use the same compiler shim.
 [build]
 # Build the site first so `assets.directory` always exists; the worker build
