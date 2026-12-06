@@ -72,6 +72,10 @@ mod tests {
         for name in ["origin/main", "origin/feature"] {
             block_on(meta.create_ref(&remote(name), root)).unwrap();
         }
+        let tag = |name| Ref::tag(RefName::parse(name).unwrap());
+        for name in ["v2", "main", "v1"] {
+            block_on(meta.create_ref(&tag(name), root)).unwrap();
+        }
         let listed = |kind| -> Vec<Ref> {
             block_on(list_refs_of(&meta, kind))
                 .unwrap()
@@ -87,6 +91,7 @@ mod tests {
             listed(RefKind::Remote),
             ["origin/feature", "origin/main"].map(remote)
         );
+        assert_eq!(listed(RefKind::Tag), ["main", "v1", "v2"].map(tag));
     }
 
     #[test]

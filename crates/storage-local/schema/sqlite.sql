@@ -44,13 +44,15 @@ CREATE TABLE commit_parents(
 -- always names a commit; a branch a HEAD names before its first commit
 -- is unborn and has no row, as in Git. `commit_id` has no cascade: the
 -- default `NO ACTION` blocks deleting a commit a ref still names.
--- Names are full Git refnames (`refs/heads/main`,
+-- Names are full Git refnames (`refs/heads/main`, `refs/tags/v1`,
 -- `refs/remotes/origin/main`), byte-wise and case-sensitive: `main` and
 -- `Main` are distinct, and `ORDER BY name` follows that byte order. Only
--- the reserved `HEAD` spelling in the validator ignores case.
+-- the reserved `HEAD` spelling in the validator ignores case. A branch
+-- and a tag may share a short name; their full refnames differ.
 CREATE TABLE refs(
     name TEXT NOT NULL COLLATE BINARY PRIMARY KEY
-        CHECK (name GLOB 'refs/heads/?*' OR name GLOB 'refs/remotes/?*'),
+        CHECK (name GLOB 'refs/heads/?*' OR name GLOB 'refs/tags/?*'
+            OR name GLOB 'refs/remotes/?*'),
     commit_id BLOB NOT NULL REFERENCES commits(id)
 );
 
