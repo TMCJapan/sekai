@@ -847,3 +847,146 @@ async fn a_rename_needs_an_existing_branch() {
         &AppError::NoCurrentBranch,
     );
 }
+
+fn tag(raw: &str) -> Ref {
+    Ref::tag(name(raw))
+}
+
+async fn create_tag(
+    instance: &mut Instance,
+    raw: &str,
+    target: Option<&str>,
+    force: bool,
+) -> Result<CommitRef, AppError> {
+    let target = target.map(|raw| revision(raw).unwrap());
+    instance.create_tag(name(raw), target.as_ref(), force).await
+}
+
+#[tokio::test]
+async fn tags_list_in_refname_order_beside_branches_of_their_name() {
+    let root = tempdir();
+    let (mut instance, first, tip) = store_with_history(root.path()).await;
+
+    assert_eq!(
+        create_tag(&mut instance, "v2", None, false).await.unwrap(),
+        CommitRef::new(tag("v2"), tip)
+    );
+    create_tag(&mut instance, "v1", Some("HEAD~1"), false)
+        .await
+        .unwrap();
+    // HEAD's branch name is free for a tag: no HEAD names a tag.
+    create_tag(&mut instance, DEFAULT_REF_NAME, Some("HEAD~1"), false)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        instance.list_tags().await.unwrap(),
+        [
+            CommitRef::new(tag(DEFAULT_REF_NAME), first),
+            CommitRef::new(tag("v1"), first),
+            CommitRef::new(tag("v2"), tip),
+        ]
+    );
+    assert_eq!(
+        instance.list_branches().await.unwrap(),
+        [ListedBranch {
+            name: main_branch(),
+            commit: Some(tip),
+            head: true
+        }]
+    );
+}
+
+#[tokio::test]
+async fn an_existing_tag_needs_force_once_its_target_resolves() {
+    let root = tempdir();
+    let (mut instance, first, tip) = store_with_history(root.path()).await;
+    create_tag(&mut instance, "v1", None, false).await.unwrap();
+
+    // Unlike a branch, the target resolves before the name is checked,
+    // as in Git.
+    assert_err(
+        create_tag(&mut instance, "v1", Some("nope"), false).await,
+        &AppError::Revision(ResolveError::UnknownRef { name: name("nope") }),
+    );
+    assert_err(
+        create_tag(&mut instance, "v1", Some("HEAD~1"), false).await,
+        &AppError::AlreadyExists {
+            kind: NameKind::Tag,
+            name: "v1".to_owned(),
+        },
+    );
+    assert_eq!(
+        instance.list_tags().await.unwrap(),
+        [CommitRef::new(tag("v1"), tip)]
+    );
+
+    assert_eq!(
+        create_tag(&mut instance, "v1", Some("HEAD~1"), true)
+            .await
+            .unwrap(),
+        CommitRef::new(tag("v1"), first)
+    );
+    assert_eq!(
+        create_tag(&mut instance, "v2", None, true).await.unwrap(),
+        CommitRef::new(tag("v2"), tip)
+    );
+}
+
+#[tokio::test]
+async fn an_unborn_head_needs_an_explicit_tag_target() {
+    let root = tempdir();
+    let mut instance = fixtures::init(root.path().join("store")).await.unwrap();
+    assert_err(
+        create_tag(&mut instance, "v1", None, false).await,
+        &AppError::Revision(ResolveError::UnbornHead {
+            branch: main_branch(),
+        }),
+    );
+
+    // A commit recorded without moving HEAD: main stays unborn.
+    let commit = instance
+        .store_mut()
+        .meta_mut()
+        .create_commit(1_000, &[])
+        .await
+        .unwrap();
+    let target = commit.to_string();
+    assert_eq!(
+        create_tag(&mut instance, DEFAULT_REF_NAME, Some(&target), false)
+            .await
+            .unwrap(),
+        CommitRef::new(tag(DEFAULT_REF_NAME), commit)
+    );
+    assert_eq!(
+        instance.head().await.unwrap(),
+        HeadState::Unborn {
+            branch: main_branch()
+        }
+    );
+}
+
+#[tokio::test]
+async fn delete_tag_returns_the_tag_and_leaves_its_branch_namesake() {
+    let root = tempdir();
+    let (mut instance, first, tip) = store_with_history(root.path()).await;
+    create_tag(&mut instance, DEFAULT_REF_NAME, Some("HEAD~1"), false)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        instance.delete_tag(main_branch()).await.unwrap(),
+        CommitRef::new(tag(DEFAULT_REF_NAME), first)
+    );
+    assert_eq!(instance.list_tags().await.unwrap(), []);
+    assert_eq!(target(&instance, DEFAULT_REF_NAME).await, Some(tip));
+    for raw in [DEFAULT_REF_NAME, "missing"] {
+        assert_err(
+            instance.delete_tag(name(raw)).await,
+            &AppError::NotFound {
+                kind: Lookup::Tag,
+                name: raw.to_owned(),
+            },
+        );
+    }
+}

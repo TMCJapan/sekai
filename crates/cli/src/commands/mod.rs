@@ -14,6 +14,7 @@ mod repo;
 mod restore;
 mod scopes;
 mod status;
+mod tag;
 mod worktree;
 
 use anyhow::Context as _;
@@ -146,6 +147,7 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
         Command::Diff(args) => diff::run(&cli.store, args, style).await,
         Command::Restore(args) => restore::run(&cli.store, args, style).await,
         Command::Branch(args) => branch::run(&cli.store, args, style).await,
+        Command::Tag(args) => tag::run(&cli.store, args).await,
         Command::Worktree { action } => worktree::run(&cli.store, action).await,
         Command::Config(args) => config::run(&cli.store, args).await,
         Command::Repo { action } => repo::run(&cli.store, action, style).await,

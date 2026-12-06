@@ -152,10 +152,10 @@ struct BranchJson {
     head: bool,
 }
 
-/// A written or deleted branch: its full refname and the commit it names
-/// now, or named before it was deleted.
+/// A written or deleted ref, a branch or a tag: its full refname and the
+/// commit it names now, or named before it was deleted.
 #[derive(Serialize)]
-struct RefJson {
+pub(super) struct RefJson {
     name: String,
     commit: String,
 }
