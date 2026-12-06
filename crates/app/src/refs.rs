@@ -103,7 +103,7 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     async fn refuse_checked_out(&self, name: &Ref) -> Result<(), AppError> {
         if self.store.meta().checked_out(name).await? {
             return Err(AppError::Storage(StorageError::BranchCheckedOut {
-                name: name.name.as_str().to_owned(),
+                name: name.clone(),
             }));
         }
         Ok(())

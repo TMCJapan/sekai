@@ -310,7 +310,7 @@ fn current_branch(op: RefOperation, raw: &str) -> AppError {
 /// Another worktree's HEAD branch, refused by the store.
 fn checked_out_elsewhere(raw: &str) -> AppError {
     AppError::Storage(StorageError::BranchCheckedOut {
-        name: raw.to_owned(),
+        name: Ref::branch(RefName::parse(raw).unwrap()),
     })
 }
 

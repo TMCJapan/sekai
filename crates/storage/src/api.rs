@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 
-use sekai_util::{ChunkHash, CommitId};
+use sekai_util::{ChunkHash, CommitId, Ref};
 
 /// Failures while storing blobs or metadata.
 ///
@@ -79,21 +79,24 @@ pub enum StorageError {
     /// Emitted by operations that require the ref to exist
     /// (`move_ref`); lookups and `delete_ref` report
     /// absence as `None`/`false` instead.
+    ///
+    /// The ref errors carry the whole [`Ref`] and show its full refname: a
+    /// branch and a tag may share a short name.
     UnknownRef {
-        /// Requested ref name.
-        name: String,
+        /// Requested ref.
+        name: Ref,
     },
     /// `create_ref` was asked for a name that already exists.
     RefExists {
-        /// Requested ref name.
-        name: String,
+        /// Requested ref.
+        name: Ref,
     },
     /// The branch is a worktree's HEAD, so a ref operation may neither
     /// delete nor move it: only a commit moves the branch HEAD names, so
     /// that the branch always continues the history that worktree records.
     BranchCheckedOut {
         /// Branch that was asked for.
-        name: String,
+        name: Ref,
     },
     /// The store was opened from a location no worktree is registered
     /// at, so it has no HEAD: a new commit has nowhere to land.

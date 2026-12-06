@@ -251,11 +251,11 @@ async fn a_checked_out_branch_is_refused() {
         ),
         (
             &["branch", "-D", "side"],
-            "error: branch is checked out by a worktree: side\n",
+            "error: branch is checked out by a worktree: refs/heads/side\n",
         ),
         (
             &["branch", "-f", "side"],
-            "error: branch is checked out by a worktree: side\n",
+            "error: branch is checked out by a worktree: refs/heads/side\n",
         ),
     ] {
         assert_eq!(
