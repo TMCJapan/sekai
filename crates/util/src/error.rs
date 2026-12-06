@@ -87,7 +87,8 @@ pub enum RefNameError {
     Reserved(&'static str),
     /// Name is spelled like a commit ID (64 hexadecimal digits).
     CommitId,
-    /// A full refname lay outside `refs/heads/` and `refs/remotes/`.
+    /// A full refname lay outside `refs/heads/`, `refs/tags/`, and
+    /// `refs/remotes/`.
     UnknownNamespace,
 }
 
@@ -104,7 +105,10 @@ impl fmt::Display for RefNameError {
             Self::Reserved(name) => write!(f, "ref name {name:?} is reserved"),
             Self::CommitId => write!(f, "ref name is spelled like a commit ID"),
             Self::UnknownNamespace => {
-                write!(f, "refname is outside refs/heads/ and refs/remotes/")
+                write!(
+                    f,
+                    "refname is outside refs/heads/, refs/tags/, and refs/remotes/"
+                )
             }
         }
     }

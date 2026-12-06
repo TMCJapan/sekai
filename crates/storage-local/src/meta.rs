@@ -382,9 +382,7 @@ async fn ensure_not_checked_out<'c>(
     name: &Ref,
 ) -> Result<(), StorageError> {
     if is_checked_out(executor, name).await? {
-        Err(StorageError::BranchCheckedOut {
-            name: name.name.as_str().to_owned(),
-        })
+        Err(StorageError::BranchCheckedOut { name: name.clone() })
     } else {
         Ok(())
     }
@@ -957,9 +955,7 @@ impl sekai_storage::MetaStore for SqliteMeta {
         .map_err(db_err)?
         .rows_affected();
         if inserted == 0 {
-            return Err(StorageError::RefExists {
-                name: name.name.as_str().to_owned(),
-            });
+            return Err(StorageError::RefExists { name: name.clone() });
         }
         // After the insert, so a taken name reports as taken first; a
         // refusal drops `tx`, which rolls the insert back.
@@ -980,9 +976,7 @@ impl sekai_storage::MetaStore for SqliteMeta {
             .map_err(db_err)?
             .rows_affected();
         if moved == 0 {
-            return Err(StorageError::UnknownRef {
-                name: name.name.as_str().to_owned(),
-            });
+            return Err(StorageError::UnknownRef { name: name.clone() });
         }
         tx.commit().await.map_err(db_err)?;
         Ok(())
@@ -1005,9 +999,7 @@ impl sekai_storage::MetaStore for SqliteMeta {
             .map(|row| decode_ref(&row).map(|record| record.commit))
             .transpose()?;
         if commit.is_none() && !is_checked_out(&mut *tx, old).await? {
-            return Err(StorageError::UnknownRef {
-                name: old.name.as_str().to_owned(),
-            });
+            return Err(StorageError::UnknownRef { name: old.clone() });
         }
         if old == new {
             return Ok(commit);
@@ -1020,9 +1012,7 @@ impl sekai_storage::MetaStore for SqliteMeta {
         // An unborn `old` has no ref to put in `new`'s place, so even
         // `force` keeps an existing `new`.
         if taken.is_some() && (!force || commit.is_none()) {
-            return Err(StorageError::RefExists {
-                name: new.name.as_str().to_owned(),
-            });
+            return Err(StorageError::RefExists { name: new.clone() });
         }
         ensure_not_checked_out(&mut *tx, new).await?;
         sqlx::query("DELETE FROM refs WHERE name = ?")
@@ -1191,6 +1181,10 @@ mod tests {
 
     fn remote(raw: &str) -> Ref {
         Ref::remote(RefName::parse(raw).unwrap())
+    }
+
+    fn tag(raw: &str) -> Ref {
+        Ref::tag(RefName::parse(raw).unwrap())
     }
     /// A temp dir whose name starts with the calling test's name
     /// (tempfile appends a random suffix), removed when its guard is
@@ -1666,7 +1660,7 @@ mod tests {
         };
         assert!(insert("main2", Some(commit_param(root))).await.is_err());
         assert!(
-            insert("refs/tags/v1", Some(commit_param(root)))
+            insert("refs/notes/v1", Some(commit_param(root)))
                 .await
                 .is_err()
         );
@@ -1681,6 +1675,74 @@ mod tests {
                 .await
                 .is_ok()
         );
+        assert!(
+            insert("refs/tags/v1", Some(commit_param(root)))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn no_worktree_head_names_a_tag() {
+        let meta = memory_meta().await;
+        let err = sqlx::query("UPDATE worktrees SET head_ref = 'refs/tags/main'")
+            .execute(&meta.pool)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("CHECK"), "{err}");
+        assert_eq!(meta.head().await.unwrap(), on_branch(DEFAULT_REF_NAME));
+    }
+
+    /// A tag of the unborn branch HEAD names is its own ref: HEAD does not
+    /// hold it, a commit lands on the branch alone, and the errors name the
+    /// full refname, since the short name is ambiguous.
+    #[tokio::test]
+    async fn a_tag_and_a_branch_share_a_short_name() {
+        let mut meta = memory_meta().await;
+        let main_branch = branch(DEFAULT_REF_NAME);
+        let main_tag = tag(DEFAULT_REF_NAME);
+        let tagged = meta.create_commit(1_000, &[]).await.unwrap();
+
+        meta.create_ref(&main_tag, tagged).await.unwrap();
+        assert!(!meta.checked_out(&main_tag).await.unwrap());
+        assert_eq!(target(&meta, &main_branch).await, None);
+
+        let born = meta
+            .apply_commit_incremental(2_000, &[], &[])
+            .await
+            .unwrap()
+            .id;
+        assert_eq!(target(&meta, &main_branch).await, Some(born));
+        assert_eq!(target(&meta, &main_tag).await, Some(tagged));
+        let mut seen = Vec::new();
+        meta.visit_refs(|record| {
+            seen.push(record.clone());
+            true
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            seen,
+            [
+                CommitRef::new(main_branch.clone(), born),
+                CommitRef::new(main_tag.clone(), tagged),
+            ]
+        );
+
+        let err = meta.create_ref(&main_tag, born).await.unwrap_err();
+        assert_eq!(err.to_string(), "ref already exists: refs/tags/main");
+        let err = meta.move_ref(&tag("gone"), born).await.unwrap_err();
+        assert_eq!(err.to_string(), "unknown ref: refs/tags/gone");
+        let err = meta.delete_ref(&main_branch).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "branch is checked out by a worktree: refs/heads/main"
+        );
+
+        // No HEAD holds a tag, so it moves and goes freely.
+        meta.move_ref(&main_tag, born).await.unwrap();
+        assert!(meta.delete_ref(&main_tag).await.unwrap());
+        assert_eq!(target(&meta, &main_branch).await, Some(born));
     }
 
     /// The branch each worktree's HEAD names, the main worktree's first.
@@ -1709,7 +1771,7 @@ mod tests {
             .rename_ref(&branch("gone"), &branch("x"), true)
             .await
             .unwrap_err();
-        assert!(matches!(err, StorageError::UnknownRef { ref name } if name == "gone"));
+        assert!(matches!(err, StorageError::UnknownRef { ref name } if *name == branch("gone")));
         assert_eq!(
             meta.rename_ref(&branch("dev"), &branch("dev"), false)
                 .await
@@ -1720,7 +1782,7 @@ mod tests {
             .rename_ref(&branch("dev"), &branch("taken"), false)
             .await
             .unwrap_err();
-        assert!(matches!(err, StorageError::RefExists { ref name } if name == "taken"));
+        assert!(matches!(err, StorageError::RefExists { ref name } if *name == branch("taken")));
         // A HEAD's branch, born or unborn, is never the new name.
         for held in ["main", "held"] {
             let err = meta
@@ -1728,7 +1790,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(err, StorageError::BranchCheckedOut { ref name } if name == held),
+                matches!(err, StorageError::BranchCheckedOut { ref name } if *name == branch(held)),
                 "{err}"
             );
         }
@@ -1755,7 +1817,7 @@ mod tests {
             .rename_ref(&branch("main"), &branch("taken"), true)
             .await
             .unwrap_err();
-        assert!(matches!(err, StorageError::RefExists { ref name } if name == "taken"));
+        assert!(matches!(err, StorageError::RefExists { ref name } if *name == branch("taken")));
         assert_eq!(target(&meta, &branch("taken")).await, Some(root));
         assert_eq!(
             head_refs(&meta).await,
@@ -1801,7 +1863,7 @@ mod tests {
 
         meta.create_ref(&feature, first).await.unwrap();
         let err = meta.create_ref(&feature, second).await.unwrap_err();
-        assert!(matches!(err, StorageError::RefExists { ref name } if name == "feature"));
+        assert!(matches!(err, StorageError::RefExists { ref name } if *name == branch("feature")));
         assert_eq!(target(&meta, &feature).await, Some(first));
 
         // A taken name reports as taken, checked out or not.
@@ -1811,7 +1873,7 @@ mod tests {
             .unwrap()
             .id;
         let err = meta.create_ref(&main, first).await.unwrap_err();
-        assert!(matches!(err, StorageError::RefExists { ref name } if name == "main"));
+        assert!(matches!(err, StorageError::RefExists { ref name } if *name == branch("main")));
         assert_eq!(target(&meta, &main).await, Some(born));
     }
 
@@ -1848,7 +1910,7 @@ mod tests {
         let mut meta = memory_meta().await;
         let root = meta.create_commit(1_000, &[]).await.unwrap();
         let err = meta.move_ref(&branch("missing"), root).await.unwrap_err();
-        assert!(matches!(err, StorageError::UnknownRef { ref name } if name == "missing"));
+        assert!(matches!(err, StorageError::UnknownRef { ref name } if *name == branch("missing")));
         assert!(meta.lookup_ref(&branch("missing")).await.unwrap().is_none());
     }
 
@@ -1860,7 +1922,9 @@ mod tests {
 
         // Unborn: moving it would bypass the first commit.
         let err = meta.move_ref(&main, loose).await.unwrap_err();
-        assert!(matches!(err, StorageError::BranchCheckedOut { ref name } if name == "main"));
+        assert!(
+            matches!(err, StorageError::BranchCheckedOut { ref name } if *name == branch("main"))
+        );
         assert_eq!(target(&meta, &main).await, None);
 
         // Born: only a commit moves it.
@@ -1879,7 +1943,9 @@ mod tests {
             .await
             .unwrap();
         let err = meta.move_ref(&branch("other"), loose).await.unwrap_err();
-        assert!(matches!(err, StorageError::BranchCheckedOut { ref name } if name == "other"));
+        assert!(
+            matches!(err, StorageError::BranchCheckedOut { ref name } if *name == branch("other"))
+        );
     }
 
     #[tokio::test]
