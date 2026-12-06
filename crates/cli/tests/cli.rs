@@ -352,10 +352,6 @@ fn parses_diff_command() {
         panic!("expected diff");
     }
 
-    // The `tag` subcommand is gone.
-    assert!(Cli::try_parse_from(["sekai", "tag", "list"]).is_err());
-    assert!(Cli::try_parse_from(["sekai", "tag"]).is_err());
-
     // Removed flags fail loudly.
     assert!(Cli::try_parse_from(["sekai", "diff", "--cx", "0"]).is_err());
     assert!(Cli::try_parse_from(["sekai", "diff", "--dimension"]).is_err());

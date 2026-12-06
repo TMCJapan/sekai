@@ -24,6 +24,7 @@ carries the bare result only.
 | `cache` | clean record or update report (+timings with `--timing`) | table + JSON block (`update` only) | `clean` has no phases |
 | `diff` | single array, grouped array (multi), or timed object | table + JSON block | `--in`/`--region` select chunks; one chunk keeps the single shape |
 | `branch` | branch array | n/a | no phases exist |
+| `tag` | tag array, written tag, or deleted tag array | n/a | no phases exist |
 | `worktree` | worktree array (`list`) or removal record (`remove`) | n/a | no phases exist |
 | `config` | entry record, key record, or entry array | n/a | no phases exist |
 | `repo` | record or repository array | n/a | no phases exist |
@@ -44,7 +45,7 @@ Every invocation prints exactly one JSON object to stdout:
 {"command": "<name>", "status": "error", "error": "<full context chain>"}
 ```
 
-`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `worktree`, `config`, `repo`.
+`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `repo`.
 The error string is the full anyhow context chain (outermost message
 first, then `Caused by:` lines), JSON-escaped.
 
@@ -57,6 +58,10 @@ first, then `Caused by:` lines), JSON-escaped.
 | 2 | Usage error (unknown flags, bad values). clap prints its own human-readable error to stderr. |
 
 ## Compatibility
+
+Change: the new `tag` command lists, creates (`tag [-f] <name>
+[<commit>]`), and deletes (`tag -d <tag>...`) lightweight tags, and
+`command` gains the value `tag`. See the `tag` payload below.
 
 Change: `branch` gains rename (`branch -m` / `-M [<old>] <new>`), which
 returns the renamed branch with its old name. See the `branch` payload
@@ -439,6 +444,22 @@ gone. The human output prints each deletion as it lands, so it shows
 them. A branch any worktree's HEAD names is never created, moved, deleted,
 or renamed onto, unborn too (deviation: Git creates the unborn branch a
 HEAD names, and renames onto it); the refusal names no worktree path.
+
+### `tag`
+
+`tag` returns an array of every tag in full refname order:
+
+```jsonc
+[{"name": "refs/tags/v1", "commit": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"}]
+```
+
+`tag [-f] <name> [<commit>]` returns the tag it wrote, `commit`
+(default HEAD's commit) resolved, and `tag -d <tag>...` the deleted tags
+in argument order, each with the commit it named. Both use the record
+above. Without `-f`, an existing tag is refused; `-f` goes only with
+creation (exit 2 otherwise). Deletion stops at the first failure, as
+`branch -d` does. A tag may share its short name with a branch; `name`
+tells them apart.
 
 ### `worktree`
 
