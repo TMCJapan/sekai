@@ -185,3 +185,38 @@ fn force_goes_only_with_creation() {
         assert_eq!(sekai(&store, args).status.code(), Some(2), "{args:?}");
     }
 }
+
+#[test]
+fn revisions_name_tags_and_refuse_an_ambiguous_name() {
+    let root = tempdir("tag-revision");
+    let store = init(root.path());
+    let commit = first_commit(&store, root.path());
+    let world_dir = root.path().join("world");
+    let world = world_dir.to_str().unwrap();
+    stdout(&sekai(&store, &["tag", "v1"]));
+
+    assert_eq!(
+        json(&sekai(&store, &["diff", "--json", "v1", "HEAD"]))["result"],
+        serde_json::json!([])
+    );
+    stdout(&sekai(&store, &["checkout", world, "tags/v1"]));
+    assert_eq!(
+        stdout(&sekai(&store, &["tag", "v2", "refs/tags/v1"])),
+        format!("Tag v2 set to {commit}.\n")
+    );
+
+    // A tag sharing a branch's name leaves the bare name ambiguous; Git
+    // would warn and take the tag.
+    stdout(&sekai(&store, &["tag", "main"]));
+    for args in [&["diff", "main", "HEAD"][..], &["checkout", world, "main"]] {
+        let output = sekai(&store, args);
+        let (code, stderr) = failure(&output);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(
+            stderr.contains("refname 'main' is ambiguous: refs/tags/main, refs/heads/main\n"),
+            "{args:?}: {stderr}"
+        );
+    }
+    stdout(&sekai(&store, &["diff", "tags/main", "heads/main"]));
+    stdout(&sekai(&store, &["checkout", world, "heads/main"]));
+}

@@ -31,7 +31,8 @@ pub enum RevisionBase {
     Head,
     /// A 64-digit hex commit ID.
     Commit(CommitId),
-    /// A branch or remote-tracking ref name. [`RefName`] refuses
+    /// A tag, branch, or remote-tracking ref name, short or qualified
+    /// (`tags/v1`, `refs/heads/main`). [`RefName`] refuses
     /// commit-ID spellings, so a name never doubles as a commit ID.
     Name(RefName),
 }

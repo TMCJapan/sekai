@@ -453,13 +453,17 @@ gitrevisions sekai adopts:
 |---|---|
 | `HEAD`, `@` | the commit of the opened worktree's HEAD |
 | `<64-char commit ID>` | that commit |
-| `<branch>`, `<remote>/<branch>` | the branch's or remote-tracking ref's commit |
+| `<refname>` | the commit of the one ref the name matches: a tag, a branch, or a remote-tracking ref (`v1`, `main`, `origin/main`), qualified as `tags/v1`, `heads/main`, `remotes/origin/main`, or a full refname |
 | `<start>~<n>`, `<start>~` | the `n`-th first-parent ancestor of one of the above (`~` is `~1`) |
 
 The grammar is checked when the command line is parsed (ADR-0013);
 `util::Revision` holds the result and `storage::graph::resolve_revision`
-resolves it against a store, trying a branch before a remote-tracking ref
-of the same short name, as Git does. `^`, `@{...}`, `:path`, and the other
+resolves it against a store. A name is looked up by the gitrevisions
+rules: as a full refname, under `refs/`, then as a tag, a branch, and a
+remote-tracking ref. A name more than one ref matches, such as a tag
+and a branch both named `main`, is an error naming every match; Git
+warns and takes the first (deviation), but a backup tool does not guess
+which snapshot is meant. `^`, `@{...}`, `:path`, and the other
 gitrevisions forms are refused; the history is linear, so `^<n>` adds
 nothing over `~`. Only one `~<n>` follows the starting point: Git chains
 steps (`HEAD~~` is `HEAD~2`), but with `~` the only step, a second one
