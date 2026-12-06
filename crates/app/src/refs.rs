@@ -1,9 +1,12 @@
 //! Ref objects: the store's named, movable pointers to commits.
 //!
-//! A ref names a commit and moves with the history it names. New commits
-//! land on the HEAD of the worktree the store was opened from and move
-//! HEAD's branch through the store; the commands here create, move, and
-//! delete the others.
+//! A ref names a commit, and a branch moves with the history it names.
+//! New commits land on the HEAD of the worktree the store was opened from
+//! and move HEAD's branch through the store; the commands here create,
+//! move, and delete the other branches and the tags.
+//!
+//! No HEAD names a tag, so nothing below holds one: a tag is created,
+//! moved with `force`, and deleted freely.
 //!
 //! A branch any worktree's HEAD names is held: only a commit or a
 //! checkout moves it. The opened worktree's HEAD is checked here before
@@ -23,6 +26,13 @@ use sekai_util::{
 
 use crate::error::{AppError, Lookup, NameKind, RefOperation, commit_error};
 use crate::instance::SekaiInstance;
+
+fn not_found(kind: Lookup, name: &Ref) -> AppError {
+    AppError::NotFound {
+        kind,
+        name: name.name.as_str().to_owned(),
+    }
+}
 
 /// A branch [`SekaiInstance::rename_branch`] renamed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +168,17 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
                 }
             },
         };
+        self.write_ref(name, commit, exists).await
+    }
+
+    /// Point `name` at `commit`: move it when it `exists`, create it
+    /// otherwise.
+    async fn write_ref(
+        &mut self,
+        name: Ref,
+        commit: CommitId,
+        exists: bool,
+    ) -> Result<CommitRef, AppError> {
         let meta = self.store.meta_mut();
         if exists {
             meta.move_ref(&name, commit).await?;
@@ -165,6 +186,25 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             meta.create_ref(&name, commit).await?;
         }
         Ok(CommitRef::new(name, commit))
+    }
+
+    /// The ref `name`, or [`AppError::NotFound`] as a `kind`.
+    async fn existing_ref(&self, name: &Ref, kind: Lookup) -> Result<CommitRef, AppError> {
+        self.store
+            .meta()
+            .lookup_ref(name)
+            .await?
+            .ok_or_else(|| not_found(kind, name))
+    }
+
+    /// Delete the ref `record` names and return it. One removed since it
+    /// was looked up is [`AppError::NotFound`] as a `kind`.
+    async fn remove_ref(&mut self, record: CommitRef, kind: Lookup) -> Result<CommitRef, AppError> {
+        if self.store.meta_mut().delete_ref(&record.name).await? {
+            Ok(record)
+        } else {
+            Err(not_found(kind, &record.name))
+        }
     }
 
     /// Delete the branch `name`, as `git branch -d` does, or `-D` with
@@ -190,16 +230,7 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             });
         }
         self.refuse_checked_out(&name).await?;
-        let not_found = || AppError::NotFound {
-            kind: Lookup::Branch,
-            name: name.name.as_str().to_owned(),
-        };
-        let record = self
-            .store
-            .meta()
-            .lookup_ref(&name)
-            .await?
-            .ok_or_else(not_found)?;
+        let record = self.existing_ref(&name, Lookup::Branch).await?;
         if !force {
             let merged = match head.commit() {
                 Some(tip) => {
@@ -215,11 +246,7 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
                 });
             }
         }
-        if self.store.meta_mut().delete_ref(&name).await? {
-            Ok(record)
-        } else {
-            Err(not_found())
-        }
+        self.remove_ref(record, Lookup::Branch).await
     }
 
     /// Rename the branch `old`, HEAD's by default, to `new`, as
@@ -281,6 +308,47 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             new: to.name,
             commit,
         })
+    }
+
+    /// Every tag in full refname order.
+    pub async fn list_tags(&self) -> Result<Vec<CommitRef>, AppError> {
+        sekai_storage::refs::list_refs_of(self.store.meta(), RefKind::Tag)
+            .await
+            .map_err(commit_error)
+    }
+
+    /// Create the tag `name` at `target`, HEAD's commit by default, as
+    /// `git tag [-f] <name> [<commit>]` does. Returns the tag with the
+    /// commit it names now.
+    ///
+    /// `target` resolves before the name is checked, as in Git, so an
+    /// unborn HEAD fails without one even for an existing name. An
+    /// existing tag then fails with [`AppError::AlreadyExists`] unless
+    /// `force` moves it.
+    pub async fn create_tag(
+        &mut self,
+        name: RefName,
+        target: Option<&Revision>,
+        force: bool,
+    ) -> Result<CommitRef, AppError> {
+        let head = Revision::head();
+        let commit = self.resolve_revision(target.unwrap_or(&head)).await?;
+        let name = Ref::tag(name);
+        let exists = self.store.meta().lookup_ref(&name).await?.is_some();
+        if exists && !force {
+            return Err(AppError::AlreadyExists {
+                kind: NameKind::Tag,
+                name: name.name.as_str().to_owned(),
+            });
+        }
+        self.write_ref(name, commit, exists).await
+    }
+
+    /// Delete the tag `name`, as `git tag -d` does, and return it with the
+    /// commit it named. A missing tag fails with [`AppError::NotFound`].
+    pub async fn delete_tag(&mut self, name: RefName) -> Result<CommitRef, AppError> {
+        let record = self.existing_ref(&Ref::tag(name), Lookup::Tag).await?;
+        self.remove_ref(record, Lookup::Tag).await
     }
 
     /// The commit the next one would continue: HEAD's commit.
