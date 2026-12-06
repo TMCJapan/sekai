@@ -59,6 +59,13 @@ first, then `Caused by:` lines), JSON-escaped.
 
 ## Compatibility
 
+Semantics change: a revision's name resolves to a tag as well as a
+branch or a remote-tracking ref, and may be qualified (`tags/v1`,
+`heads/main`, `remotes/origin/main`, `refs/tags/v1`). A name more than
+one ref matches is a runtime error envelope (`refname 'main' is
+ambiguous: refs/tags/main, refs/heads/main`); a branch no longer
+shadows a remote-tracking ref of the same name.
+
 Change: the new `tag` command lists, creates (`tag [-f] <name>
 [<commit>]`), and deletes (`tag -d <tag>...`) lightweight tags, and
 `command` gains the value `tag`. See the `tag` payload below.

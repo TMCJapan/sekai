@@ -228,6 +228,13 @@ pub enum ResolveError<M> {
         /// Requested ref name.
         name: RefName,
     },
+    /// More than one ref matches the name.
+    AmbiguousRef {
+        /// Requested ref name.
+        name: RefName,
+        /// Matching refs, in lookup order.
+        refs: Vec<Ref>,
+    },
     /// The revision reads HEAD, whose branch has no commit yet.
     UnbornHead {
         /// Branch HEAD names.
@@ -255,6 +262,15 @@ impl<M: fmt::Debug> fmt::Display for ResolveError<M> {
             Self::Meta(_) => write!(f, "commit metadata failed"),
             Self::UnknownCommit { id } => write!(f, "unknown commit: {id}"),
             Self::UnknownRef { name } => write!(f, "unknown ref: {name}"),
+            Self::AmbiguousRef { name, refs } => {
+                write!(f, "refname '{name}' is ambiguous:")?;
+                let mut separator = " ";
+                for matched in refs {
+                    write!(f, "{separator}{matched}")?;
+                    separator = ", ";
+                }
+                Ok(())
+            }
             Self::UnbornHead { branch } => write!(
                 f,
                 "your current branch '{branch}' does not have any commits yet"
@@ -267,14 +283,17 @@ impl<M: fmt::Debug> fmt::Display for ResolveError<M> {
 /// Resolve `revision` to a commit.
 ///
 /// `HEAD` is the commit of the opened worktree's HEAD. A commit ID must
-/// name a recorded commit, and a name is looked up as a branch, then as a
-/// remote-tracking ref, as Git resolves `origin/main`; a branch of the
-/// same short name shadows the remote-tracking ref. An unborn branch has
-/// no ref and is unknown. A `~<n>` step then follows the first parent `n`
-/// times, as Git's `get_nth_ancestor` does; a step past a root commit is
-/// an `UnknownRevision`. Parents are stored sorted by ID, so for a commit
-/// with several the first is the lowest-ID one; commits sekai records
-/// have one.
+/// name a recorded commit, and a name is looked up as Git's gitrevisions
+/// rules do: as a full refname (`refs/tags/v1`), under `refs/`
+/// (`heads/main`), then as a tag, a branch, and a remote-tracking ref
+/// (`origin/main`). A name more than one of them matches is an
+/// `AmbiguousRef`; Git warns and takes the first (deviation), but a
+/// backup tool does not guess which snapshot is meant. An unborn branch
+/// has no ref and is unknown. A `~<n>` step then follows the first parent
+/// `n` times, as Git's `get_nth_ancestor` does; a step past a root commit
+/// is an `UnknownRevision`. Parents are stored sorted by ID, so for a
+/// commit with several the first is the lowest-ID one; commits sekai
+/// records have one.
 pub async fn resolve_revision<M: MetaStore>(
     meta: &M,
     revision: &Revision,
@@ -320,16 +339,38 @@ async fn named_commit<M: MetaStore>(
     meta: &M,
     name: RefName,
 ) -> Result<CommitId, ResolveError<M::Error>> {
-    for candidate in [Ref::branch(name.clone()), Ref::remote(name.clone())] {
+    let mut matched = Vec::new();
+    for candidate in ref_candidates(&name) {
         if let Some(record) = meta
             .lookup_ref(&candidate)
             .await
             .map_err(ResolveError::Meta)?
         {
-            return Ok(record.commit);
+            matched.push(record);
         }
     }
-    Err(ResolveError::UnknownRef { name })
+    match matched.as_slice() {
+        [] => Err(ResolveError::UnknownRef { name }),
+        [record] => Ok(record.commit),
+        _ => Err(ResolveError::AmbiguousRef {
+            name,
+            refs: matched.into_iter().map(|record| record.name).collect(),
+        }),
+    }
+}
+
+/// Refs `name` may mean, in gitrevisions order. Git's last rule,
+/// `refs/remotes/<name>/HEAD`, has no counterpart: sekai keeps no remote
+/// HEAD. The candidates are distinct refs, so no ref matches twice.
+fn ref_candidates(name: &RefName) -> impl Iterator<Item = Ref> {
+    let raw = name.as_str();
+    let full = Ref::from_full(raw).ok();
+    let under_refs = Ref::from_full(&alloc::format!("refs/{raw}")).ok();
+    full.into_iter().chain(under_refs).chain([
+        Ref::tag(name.clone()),
+        Ref::branch(name.clone()),
+        Ref::remote(name.clone()),
+    ])
 }
 
 #[cfg(test)]
@@ -401,7 +442,7 @@ mod tests {
 
     #[test]
     fn revisions_resolve_remote_tracking_refs() {
-        let (mut meta, [root, _, tip]) = linear_history();
+        let (mut meta, [root, ..]) = linear_history();
         let remote = Ref::remote(RefName::parse("origin/main").unwrap());
         block_on(meta.create_ref(&remote, root)).unwrap();
 
@@ -415,15 +456,93 @@ mod tests {
                 revision: "origin/main~1".into()
             })
         );
+    }
 
-        // A branch of the same short name shadows the remote-tracking ref,
-        // as it does in Git.
-        let shadowing = Ref::branch(RefName::parse("origin/main").unwrap());
-        block_on(meta.create_ref(&shadowing, tip)).unwrap();
+    #[test]
+    fn revisions_resolve_tags_and_qualified_names() {
+        let (mut meta, [root, middle, tip]) = linear_history();
+        block_on(meta.create_ref(&Ref::tag(RefName::parse("v1").unwrap()), root)).unwrap();
+        let remote = Ref::remote(RefName::parse("origin/main").unwrap());
+        block_on(meta.create_ref(&remote, middle)).unwrap();
+
+        for (text, commit) in [
+            ("v1", root),
+            ("v1~0", root),
+            ("tags/v1", root),
+            ("refs/tags/v1", root),
+            ("heads/main", tip),
+            ("refs/heads/main~1", middle),
+            ("remotes/origin/main", middle),
+            ("refs/remotes/origin/main", middle),
+        ] {
+            assert_eq!(
+                block_on(resolve_revision(&meta, &revision(text))),
+                Ok(commit),
+                "{text}"
+            );
+        }
+        for text in ["heads/v1", "tags/main", "refs/heads/origin/main"] {
+            assert!(
+                matches!(
+                    block_on(resolve_revision(&meta, &revision(text))),
+                    Err(ResolveError::UnknownRef { .. })
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_two_refs_match_is_ambiguous() {
+        let (mut meta, [root, middle, tip]) = linear_history();
+        let name = RefName::parse("main").unwrap();
+        block_on(meta.create_ref(&Ref::tag(name.clone()), root)).unwrap();
+        let err = block_on(resolve_revision(&meta, &revision("main~1"))).unwrap_err();
+        assert_eq!(
+            err,
+            ResolveError::AmbiguousRef {
+                name: name.clone(),
+                refs: alloc::vec![Ref::tag(name.clone()), Ref::branch(name)],
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "refname 'main' is ambiguous: refs/tags/main, refs/heads/main"
+        );
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision("heads/main~1"))),
+            Ok(middle)
+        );
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision("tags/main"))),
+            Ok(root)
+        );
+
+        // A branch no longer shadows a remote-tracking ref of its name.
+        let origin = RefName::parse("origin/main").unwrap();
+        block_on(meta.create_ref(&Ref::remote(origin.clone()), root)).unwrap();
+        block_on(meta.create_ref(&Ref::branch(origin.clone()), tip)).unwrap();
         assert_eq!(
             block_on(resolve_revision(&meta, &revision("origin/main"))),
-            Ok(tip)
+            Err(ResolveError::AmbiguousRef {
+                name: origin.clone(),
+                refs: alloc::vec![Ref::branch(origin.clone()), Ref::remote(origin)],
+            })
         );
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision("remotes/origin/main"))),
+            Ok(root)
+        );
+
+        // A full refname is one more rule, so a branch spelled like one is
+        // ambiguous with the ref it spells.
+        let spelled = RefName::parse("refs/tags/main").unwrap();
+        block_on(meta.create_ref(&Ref::branch(spelled.clone()), tip)).unwrap();
+        assert!(matches!(
+            block_on(resolve_revision(&meta, &revision("refs/tags/main"))),
+            Err(ResolveError::AmbiguousRef { ref refs, .. })
+                if *refs == [Ref::tag(RefName::parse("main").unwrap()), Ref::branch(spelled)]
+        ));
     }
 
     #[test]
