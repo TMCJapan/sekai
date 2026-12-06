@@ -73,8 +73,8 @@ pub enum Command {
     Checkout {
         /// World directory to rebuild in place.
         world: PathBuf,
-        /// Revision to restore: a commit ID, a branch, or `HEAD` / `@`,
-        /// optionally followed by one `~<n>` (see `log`).
+        /// Revision to restore: a commit ID, a branch, a tag, or `HEAD` /
+        /// `@`, optionally followed by one `~<n>` (see `log`).
         commit: Revision,
         /// Human or JSON rendering plus optional phase timings.
         #[command(flatten)]
@@ -210,8 +210,8 @@ pub struct BranchArgs {
     #[arg(value_name = "NAME", value_parser = RefName::parse)]
     name: Option<RefName>,
     /// Revision the new branch starts at (default: HEAD's commit): a
-    /// commit ID, a branch, or `HEAD` / `@`, optionally followed by one
-    /// `~<n>` (see `log`).
+    /// commit ID, a branch, a tag, or `HEAD` / `@`, optionally followed
+    /// by one `~<n>` (see `log`).
     #[arg(requires = "name")]
     start: Option<Revision>,
     /// Delete branches whose commit HEAD's history holds.
@@ -334,8 +334,8 @@ pub struct TagArgs {
     #[arg(value_name = "NAME", value_parser = RefName::parse)]
     name: Option<RefName>,
     /// Revision the new tag names (default: HEAD's commit): a commit ID,
-    /// a branch, or `HEAD` / `@`, optionally followed by one `~<n>` (see
-    /// `log`).
+    /// a branch, a tag, or `HEAD` / `@`, optionally followed by one
+    /// `~<n>` (see `log`).
     #[arg(value_name = "COMMIT", requires = "name")]
     commit: Option<Revision>,
     /// Delete tags.
@@ -759,7 +759,7 @@ pub struct DiffArgs {
     /// World directory to compare against a commit (if specified).
     #[arg(long)]
     pub world: Option<PathBuf>,
-    /// Older revision (a commit ID, a branch, or `HEAD`, with optional
+    /// Older revision (a commit ID, a branch, a tag, or `HEAD`, with optional
     /// `~<n>`; when comparing commits and omitted, defaults to the lowest-ID
     /// parent of the newer side). With `--world`, the single commit to
     /// compare against (default: HEAD's commit).
@@ -828,8 +828,9 @@ pub enum DiffTarget<'a> {
 pub struct RestoreArgs {
     /// World directory to restore in place.
     pub(crate) world: PathBuf,
-    /// Restore source: a commit ID, a branch, or `HEAD` / `@`, optionally
-    /// followed by one `~<n>` (see `log`). Defaults to HEAD's commit.
+    /// Restore source: a commit ID, a branch, a tag, or `HEAD` / `@`,
+    /// optionally followed by one `~<n>` (see `log`). Defaults to HEAD's
+    /// commit.
     #[arg(long, short = 's', value_name = "REV")]
     pub source: Option<Revision>,
     /// Overlay mode: keep region files unknown to the source instead of
