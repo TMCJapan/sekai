@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { repoUrl } from "../content";
-import { useI18n } from "../i18n";
+import { repoUrl } from "../../content";
+import { useI18n } from "../../i18n";
 
 const { t } = useI18n();
 </script>

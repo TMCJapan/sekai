@@ -3,12 +3,15 @@ import {
   inject,
   provide,
   ref,
+  watch,
   type ComputedRef,
   type InjectionKey,
   type Ref,
 } from "vue";
+import { useRoute } from "vue-router";
 import { copy, siteMeta, type Dictionary, type Locale } from "./content";
-import { currentRoute } from "./route";
+
+type Page = "home" | "login" | "account";
 
 export interface I18n {
   locale: Ref<Locale>;
@@ -29,13 +32,12 @@ function storedLocale(): Locale | null {
   }
 }
 
-function applyDocumentLocale(locale: Locale): void {
+function applyDocumentLocale(locale: Locale, page: Page): void {
   const dict = copy[locale];
-  const route = currentRoute();
   const meta =
-    route === "login"
+    page === "login"
       ? dict.auth.meta.login
-      : route === "account"
+      : page === "account"
         ? dict.auth.meta.account
         : siteMeta[locale];
   document.documentElement.lang = locale;
@@ -52,15 +54,22 @@ function applyDocumentLocale(locale: Locale): void {
 }
 
 export function createI18n(): I18n {
+  const route = useRoute();
+  const page = computed<Page>(() =>
+    route.name === "login" || route.name === "account" ? route.name : "home",
+  );
   const initial = storedLocale() ?? "ja";
   const locale = ref<Locale>(initial);
   const t = computed<Dictionary>(() => copy[locale.value]);
 
-  applyDocumentLocale(initial);
+  watch(
+    [locale, page],
+    ([nextLocale, nextPage]) => applyDocumentLocale(nextLocale, nextPage),
+    { immediate: true },
+  );
 
   function setLocale(next: Locale): void {
     locale.value = next;
-    applyDocumentLocale(next);
     try {
       window.localStorage.setItem(storageKey, next);
     } catch {

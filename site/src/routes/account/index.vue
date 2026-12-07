@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import type { AuthErrorCode, AuthSessionSummary } from "../api-types";
-import { AUTH_PROVIDERS, authStartUrl } from "../api";
-import { AuthApiError, useAuth } from "../auth";
-import { useI18n } from "../i18n";
-import DiscordMark from "./DiscordMark.vue";
-import GitHubMark from "./GitHubMark.vue";
+import { useRoute, useRouter } from "vue-router";
+import type { AuthErrorCode, AuthSessionSummary } from "../../api-types";
+import { AUTH_PROVIDERS, authStartUrl } from "../../api";
+import { AuthApiError, useAuth } from "../../auth";
+import { useI18n } from "../../i18n";
+import DiscordMark from "../../components/DiscordMark.vue";
+import GitHubMark from "../../components/GitHubMark.vue";
 
 const { t, locale } = useI18n();
 const {
@@ -18,6 +19,8 @@ const {
   loadSessions,
   revokeSession,
 } = useAuth();
+const route = useRoute();
+const router = useRouter();
 
 const discordStartUrl = authStartUrl("discord");
 const githubStartUrl = authStartUrl("github");
@@ -29,24 +32,19 @@ const actionError = ref<string | null>(null);
 const notice = ref<string | null>(null);
 
 onMounted(() => {
-  const params = new URLSearchParams(window.location.search);
-  if (params.has("linked")) {
+  if ("linked" in route.query) {
     notice.value = t.value.account.identityLinkedNotice;
   }
-  const code = params.get("error");
-  if (code) {
+  const code = route.query.error;
+  if (typeof code === "string") {
     actionError.value =
       t.value.auth.errors[code as AuthErrorCode] ?? t.value.auth.errors.unknown;
   }
-  if (params.has("linked") || params.has("error")) {
-    params.delete("linked");
-    params.delete("error");
-    const query = params.toString();
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
-    );
+  if ("linked" in route.query || "error" in route.query) {
+    const query = { ...route.query };
+    delete query.linked;
+    delete query.error;
+    void router.replace({ query });
   }
 });
 
