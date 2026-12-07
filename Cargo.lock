@@ -1791,7 +1791,7 @@ version = "0.1.0"
 name = "sekai-remote-worker"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "jiff",
  "sekai-util",
  "serde",
