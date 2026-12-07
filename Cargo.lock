@@ -2352,6 +2352,7 @@ dependencies = [
  "rustls",
  "sekai-anvil",
  "sekai-app",
+ "sekai-credential-local",
  "sekai-platform",
  "sekai-storage-local",
  "sekai-util",

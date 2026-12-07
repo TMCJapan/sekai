@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{RepoAddressArg, RepoCommand};
+use crate::commands::remote::{client, endpoint};
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
 
@@ -47,7 +48,7 @@ async fn create(
         description,
     };
     let response = client()?
-        .post(repos_endpoint(remote)?)
+        .post(endpoint(remote, "v1/repos")?)
         .json(&request)
         .send()
         .await
@@ -138,7 +139,7 @@ async fn list(
             .map(|user_name| configured_organization(&user_name))
             .transpose()?,
     };
-    let mut endpoint = repos_endpoint(remote)?;
+    let mut endpoint = endpoint(remote, "v1/repos")?;
     if let Some(organization) = &organization {
         endpoint
             .query_pairs_mut()
@@ -187,28 +188,6 @@ async fn response_json<T: DeserializeOwned>(
         .json()
         .await
         .with_context(|| format!("{operation} got an unreadable response"))
-}
-
-/// HTTP client for the remote API. reqwest's `rustls-no-provider`
-/// feature leaves the crypto provider to the binary (ADR-0042): install
-/// ring's once per process; a repeated install is a no-op.
-fn client() -> anyhow::Result<reqwest::Client> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .context("failed to build the HTTP client")
-}
-
-/// The collection endpoint under the remote's base URL. A trailing
-/// slash keeps `join` from dropping the base's last path segment, so a
-/// reverse-proxied base like `http://host/sekai` works too.
-fn repos_endpoint(base: &Url) -> anyhow::Result<Url> {
-    let mut base = base.clone();
-    if !base.path().ends_with('/') {
-        base.set_path(&format!("{}/", base.path()));
-    }
-    base.join("v1/repos").context("invalid remote URL")
 }
 
 /// `POST /v1/repos` request body (ADR-0042). An absent description is
@@ -334,18 +313,5 @@ mod tests {
             serde_json::from_str(r#"{"code":"invalid_name","message":"bad name"}"#).unwrap();
         assert_eq!(err.code, "invalid_name");
         assert_eq!(err.message, "bad name");
-    }
-
-    #[test]
-    fn joins_the_collection_endpoint_onto_the_base() {
-        for (base, expected) in [
-            ("http://localhost:8787", "http://localhost:8787/v1/repos"),
-            ("http://localhost:8787/", "http://localhost:8787/v1/repos"),
-            ("http://host/sekai", "http://host/sekai/v1/repos"),
-            ("https://host/sekai/", "https://host/sekai/v1/repos"),
-        ] {
-            let base = Url::parse(base).unwrap();
-            assert_eq!(repos_endpoint(&base).unwrap().as_str(), expected);
-        }
     }
 }
