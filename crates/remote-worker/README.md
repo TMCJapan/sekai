@@ -115,10 +115,13 @@ The same server also serves the site at `http://localhost:8787/`.
 The `[assets]` block in `wrangler.toml` serves the Vite build
 (`site/dist`) from this Worker. `run_worker_first` sends `/api/*`,
 `/v1/*`, and `/health` through the Rust router; every other path is
-served directly by the static-assets layer. Because the site and API
-share an origin, leave `VITE_API_BASE` empty and no `APP_ORIGIN` /
-`SITE_ORIGIN` is needed (the worker falls back to the request origin);
-cookies stay first-party with the default `AUTH_COOKIE_SAMESITE=lax`.
+served directly by the static-assets layer. Because the site is a
+history-mode SPA, `not_found_handling = "single-page-application"` makes
+routes such as `/login` and `/account` resolve to the single
+`index.html`. The site and API share an origin, so leave `VITE_API_BASE`
+empty and no `APP_ORIGIN` / `SITE_ORIGIN` is needed (the worker falls
+back to the request origin); cookies stay first-party with the default
+`AUTH_COOKIE_SAMESITE=lax`.
 
 The `[build]` command runs `bun install --frozen-lockfile && bun run
 build` in `site/` before `worker-build`, so `wrangler dev` and `wrangler
@@ -253,8 +256,8 @@ One-time setup:
 - Static assets are served by the platform, so a new top-level API prefix
   must be added to `assets.run_worker_first` (and to
   `wrangler.preview-ci.jsonc` for previews) or the router will not see it.
-- `_headers` and `_redirects` from `site/public` apply to asset responses
-  only; API responses carry the headers the Worker itself sets.
+- `_headers` from `site/public` applies to asset responses only; API
+  responses carry the headers the Worker itself sets.
 - Worker Previews require Wrangler 4.136.3 or newer. `wrangler preview` reads
   the `previews` block, while `wrangler d1 migrations apply` only reads
   top-level bindings; `wrangler.preview-migrations.jsonc` bridges the two for

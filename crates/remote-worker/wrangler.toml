@@ -16,9 +16,12 @@ command = "(cd ../../site && bun install --frozen-lockfile && bun run build) && 
 # Serve the Vite build (`site/dist`). Only the API prefixes enter the Rust
 # router; every other path is served directly by the static-assets layer, so
 # the site and `/api/*` share one origin and browser cookies stay first-party.
+# `single-page-application` resolves history-mode routes such as `/login` from
+# the single index.html instead of returning a 404.
 [assets]
 directory = "../../site/dist"
 run_worker_first = ["/api/*", "/v1/*", "/health"]
+not_found_handling = "single-page-application"
 
 # Single D1 database for the worker: the repository registry queried by
 # `POST /v1/repos` (ADR-0044) and the account state behind `/api/auth`.

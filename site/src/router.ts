@@ -1,0 +1,23 @@
+import { createRouter, createWebHistory } from "vue-router";
+import HomePage from "./routes/home/index.vue";
+import LoginPage from "./routes/login/index.vue";
+import AccountPage from "./routes/account/index.vue";
+
+export const router = createRouter({
+  history: createWebHistory(import.meta.env.BASE_URL),
+  routes: [
+    { path: "/", name: "home", component: HomePage },
+    { path: "/login", name: "login", component: LoginPage },
+    { path: "/account", name: "account", component: AccountPage },
+    { path: "/:pathMatch(.*)*", redirect: { name: "home" } },
+  ],
+  scrollBehavior(to, _from, savedPosition) {
+    if (savedPosition) {
+      return savedPosition;
+    }
+    if (to.hash) {
+      return { el: to.hash, top: 70 };
+    }
+    return { top: 0 };
+  },
+});

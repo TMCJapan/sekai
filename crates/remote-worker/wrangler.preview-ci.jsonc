@@ -17,7 +17,8 @@
   "no_bundle": true,
   "assets": {
     "directory": "preview-artifacts/site-dist",
-    "run_worker_first": ["/api/*", "/v1/*", "/health"]
+    "run_worker_first": ["/api/*", "/v1/*", "/health"],
+    "not_found_handling": "single-page-application"
   },
   // Used by `wrangler d1 migrations apply`; the preview command above takes
   // its bindings from the `previews` block below.

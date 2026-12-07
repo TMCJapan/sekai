@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { RouterLink } from "vue-router";
 import { useAuth } from "../auth";
 import { repoUrl } from "../content";
 import { useI18n } from "../i18n";
@@ -17,7 +18,11 @@ const initial = computed(() => {
   <a class="skip-link" href="#main">{{ t.ui.skipToContent }}</a>
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="./#top" aria-label="sekai">
+      <RouterLink
+        class="brand"
+        :to="{ path: '/', hash: '#top' }"
+        aria-label="sekai"
+      >
         <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
           <rect x="1" y="1" width="10" height="10" class="mark-blue" />
           <rect x="13" y="1" width="10" height="10" class="mark-cyan" />
@@ -25,11 +30,15 @@ const initial = computed(() => {
           <rect x="13" y="13" width="10" height="10" class="mark-pink" />
         </svg>
         <span class="brand-name">sekai</span>
-      </a>
+      </RouterLink>
 
       <nav class="site-nav" :aria-label="t.ui.primaryNav">
-        <a href="./#feature">{{ t.nav.feature }}</a>
-        <a href="./#install">{{ t.nav.install }}</a>
+        <RouterLink :to="{ path: '/', hash: '#feature' }">
+          {{ t.nav.feature }}
+        </RouterLink>
+        <RouterLink :to="{ path: '/', hash: '#install' }">
+          {{ t.nav.install }}
+        </RouterLink>
         <a class="nav-github" :href="repoUrl" target="_blank" rel="noreferrer">
           {{ t.nav.github }}
           <svg viewBox="0 0 12 12" aria-hidden="true">
@@ -59,7 +68,7 @@ const initial = computed(() => {
       </div>
 
       <div class="header-auth">
-        <a v-if="user" class="account-link" href="./account">
+        <RouterLink v-if="user" class="account-link" to="/account">
           <img
             v-if="user.avatarUrl"
             class="account-avatar"
@@ -77,10 +86,10 @@ const initial = computed(() => {
             {{ initial }}
           </span>
           <span class="account-name">{{ user.displayName }}</span>
-        </a>
-        <a v-else class="login-link" href="./login" :aria-busy="!ready">
+        </RouterLink>
+        <RouterLink v-else class="login-link" to="/login" :aria-busy="!ready">
           {{ t.auth.login }}
-        </a>
+        </RouterLink>
       </div>
     </div>
   </header>

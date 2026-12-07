@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import type { AuthErrorCode } from "../api-types";
-import { authStartUrl } from "../api";
-import { useAuth } from "../auth";
-import { useI18n } from "../i18n";
-import DiscordMark from "./DiscordMark.vue";
-import GitHubMark from "./GitHubMark.vue";
+import { RouterLink, useRoute, useRouter } from "vue-router";
+import type { AuthErrorCode } from "../../api-types";
+import { authStartUrl } from "../../api";
+import { useAuth } from "../../auth";
+import { useI18n } from "../../i18n";
+import DiscordMark from "../../components/DiscordMark.vue";
+import GitHubMark from "../../components/GitHubMark.vue";
 
 const { t } = useI18n();
 const { user, identities, unavailable, logout } = useAuth();
+const route = useRoute();
+const router = useRouter();
 const discordStartUrl = authStartUrl("discord");
 const githubStartUrl = authStartUrl("github");
 
@@ -17,19 +20,15 @@ const linked = ref(false);
 const signingOut = ref(false);
 
 onMounted(() => {
-  const params = new URLSearchParams(window.location.search);
-  errorCode.value = params.get("error");
-  linked.value = params.has("linked");
+  const code = route.query.error;
+  errorCode.value = typeof code === "string" ? code : null;
+  linked.value = "linked" in route.query;
 
-  if (params.has("error") || params.has("linked")) {
-    params.delete("error");
-    params.delete("linked");
-    const query = params.toString();
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
-    );
+  if ("error" in route.query || "linked" in route.query) {
+    const query = { ...route.query };
+    delete query.error;
+    delete query.linked;
+    void router.replace({ query });
   }
 });
 
@@ -122,9 +121,9 @@ async function signOut(): Promise<void> {
           </div>
 
           <p class="auth-card-text">{{ t.auth.signedInBody }}</p>
-          <a class="btn btn--solid auth-action" href="./account">
+          <RouterLink class="btn btn--solid auth-action" to="/account">
             {{ t.auth.openAccount }}
-          </a>
+          </RouterLink>
           <button
             class="btn btn--ghost auth-action"
             type="button"

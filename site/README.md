@@ -1,7 +1,8 @@
 # sekai site
 
 The site for sekai: a landing page plus `/login` and `/account`, built as a
-Vue 3 multi-page app compiled by [Vize](https://vizejs.dev) through
+Vue 3 single-page app with [Vue Router](https://router.vuejs.org) and compiled
+by [Vize](https://vizejs.dev) through
 [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
 
 ## Requirements
@@ -25,9 +26,13 @@ bun run preview
 bun run typecheck
 ```
 
-The static output is written to `site/dist/`. `base` is `./`, so the build can be
-served from any path, including a GitHub Pages project site. The site ships no
-server code: `/api/auth/*` is served by `crates/remote-worker`.
+The static output is written to `site/dist/`. The site ships no server code:
+`/api/auth/*` is served by `crates/remote-worker`.
+
+Routes use HTML5 history mode and are defined in `src/router.ts`. The Worker
+deployment resolves unknown paths to `index.html` via
+`not_found_handling = "single-page-application"` in `wrangler.toml`. Vite
+serves the fallback automatically in development and preview.
 
 ## Authentication
 
@@ -93,8 +98,15 @@ run with `bunx -b`.
 
 ## Layout
 
-- `src/App.vue` — page composition and `/login` / `/account` routing
-- `src/components/` — header, hero, world-map demo, workflow, install, auth, footer
+- `src/main.ts` — creates the app and installs the router
+- `src/router.ts` — history-mode routes for the landing page, `/login`, and `/account`
+- `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
+  components used only by that page live beside it
+  - `home/index.vue` — `/` (the landing page and its sections)
+  - `login/index.vue` — `/login`
+  - `account/index.vue` — `/account`
+- `src/App.vue` — app shell around the router view
+- `src/components/` — shared header, footer, and provider marks
 - `src/content.ts` — Japanese and English copy
 - `src/world.ts` — deterministic 32 × 32 chunk map and demo commits
 - `src/auth.ts` — session state and the `/api/auth/*` client

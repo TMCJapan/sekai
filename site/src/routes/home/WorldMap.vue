@@ -6,8 +6,8 @@ import {
   mapAt,
   terrainColor,
   WORLD_SIZE,
-} from "../world";
-import { useI18n } from "../i18n";
+} from "../../world";
+import { useI18n } from "../../i18n";
 
 const { t } = useI18n();
 
