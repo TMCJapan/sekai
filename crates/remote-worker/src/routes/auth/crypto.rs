@@ -32,6 +32,51 @@ pub fn pkce_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
+/// Uppercase consonants (RFC 8628 section 6.1): a dictated user code never
+/// spells a word and avoids vowel confusion.
+const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
+/// `20 * 12`: bytes at or above this are rejected so the modulo below stays
+/// uniform over the alphabet.
+const USER_CODE_BYTE_LIMIT: u8 = 240;
+
+/// One letter of a user code, or `None` for a rejected (biased) byte.
+fn user_code_letter(byte: u8) -> Option<char> {
+    (byte < USER_CODE_BYTE_LIMIT)
+        .then(|| char::from(USER_CODE_ALPHABET[usize::from(byte) % USER_CODE_ALPHABET.len()]))
+}
+
+/// A `XXXX-XXXX` pairing code for the device flow: shown in the terminal,
+/// approved in the browser. It is not a secret by itself - approval needs a
+/// signed-in session, and the token needs the CLI's device code.
+pub fn random_user_code() -> Result<String> {
+    let mut code = String::with_capacity(9);
+    while code.len() < 9 {
+        if code.len() == 4 {
+            code.push('-');
+            continue;
+        }
+        let mut byte = [0_u8; 1];
+        random_bytes(&mut byte)?;
+        if let Some(letter) = user_code_letter(byte[0]) {
+            code.push(letter);
+        }
+    }
+    Ok(code)
+}
+
+/// Whether `code` has the `XXXX-XXXX` shape over the user-code alphabet.
+/// Callers normalize case first; the shape check bounds unauthenticated
+/// input before it reaches a query.
+pub fn valid_user_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    bytes.len() == 9
+        && bytes[4] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || USER_CODE_ALPHABET.contains(byte))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +95,37 @@ mod tests {
             pkce_challenge("verifier"),
             "iMnq5o6zALKXGivsnlom_0F5_WYda32GHkxlV7mq7hQ"
         );
+    }
+
+    #[test]
+    fn user_code_letters_cover_the_alphabet_without_bias() {
+        // Every accepted byte maps into the consonant alphabet; the tail of
+        // the byte range is rejected so no letter is more likely.
+        for byte in 0..USER_CODE_BYTE_LIMIT {
+            let letter = user_code_letter(byte).unwrap();
+            assert!(USER_CODE_ALPHABET.contains(&(letter as u8)), "{byte}");
+        }
+        for byte in USER_CODE_BYTE_LIMIT..=u8::MAX {
+            assert_eq!(user_code_letter(byte), None, "{byte}");
+        }
+        // Each letter is hit exactly 12 times across the accepted range.
+        for letter in USER_CODE_ALPHABET {
+            let hits = (0..USER_CODE_BYTE_LIMIT)
+                .filter(|byte| user_code_letter(*byte) == Some(char::from(*letter)))
+                .count();
+            assert_eq!(hits, 12, "{}", char::from(*letter));
+        }
+    }
+
+    #[test]
+    fn validates_the_user_code_shape() {
+        assert!(valid_user_code("BCDF-GHJK"));
+        assert!(!valid_user_code("bcdf-ghjk")); // callers normalize case first
+        assert!(!valid_user_code("BCDFGHJK"));
+        assert!(!valid_user_code("BCDF-GHJKA"));
+        assert!(!valid_user_code("BCDF-GHJ"));
+        assert!(!valid_user_code("BCDF-GHJA")); // 'A' is a vowel, not in the alphabet
+        assert!(!valid_user_code("BCDF-GHJ1"));
+        assert!(!valid_user_code(""));
     }
 }

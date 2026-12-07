@@ -110,6 +110,53 @@ pub struct ErrorBody {
     pub error: &'static str,
 }
 
+/// `POST /api/auth/device/start` request body. The client label is shown on
+/// the approval page and recorded as the CLI session's user agent.
+#[derive(Debug, Deserialize)]
+pub struct DeviceStartRequest {
+    #[serde(default)]
+    pub client: Option<String>,
+}
+
+/// `POST /api/auth/device/start` response: the RFC 8628 device-flow grant
+/// parameters, camelCase like the rest of `/api/auth`. `expires_in` and
+/// `interval` are seconds.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStartResponse {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: i64,
+    pub interval: i64,
+}
+
+/// `POST /api/auth/device/approve` request body.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceApproveRequest {
+    pub user_code: String,
+}
+
+/// `POST /api/auth/device/token` request body.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceTokenRequest {
+    pub device_code: String,
+}
+
+/// `POST /api/auth/device/token` success: one fresh session for the CLI,
+/// revocable on the account page like any browser session.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceTokenResponse {
+    pub token: String,
+    #[serde(serialize_with = "serialize_iso")]
+    pub expires_at: i64,
+    pub user: User,
+}
+
 /// Presentation label for a provider id; never a security decision.
 pub fn provider_label(provider: &str) -> &'static str {
     match provider {
@@ -132,7 +179,9 @@ fn serialize_iso<S: Serializer>(millis: &i64, serializer: S) -> Result<S::Ok, S:
 /// Best-effort device labels for the account page; never a security
 /// decision. Order matters: a specific hint must precede the generic one
 /// its user agent also contains (Edge before Chrome, Android before Linux).
+/// A CLI session carries `sekai-cli/<version>` as its user agent.
 const BROWSER_HINTS: &[(&str, &str)] = &[
+    ("sekai-cli/", "sekai CLI"),
     ("Edg/", "Edge"),
     ("OPR/", "Opera"),
     ("Opera", "Opera"),
@@ -240,6 +289,64 @@ mod tests {
 
         assert_eq!(device_labels(None), (None, None));
         assert_eq!(device_labels(Some("curl/8.0")), (None, None));
+    }
+
+    #[test]
+    fn labels_cli_sessions() {
+        let (browser, os) = device_labels(Some("sekai-cli/0.1.0"));
+        assert_eq!(browser.as_deref(), Some("sekai CLI"));
+        assert_eq!(os, None);
+    }
+
+    #[test]
+    fn renders_the_device_start_response() {
+        let response = DeviceStartResponse {
+            device_code: "device".to_owned(),
+            user_code: "BCDF-GHJK".to_owned(),
+            verification_uri: "https://site.example/device".to_owned(),
+            verification_uri_complete: "https://site.example/device?user_code=BCDF-GHJK".to_owned(),
+            expires_in: 600,
+            interval: 5,
+        };
+        assert_eq!(
+            serde_json::to_string(&response).unwrap(),
+            r#"{"deviceCode":"device","userCode":"BCDF-GHJK","verificationUri":"https://site.example/device","verificationUriComplete":"https://site.example/device?user_code=BCDF-GHJK","expiresIn":600,"interval":5}"#
+        );
+    }
+
+    #[test]
+    fn reads_device_request_bodies() {
+        let start: DeviceStartRequest =
+            serde_json::from_str(r#"{"client":"sekai-cli/0.1.0"}"#).unwrap();
+        assert_eq!(start.client.as_deref(), Some("sekai-cli/0.1.0"));
+        let start: DeviceStartRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(start.client, None);
+
+        let approve: DeviceApproveRequest =
+            serde_json::from_str(r#"{"userCode":"BCDF-GHJK"}"#).unwrap();
+        assert_eq!(approve.user_code, "BCDF-GHJK");
+
+        let token: DeviceTokenRequest = serde_json::from_str(r#"{"deviceCode":"device"}"#).unwrap();
+        assert_eq!(token.device_code, "device");
+    }
+
+    #[test]
+    fn renders_the_device_token_response() {
+        let user: User = serde_json::from_str(&format!(
+            r#"{{"id":{ID_BYTES},"display_name":"topi","avatar_url":null,"created_at":0}}"#
+        ))
+        .unwrap();
+        let response = DeviceTokenResponse {
+            token: "session-token".to_owned(),
+            expires_at: 2000,
+            user,
+        };
+        assert_eq!(
+            serde_json::to_string(&response).unwrap(),
+            format!(
+                r#"{{"token":"session-token","expiresAt":"1970-01-01T00:00:02Z","user":{{"id":"{ID_STRING}","displayName":"topi","avatarUrl":null,"createdAt":"1970-01-01T00:00:00Z"}}}}"#
+            )
+        );
     }
 
     #[test]
