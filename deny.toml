@@ -11,7 +11,20 @@ unmaintained = "all"
 # `chrono` (unmaintained, not vulnerable) comes transitively via
 # worker <- sekai-remote-worker; it is a non-optional workers-rs dep.
 # Revisit once workers-rs drops it.
-ignore = ["RUSTSEC-2024-0436", "RUSTSEC-2024-0384", "RUSTSEC-2025-0057", "RUSTSEC-2026-0543"]
+# `zvariant`, `zbus_names`, and `zvariant_derive` (unmaintained, not
+# vulnerable) come transitively via zbus <- secret-service <- keyring's
+# async Secret Service backend, the pure-Rust Linux path for
+# sekai-credential-local. The crates were absorbed into zbus 6; revisit
+# once keyring moves to it.
+ignore = [
+  "RUSTSEC-2024-0436",
+  "RUSTSEC-2024-0384",
+  "RUSTSEC-2025-0057",
+  "RUSTSEC-2026-0543",
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
+]
 
 [sources]
 allow-git = ["https://github.com/TMCJapan/nanonbt", "https://github.com/launchbadge/sqlx"]
