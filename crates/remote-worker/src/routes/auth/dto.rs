@@ -179,7 +179,7 @@ fn serialize_iso<S: Serializer>(millis: &i64, serializer: S) -> Result<S::Ok, S:
 /// Best-effort device labels for the account page; never a security
 /// decision. Order matters: a specific hint must precede the generic one
 /// its user agent also contains (Edge before Chrome, Android before Linux).
-/// A CLI session carries `sekai-cli/<version>` as its user agent.
+/// A CLI session carries `sekai-cli/<version> (<os>)` as its user agent.
 const BROWSER_HINTS: &[(&str, &str)] = &[
     ("sekai-cli/", "sekai CLI"),
     ("Edg/", "Edge"),
@@ -194,13 +194,16 @@ const BROWSER_HINTS: &[(&str, &str)] = &[
 
 const OS_HINTS: &[(&str, &str)] = &[
     ("Windows NT", "Windows"),
+    ("Windows", "Windows"),
     ("Android", "Android"),
     ("iPhone", "iOS"),
     ("iPad", "iOS"),
     ("iPod", "iOS"),
+    ("iOS", "iOS"),
     ("CrOS", "ChromeOS"),
     ("Mac OS X", "macOS"),
     ("Macintosh", "macOS"),
+    ("macOS", "macOS"),
     ("Linux", "Linux"),
 ];
 
@@ -293,6 +296,19 @@ mod tests {
 
     #[test]
     fn labels_cli_sessions() {
+        let (browser, os) = device_labels(Some("sekai-cli/0.1.0 (Linux)"));
+        assert_eq!(browser.as_deref(), Some("sekai CLI"));
+        assert_eq!(os.as_deref(), Some("Linux"));
+
+        let (browser, os) = device_labels(Some("sekai-cli/0.1.0 (macOS)"));
+        assert_eq!(browser.as_deref(), Some("sekai CLI"));
+        assert_eq!(os.as_deref(), Some("macOS"));
+
+        let (browser, os) = device_labels(Some("sekai-cli/0.1.0 (Windows)"));
+        assert_eq!(browser.as_deref(), Some("sekai CLI"));
+        assert_eq!(os.as_deref(), Some("Windows"));
+
+        // Sessions created before the OS suffix still render the browser.
         let (browser, os) = device_labels(Some("sekai-cli/0.1.0"));
         assert_eq!(browser.as_deref(), Some("sekai CLI"));
         assert_eq!(os, None);

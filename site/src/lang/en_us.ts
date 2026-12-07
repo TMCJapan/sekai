@@ -141,6 +141,11 @@ export const copy: Dictionary = {
         description:
           "Manage the sign-in methods and active devices on your sekai account.",
       },
+      device: {
+        title: "Authorize the CLI — sekai",
+        description:
+          "Approve the one-time code shown in your terminal to connect the sekai CLI to your account.",
+      },
     },
     login: "Sign in",
     account: "Account",
@@ -188,8 +193,34 @@ export const copy: Dictionary = {
       link_requires_login: "Sign in before linking a sign-in method.",
       invalid_request: "The request could not be processed.",
       unauthorized: "Sign-in is required.",
+      not_found: "This code was not found. Check the code in your terminal.",
+      expired_token: "This sign-in expired. Start again from your terminal.",
+      already_approved: "This code was already approved by another account.",
       unknown: "Sign-in failed. Please try again.",
     },
+  },
+  device: {
+    heading: "Authorize the CLI",
+    lead: "Running `sekai auth login` in your terminal shows a one-time code. Approve that code here to connect the CLI to your account.",
+    codeLabel: "one-time code",
+    entryHeading: "Enter your code",
+    entryBody: "Enter the 8-letter code shown in your terminal.",
+    entryPlaceholder: "BCDF-GHJK",
+    entryAction: "Continue",
+    entryInvalid: "Enter the code as XXXX-XXXX (8 letters, no vowels).",
+    signInHeading: "Sign in to approve",
+    signInBody:
+      "Sign in with the account the CLI should use. You will return to this page afterwards.",
+    approveHeading: "Authorize this sign-in?",
+    approveBody: "This approves the CLI sign-in with this account.",
+    approveWarning:
+      "Only approve a login you started yourself in your terminal. If you did not start one, do not approve.",
+    approve: "Approve",
+    approving: "Approving...",
+    switchAccount: "Use a different account",
+    approvedHeading: "Approved",
+    approvedBody:
+      "Return to your terminal. The CLI completes the sign-in automatically.",
   },
   account: {
     eyebrow: "account",

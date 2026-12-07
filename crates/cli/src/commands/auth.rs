@@ -114,11 +114,24 @@ async fn login(remote: &Url, no_browser: bool, json: bool, style: Styler) -> any
     Ok(())
 }
 
+/// The client label shown on the approval page and stored as the session's
+/// user agent. The OS suffix lets the account page label the device like a
+/// browser session.
+fn client_label() -> String {
+    let os = match std::env::consts::OS {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        other => other,
+    };
+    format!("sekai-cli/{} ({os})", env!("CARGO_PKG_VERSION"))
+}
+
 /// Start the device flow. The client label becomes the session's device
 /// label on the account page.
 async fn start_flow(client: &reqwest::Client, remote: &Url) -> anyhow::Result<DeviceStart> {
     let request = DeviceStartRequest {
-        client: concat!("sekai-cli/", env!("CARGO_PKG_VERSION")),
+        client: &client_label(),
     };
     let response = client
         .post(endpoint(remote, "api/auth/device/start")?)
@@ -366,12 +379,22 @@ mod tests {
     #[test]
     fn renders_the_start_request() {
         let request = DeviceStartRequest {
-            client: "sekai-cli/0.1.0",
+            client: "sekai-cli/0.1.0 (Linux)",
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),
-            r#"{"client":"sekai-cli/0.1.0"}"#
+            r#"{"client":"sekai-cli/0.1.0 (Linux)"}"#
         );
+    }
+
+    #[test]
+    fn labels_the_client_with_the_os() {
+        let label = client_label();
+        assert!(
+            label.starts_with(concat!("sekai-cli/", env!("CARGO_PKG_VERSION"), " (")),
+            "{label}"
+        );
+        assert!(label.ends_with(')'), "{label}");
     }
 
     #[test]
@@ -444,9 +467,10 @@ mod tests {
             captured[0].request_line,
             "POST /api/auth/device/start HTTP/1.1"
         );
+        let client = client_label();
         assert_eq!(
             captured[0].body,
-            format!(r#"{{"client":"sekai-cli/{}"}}"#, env!("CARGO_PKG_VERSION"))
+            serde_json::to_string(&DeviceStartRequest { client: &client }).unwrap()
         );
         assert_eq!(
             captured[1].request_line,

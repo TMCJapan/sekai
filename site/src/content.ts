@@ -107,6 +107,7 @@ export interface Dictionary {
     meta: {
       login: { title: string; description: string };
       account: { title: string; description: string };
+      device: { title: string; description: string };
     };
     login: string;
     account: string;
@@ -128,6 +129,26 @@ export interface Dictionary {
     unavailable: string;
     linked: string;
     errors: Record<AuthErrorCode | "unknown", string>;
+  };
+  device: {
+    heading: string;
+    lead: string;
+    codeLabel: string;
+    entryHeading: string;
+    entryBody: string;
+    entryPlaceholder: string;
+    entryAction: string;
+    entryInvalid: string;
+    signInHeading: string;
+    signInBody: string;
+    approveHeading: string;
+    approveBody: string;
+    approveWarning: string;
+    approve: string;
+    approving: string;
+    switchAccount: string;
+    approvedHeading: string;
+    approvedBody: string;
   };
   account: {
     eyebrow: string;

@@ -160,7 +160,7 @@ curl http://localhost:8787/api/auth/session
 # {"user":null,"identities":[]}
 curl -X POST http://localhost:8787/api/auth/device/start \
   -H 'Content-Type: application/json' \
-  -d '{"client":"sekai-cli/0.1.0"}'
+  -d '{"client":"sekai-cli/0.1.0 (Linux)"}'
 # 200 {"deviceCode":"...","userCode":"BCDF-GHJK","verificationUri":"http://localhost:8787/device",...}
 ```
 

@@ -17,6 +17,9 @@ export const AUTH_ERROR = {
   linkRequiresLogin: "link_requires_login",
   invalidRequest: "invalid_request",
   unauthorized: "unauthorized",
+  notFound: "not_found",
+  expiredToken: "expired_token",
+  alreadyApproved: "already_approved",
 } as const;
 
 export type AuthErrorCode = (typeof AUTH_ERROR)[keyof typeof AUTH_ERROR];
