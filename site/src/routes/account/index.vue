@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { RouterLink, useRoute, useRouter } from "vue-router";
 import type { AuthErrorCode, AuthSessionSummary } from "../../api-types";
-import { AUTH_PROVIDERS, authStartUrl } from "../../api";
-import { AuthApiError, useAuth } from "../../auth";
+import { ApiError, AUTH_PROVIDERS, authStartUrl } from "../../api";
+import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
 import DiscordMark from "../../components/DiscordMark.vue";
 import GitHubMark from "../../components/GitHubMark.vue";
@@ -104,7 +104,7 @@ async function refreshSessions(): Promise<void> {
     sessions.value = await loadSessions();
     sessionsState.value = "ready";
   } catch (error) {
-    if (error instanceof AuthApiError && error.status === 401) {
+    if (error instanceof ApiError && error.status === 401) {
       await refresh();
       sessions.value = [];
       sessionsState.value = "idle";
@@ -231,6 +231,10 @@ async function signOut(): Promise<void> {
                 <dd>{{ user.id }}</dd>
               </div>
             </dl>
+
+            <RouterLink class="btn btn--solid auth-action" to="/new">
+              {{ t.account.createRepo }}
+            </RouterLink>
 
             <button
               class="btn btn--ghost auth-action"

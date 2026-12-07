@@ -11,7 +11,7 @@ import {
 import { useRoute } from "vue-router";
 import { copy, siteMeta, type Dictionary, type Locale } from "./content";
 
-type Page = "home" | "login" | "account";
+type Page = "home" | "login" | "account" | "new-repo";
 
 export interface I18n {
   locale: Ref<Locale>;
@@ -39,7 +39,9 @@ function applyDocumentLocale(locale: Locale, page: Page): void {
       ? dict.auth.meta.login
       : page === "account"
         ? dict.auth.meta.account
-        : siteMeta[locale];
+        : page === "new-repo"
+          ? dict.newRepo.meta
+          : siteMeta[locale];
   document.documentElement.lang = locale;
   document.title = meta.title;
   document
@@ -55,9 +57,12 @@ function applyDocumentLocale(locale: Locale, page: Page): void {
 
 export function createI18n(): I18n {
   const route = useRoute();
-  const page = computed<Page>(() =>
-    route.name === "login" || route.name === "account" ? route.name : "home",
-  );
+  const page = computed<Page>(() => {
+    const name = route.name;
+    return name === "login" || name === "account" || name === "new-repo"
+      ? name
+      : "home";
+  });
   const initial = storedLocale() ?? "ja";
   const locale = ref<Locale>(initial);
   const t = computed<Dictionary>(() => copy[locale.value]);

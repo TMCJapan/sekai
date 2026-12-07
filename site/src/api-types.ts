@@ -1,8 +1,10 @@
 /**
- * Wire types for `/api/auth`, implemented by `crates/remote-worker`.
+ * Wire types for `/api/auth` and `/v1/repos`, implemented by
+ * `crates/remote-worker`.
  *
  * Keep these in sync with the Rust DTOs in
- * `crates/remote-worker/src/routes/auth/dto.rs`.
+ * `crates/remote-worker/src/routes/auth/dto.rs` and
+ * `crates/remote-worker/src/routes/repos.rs`.
  */
 
 export const AUTH_ERROR = {
@@ -56,3 +58,29 @@ export interface AuthSessionResponse {
 export interface AuthSessionsResponse {
   sessions: AuthSessionSummary[];
 }
+
+export interface CreateRepositoryRequest {
+  organization: string;
+  name: string;
+  description?: string;
+}
+
+/**
+ * `POST /v1/repos` returns the stored record. `created` is false when the
+ * address already existed and the original record was left untouched.
+ */
+export interface RepositoryRecord {
+  organization: string;
+  name: string;
+  description: string | null;
+  created: boolean;
+}
+
+export const REPO_ERROR = {
+  badRequest: "bad_request",
+  invalidName: "invalid_name",
+  invalidDescription: "invalid_description",
+  storage: "storage_error",
+} as const;
+
+export type RepoErrorCode = (typeof REPO_ERROR)[keyof typeof REPO_ERROR];

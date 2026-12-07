@@ -1,5 +1,5 @@
 /**
- * Base URL for the account API served by `crates/remote-worker`.
+ * Base URL for the API served by `crates/remote-worker`.
  *
  * Empty by default: the site and worker share an origin (directly or through
  * a reverse proxy such as the Vite dev proxy). Set `VITE_API_BASE` when the
@@ -10,6 +10,54 @@ export const apiBase = configured.replace(/\/+$/, "");
 
 export function apiUrl(path: string): string {
   return `${apiBase}${path}`;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+
+  constructor(status: number, code: string | null) {
+    super(code ?? `http_${status}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function readErrorCode(response: Response): Promise<string | null> {
+  try {
+    const body = (await response.json()) as { error?: unknown; code?: unknown };
+    // `/api/auth` reports `error`; the `/v1` surface reports `code`.
+    if (typeof body.error === "string") {
+      return body.error;
+    }
+    if (typeof body.code === "string") {
+      return body.code;
+    }
+  } catch {
+    // Static previews return an HTML 404 rather than the API envelope.
+  }
+  return null;
+}
+
+export async function apiRequest<T>(
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("accept", "application/json");
+
+  const response = await fetch(apiUrl(path), {
+    ...init,
+    credentials: "include",
+    headers,
+  });
+
+  if (!response.ok) {
+    throw new ApiError(response.status, await readErrorCode(response));
+  }
+
+  return (await response.json()) as T;
 }
 
 export function authStartUrl(provider: string, mode?: "link"): string {

@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from "vue-router";
 import HomePage from "./routes/home/index.vue";
 import LoginPage from "./routes/login/index.vue";
 import AccountPage from "./routes/account/index.vue";
+import NewRepoPage from "./routes/new/index.vue";
 
 export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -9,6 +10,7 @@ export const router = createRouter({
     { path: "/", name: "home", component: HomePage },
     { path: "/login", name: "login", component: LoginPage },
     { path: "/account", name: "account", component: AccountPage },
+    { path: "/new", name: "new-repo", component: NewRepoPage },
     { path: "/:pathMatch(.*)*", redirect: { name: "home" } },
   ],
   scrollBehavior(to, _from, savedPosition) {
