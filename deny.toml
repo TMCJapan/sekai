@@ -1,5 +1,8 @@
 [advisories]
 version = 2
+# Check unmaintained advisories across the full graph, not just workspace
+# crates; known transitive offenders are listed in `ignore` below.
+unmaintained = "all"
 # `paste` (unmaintained, not vulnerable) comes transitively via
 # pulp <- nanocesu8 <- nanonbt. Revisit once upstream drops it.
 # `instant` (via parking_lot <- sled) and `fxhash` (via sled) are
