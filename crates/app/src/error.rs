@@ -52,6 +52,7 @@ pub(crate) fn revision_error(error: ResolveError<StorageError>) -> AppError {
         ResolveError::Meta(source) => AppError::Storage(source),
         other @ (ResolveError::UnknownCommit { .. }
         | ResolveError::UnknownRef { .. }
+        | ResolveError::AmbiguousRef { .. }
         | ResolveError::UnbornHead { .. }
         | ResolveError::UnknownRevision { .. }) => AppError::Revision(other),
     }
@@ -75,6 +76,8 @@ pub(crate) fn duplicate_region(
 pub enum NameKind {
     /// A branch.
     Branch,
+    /// A tag.
+    Tag,
     /// A named scope.
     Scope,
 }
@@ -84,6 +87,8 @@ pub enum NameKind {
 pub enum Lookup {
     /// A branch to delete.
     Branch,
+    /// A tag to delete.
+    Tag,
     /// A named scope.
     Scope,
 }
@@ -181,9 +186,11 @@ pub enum AppError {
     /// A revision could not be resolved to a commit.
     #[error("{0}")]
     Revision(sekai_storage::ResolveError<sekai_storage::StorageError>),
-    /// A branch or scope of that name already exists.
+    /// A branch, tag, or scope of that name already exists. Git words
+    /// each kind differently (git 2.53).
     #[error("{}", match .kind {
         NameKind::Branch => format!("a branch named '{name}' already exists"),
+        NameKind::Tag => format!("tag '{name}' already exists"),
         NameKind::Scope => format!("a scope named '{name}' already exists"),
     })]
     AlreadyExists {
@@ -192,10 +199,11 @@ pub enum AppError {
         /// The name.
         name: String,
     },
-    /// No branch or scope has that name. Git words the miss per command
-    /// (git 2.53).
+    /// No branch, tag, or scope has that name. Git words the miss per
+    /// command (git 2.53).
     #[error("{}", match .kind {
         Lookup::Branch => format!("branch '{name}' not found"),
+        Lookup::Tag => format!("tag '{name}' not found"),
         Lookup::Scope => format!("no scope named '{name}'"),
     })]
     NotFound {

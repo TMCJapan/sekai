@@ -381,18 +381,22 @@ part of the public ID. See
 
 ## Ref Objects
 
-Ref objects are the store's movable pointers to commits: named
-branches and remote-tracking refs. A ref names a commit and moves with
-the history it names; a branch a HEAD names before its first commit is
-_unborn_ and has no ref, as in Git. New commits land on `HEAD`, the HEAD
+Ref objects are the store's named pointers to commits: branches,
+lightweight tags, and remote-tracking refs. A ref names a commit, and a
+branch moves with the history it names; a branch a HEAD names before its
+first commit is _unborn_ and has no ref, as in Git. New commits land on `HEAD`, the HEAD
 of the worktree the store was opened from (below). A fresh store has no
 refs, and its HEAD names `main`, unborn. Remote-tracking refs mirror a
 remote's branches under `refs/remotes/<remote>/<name>`; a future ref sync
-updates them without touching local branches, as in Git.
+updates them without touching local branches, as in Git. A tag
+(`refs/tags/<name>`) is never a HEAD, so no commit moves it and it is
+never unborn; it keeps no reflog. Annotated tags are not modelled.
 
 The store keys refs by the full Git refname (`refs/heads/main`,
-`refs/remotes/origin/main`); commands and JSON show the short name
-(`main`, `origin/main`).
+`refs/tags/v1`, `refs/remotes/origin/main`). Human output shows the
+short name (`main`, `v1`, `origin/main`), and JSON the full refname. A
+branch and a tag may share a short name, so the store's ref errors name
+the full refname.
 
 A worktree is one world the store backs up. The store's own (main)
 worktree is the store root itself and stores no path, so it follows the
@@ -449,13 +453,17 @@ gitrevisions sekai adopts:
 |---|---|
 | `HEAD`, `@` | the commit of the opened worktree's HEAD |
 | `<64-char commit ID>` | that commit |
-| `<branch>`, `<remote>/<branch>` | the branch's or remote-tracking ref's commit |
+| `<refname>` | the commit of the one ref the name matches: a tag, a branch, or a remote-tracking ref (`v1`, `main`, `origin/main`), qualified as `tags/v1`, `heads/main`, `remotes/origin/main`, or a full refname |
 | `<start>~<n>`, `<start>~` | the `n`-th first-parent ancestor of one of the above (`~` is `~1`) |
 
 The grammar is checked when the command line is parsed (ADR-0013);
 `util::Revision` holds the result and `storage::graph::resolve_revision`
-resolves it against a store, trying a branch before a remote-tracking ref
-of the same short name, as Git does. `^`, `@{...}`, `:path`, and the other
+resolves it against a store. A name is looked up by the gitrevisions
+rules: as a full refname, under `refs/`, then as a tag, a branch, and a
+remote-tracking ref. A name more than one ref matches, such as a tag
+and a branch both named `main`, is an error naming every match; Git
+warns and takes the first (deviation), but a backup tool does not guess
+which snapshot is meant. `^`, `@{...}`, `:path`, and the other
 gitrevisions forms are refused; the history is linear, so `^<n>` adds
 nothing over `~`. Only one `~<n>` follows the starting point: Git chains
 steps (`HEAD~~` is `HEAD~2`), but with `~` the only step, a second one

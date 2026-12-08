@@ -73,8 +73,8 @@ pub enum Command {
     Checkout {
         /// World directory to rebuild in place.
         world: PathBuf,
-        /// Revision to restore: a commit ID, a branch, or `HEAD` / `@`,
-        /// optionally followed by one `~<n>` (see `log`).
+        /// Revision to restore: a commit ID, a branch, a tag, or `HEAD` /
+        /// `@`, optionally followed by one `~<n>` (see `log`).
         commit: Revision,
         /// Human or JSON rendering plus optional phase timings.
         #[command(flatten)]
@@ -135,6 +135,8 @@ pub enum Command {
     Restore(RestoreArgs),
     /// List, create, or delete branches.
     Branch(BranchArgs),
+    /// List, create, or delete lightweight tags.
+    Tag(TagArgs),
     /// Manage worktrees: the worlds a store backs up, each with its own HEAD.
     Worktree {
         #[command(subcommand)]
@@ -164,6 +166,7 @@ impl Command {
             Self::Diff(_) => "diff",
             Self::Restore(_) => "restore",
             Self::Branch(_) => "branch",
+            Self::Tag(_) => "tag",
             Self::Worktree { .. } => "worktree",
             Self::Config(_) => "config",
             Self::Repo { .. } => "repo",
@@ -183,6 +186,7 @@ impl Command {
             Self::Diff(args) => args.output.json,
             Self::Restore(args) => args.output.json,
             Self::Branch(args) => args.json,
+            Self::Tag(args) => args.json,
             Self::Worktree { action } => action.output_json(),
             Self::Config(args) => args.json,
             Self::Repo { action } => action.output_json(),
@@ -206,8 +210,8 @@ pub struct BranchArgs {
     #[arg(value_name = "NAME", value_parser = RefName::parse)]
     name: Option<RefName>,
     /// Revision the new branch starts at (default: HEAD's commit): a
-    /// commit ID, a branch, or `HEAD` / `@`, optionally followed by one
-    /// `~<n>` (see `log`).
+    /// commit ID, a branch, a tag, or `HEAD` / `@`, optionally followed
+    /// by one `~<n>` (see `log`).
     #[arg(requires = "name")]
     start: Option<Revision>,
     /// Delete branches whose commit HEAD's history holds.
@@ -316,6 +320,73 @@ pub enum BranchOperation<'a> {
         new: &'a RefName,
         force: bool,
     },
+}
+
+/// `tag`: list, create, or delete lightweight tags.
+///
+/// It lists every tag, creates one (`[-f] <name> [<commit>]`), or deletes
+/// some (`-d <tag>...`). Annotated tags and Git's listing filters are not
+/// adopted; filter with `grep`, or `jq` over `--json`. As in Git, `-f`
+/// goes only with creation.
+#[derive(Debug, clap::Args)]
+pub struct TagArgs {
+    /// Tag to create.
+    #[arg(value_name = "NAME", value_parser = RefName::parse)]
+    name: Option<RefName>,
+    /// Revision the new tag names (default: HEAD's commit): a commit ID,
+    /// a branch, a tag, or `HEAD` / `@`, optionally followed by one
+    /// `~<n>` (see `log`).
+    #[arg(value_name = "COMMIT", requires = "name")]
+    commit: Option<Revision>,
+    /// Delete tags.
+    #[arg(
+        short = 'd',
+        long,
+        value_name = "TAG",
+        num_args = 1..,
+        value_parser = RefName::parse,
+        conflicts_with = "name",
+    )]
+    delete: Vec<RefName>,
+    /// Create over an existing tag, moving it.
+    // clap drops `requires` when the required argument conflicts with a
+    // present one, so `-f -d` needs its own conflict to stay a usage error.
+    #[arg(short = 'f', long, requires = "name", conflicts_with = "delete")]
+    force: bool,
+    /// Emit output as JSON instead of human text. See docs/json.md.
+    #[arg(long)]
+    pub json: bool,
+}
+
+impl TagArgs {
+    /// What this invocation does. Total over every argument shape clap
+    /// accepts: `-d` excludes the create positionals, and `-f` needs them.
+    pub(crate) const fn operation(&self) -> TagOperation<'_> {
+        match (&self.name, self.delete.as_slice()) {
+            (Some(name), _) => TagOperation::Create {
+                name,
+                commit: self.commit.as_ref(),
+                force: self.force,
+            },
+            (None, []) => TagOperation::List,
+            (None, names) => TagOperation::Delete { names },
+        }
+    }
+}
+
+/// A `tag` run with its flags resolved.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TagOperation<'a> {
+    /// No tag named: `tag`.
+    List,
+    /// `[-f] <name> [<commit>]`.
+    Create {
+        name: &'a RefName,
+        commit: Option<&'a Revision>,
+        force: bool,
+    },
+    /// `-d <tag>...`.
+    Delete { names: &'a [RefName] },
 }
 
 /// Worktree operations (ADR-0038).
@@ -688,7 +759,7 @@ pub struct DiffArgs {
     /// World directory to compare against a commit (if specified).
     #[arg(long)]
     pub world: Option<PathBuf>,
-    /// Older revision (a commit ID, a branch, or `HEAD`, with optional
+    /// Older revision (a commit ID, a branch, a tag, or `HEAD`, with optional
     /// `~<n>`; when comparing commits and omitted, defaults to the lowest-ID
     /// parent of the newer side). With `--world`, the single commit to
     /// compare against (default: HEAD's commit).
@@ -757,8 +828,9 @@ pub enum DiffTarget<'a> {
 pub struct RestoreArgs {
     /// World directory to restore in place.
     pub(crate) world: PathBuf,
-    /// Restore source: a commit ID, a branch, or `HEAD` / `@`, optionally
-    /// followed by one `~<n>` (see `log`). Defaults to HEAD's commit.
+    /// Restore source: a commit ID, a branch, a tag, or `HEAD` / `@`,
+    /// optionally followed by one `~<n>` (see `log`). Defaults to HEAD's
+    /// commit.
     #[arg(long, short = 's', value_name = "REV")]
     pub source: Option<Revision>,
     /// Overlay mode: keep region files unknown to the source instead of
