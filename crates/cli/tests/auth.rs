@@ -1,8 +1,9 @@
-//! `sekai auth login` and `sekai auth status` run as a process against a
-//! local mock remote or an isolated credential file, so stdout, stderr, and
-//! the exit code are what a script sees. The login success path ends in the
-//! OS keyring and is covered by the command's unit tests against the
-//! in-memory fake; every remote flow here stops before the keyring.
+//! `sekai auth login`, `sekai auth status`, and `sekai auth logout` run as a
+//! process against a local mock remote or an isolated credential file, so
+//! stdout, stderr, and the exit code are what a script sees. The login
+//! success path ends in the OS keyring and is covered by the command's unit
+//! tests against the in-memory fake; every remote flow here stops before the
+//! keyring.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -155,12 +156,13 @@ fn usage_errors_exit_two() {
         // The remote is required.
         vec!["auth", "login"],
         vec!["auth", "status"],
+        vec!["auth", "logout"],
         // Only http(s) names a sekai API server.
         vec!["auth", "login", "--remote", "ftp://localhost"],
         vec!["auth", "login", "--remote", "not a url"],
         vec!["auth", "status", "--remote", "ftp://localhost"],
+        vec!["auth", "logout", "--remote", "ftp://localhost"],
         // Unknown operations stay usage errors.
-        vec!["auth", "logout", "--remote", "http://localhost:8787"],
         vec!["auth"],
     ] {
         let output = sekai(&args);
@@ -248,6 +250,76 @@ fn status_reports_an_expired_credential() {
     let error = envelope["error"].as_str().unwrap();
     assert!(error.contains("expired"), "{error}");
     assert!(error.contains("sekai auth login"), "{error}");
+}
+
+#[test]
+fn logout_removes_the_stored_credential() {
+    let config = tempfile::tempdir().unwrap();
+    let remote = unused_remote();
+    store_credential(config.path(), &remote, "topi", FUTURE_MS);
+    let key = credential_key(&remote);
+    let output = sekai_with_config(&["auth", "logout", "--remote", &remote], config.path());
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(&format!("Logged out of {key}")), "{stdout}");
+    assert!(output.stderr.is_empty(), "{stdout}");
+
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fallback_file(config.path())).unwrap()).unwrap();
+    assert!(stored.get(&key).is_none(), "{stored}");
+}
+
+#[test]
+fn logout_json_removes_the_stored_credential() {
+    let config = tempfile::tempdir().unwrap();
+    let remote = unused_remote();
+    store_credential(config.path(), &remote, "topi", FUTURE_MS);
+    let key = credential_key(&remote);
+    let output = sekai_with_config(
+        &["auth", "logout", "--remote", &remote, "--json"],
+        config.path(),
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["command"], "auth");
+    assert_eq!(envelope["status"], "ok");
+    assert_eq!(envelope["result"]["remote"].as_str(), Some(key.as_str()));
+
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fallback_file(config.path())).unwrap()).unwrap();
+    assert!(stored.get(&key).is_none(), "{stored}");
+}
+
+#[test]
+fn logout_without_a_credential_fails_with_an_error_envelope() {
+    let config = tempfile::tempdir().unwrap();
+    let remote = unused_remote();
+    let output = sekai_with_config(
+        &["auth", "logout", "--remote", &remote, "--json"],
+        config.path(),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["command"], "auth");
+    assert_eq!(envelope["status"], "error");
+    assert!(
+        envelope["error"]
+            .as_str()
+            .unwrap()
+            .contains("not logged in"),
+        "{}",
+        envelope["error"]
+    );
 }
 
 #[test]

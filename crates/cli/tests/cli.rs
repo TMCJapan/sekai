@@ -1456,9 +1456,10 @@ fn parses_auth_login() {
         vec!["sekai", "auth", "login", "--remote", "ftp://host"],
         vec!["sekai", "auth", "status"],
         vec!["sekai", "auth", "status", "--remote", "ftp://host"],
+        vec!["sekai", "auth", "logout"],
+        vec!["sekai", "auth", "logout", "--remote", "ftp://host"],
         // Unknown operations stay usage errors.
         vec!["sekai", "auth"],
-        vec!["sekai", "auth", "logout", "--remote", "http://h"],
     ] {
         assert!(
             Cli::try_parse_from(&args).is_err(),
@@ -1500,6 +1501,44 @@ fn parses_auth_status() {
         &cli.command,
         Command::Auth {
             action: AuthCommand::Status { json: false, .. }
+        }
+    ));
+    assert!(!cli.command.output_json());
+}
+
+#[test]
+fn parses_auth_logout() {
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "auth",
+        "logout",
+        "--remote",
+        "http://localhost:8787",
+        "--json",
+    ])
+    .expect("auth logout parses");
+    let Command::Auth {
+        action: AuthCommand::Logout { remote, json: true },
+    } = &cli.command
+    else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert_eq!(remote.as_str(), "http://localhost:8787/");
+    assert_eq!(cli.command.name(), "auth");
+    assert!(cli.command.output_json());
+
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "auth",
+        "logout",
+        "--remote",
+        "http://localhost:8787",
+    ])
+    .expect("auth logout parses without --json");
+    assert!(matches!(
+        &cli.command,
+        Command::Auth {
+            action: AuthCommand::Logout { json: false, .. }
         }
     ));
     assert!(!cli.command.output_json());

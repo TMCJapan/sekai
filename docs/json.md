@@ -27,7 +27,7 @@ carries the bare result only.
 | `tag` | tag array, written tag, or deleted tag array | n/a | no phases exist |
 | `worktree` | worktree array (`list`) or removal record (`remove`) | n/a | no phases exist |
 | `config` | entry record, key record, or entry array | n/a | no phases exist |
-| `auth` | login or status record | n/a | status reads the local credential store only |
+| `auth` | login, status, or logout record | n/a | status and logout read the local credential store only |
 | `repo` | record or repository array | n/a | no phases exist |
 
 Without `--timing`, `--json` emits the bare result. With `--timing`,
@@ -64,6 +64,10 @@ Change: the new `auth` command adds `login` and `status`. `login` returns
 the account and expiry the remote granted; `status` returns the locally
 stored credential, its expiry, and its storage backend. See the `auth`
 payload below.
+
+Change: `auth` gains `logout`, which removes the locally stored credential
+for a remote. The remote session is not revoked and stays valid until it
+expires or is revoked from the account page. See the `auth` payload below.
 
 Semantics change: a revision's name resolves to a tag as well as a
 branch or a remote-tracking ref, and may be qualified (`tags/v1`,
@@ -577,6 +581,17 @@ trailing slash. No stored credential or one whose `expires_at_ms` has
 passed is a runtime error envelope (exit 1) naming `sekai auth login`.
 `status` never contacts the remote, so it cannot detect a credential
 revoked server-side.
+
+Logout (`auth logout --remote <URL>`) removes the locally stored
+credential and returns the remote whose credential was removed:
+
+```jsonc
+{"remote": "http://localhost:8787"}
+```
+
+No stored credential is a runtime error envelope (exit 1). Like `status`,
+`logout` never contacts the remote, so the session stays valid there until
+it expires or is revoked from the account page.
 
 ### `repo`
 

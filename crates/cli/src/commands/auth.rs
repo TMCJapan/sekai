@@ -1,10 +1,12 @@
 //! `auth` execution: the device flow behind `auth login`, the local
-//! credential report behind `auth status`, and their output.
+//! credential report behind `auth status`, the removal behind `auth logout`,
+//! and their output.
 //!
 //! The CLI starts a flow, shows the one-time code, and polls while the user
 //! approves in the browser; the granted session credential is stored per
 //! remote base URL through `sekai-credential-local`. `auth status` reads the
-//! stored credential back without contacting the remote.
+//! stored credential back without contacting the remote, and `auth logout`
+//! removes it just as locally.
 
 use std::time::{Duration, Instant};
 
@@ -29,6 +31,7 @@ pub async fn run(action: &AuthCommand, style: Styler) -> anyhow::Result<()> {
             json,
         } => login(remote, *no_browser, *json, style).await,
         AuthCommand::Status { remote, json } => status(remote, *json, style).await,
+        AuthCommand::Logout { remote, json } => logout(remote, *json, style).await,
     }
 }
 
@@ -172,6 +175,33 @@ async fn status(remote: &Url, json: bool, style: Styler) -> anyhow::Result<()> {
                 style,
             )
         );
+    }
+    Ok(())
+}
+
+/// Remove the credential stored for `remote`. The keyring is synchronous,
+/// so the delete hops to a blocking thread for the same reason the save and
+/// the status read do. The remote session itself is not revoked: it stays
+/// valid until it expires or is revoked from the account page.
+async fn logout(remote: &Url, json: bool, style: Styler) -> anyhow::Result<()> {
+    let remote_name = sekai_credential_local::remote_key(remote);
+    let delete_remote = remote.clone();
+    let removed =
+        tokio::task::spawn_blocking(move || sekai_credential_local::delete(&delete_remote))
+            .await
+            .context("the credential delete task failed")?
+            .with_context(|| format!("failed to remove the credential for {remote_name}"))?;
+    if !removed {
+        bail!("not logged in to {remote_name}; nothing to log out");
+    }
+
+    if json {
+        let record = LogoutRecord {
+            remote: &remote_name,
+        };
+        println!("{}", envelope_ok("auth", &record)?);
+    } else {
+        println!("Logged out of {}", style.bold(&remote_name));
     }
     Ok(())
 }
@@ -403,6 +433,12 @@ struct StatusRecord<'a> {
     backend: &'a str,
 }
 
+/// The `auth logout` JSON payload: the remote whose credential was removed.
+#[derive(Serialize)]
+struct LogoutRecord<'a> {
+    remote: &'a str,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,6 +653,38 @@ mod tests {
             .to_string();
         assert!(err.contains("expired"), "{err}");
         assert!(err.contains("auth login"), "{err}");
+    }
+
+    #[test]
+    fn renders_the_logout_record() {
+        let record = LogoutRecord {
+            remote: "http://localhost:8787",
+        };
+        assert_eq!(
+            serde_json::to_string(&record).unwrap(),
+            r#"{"remote":"http://localhost:8787"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_removes_the_stored_credential() {
+        sekai_credential_local::testing::use_memory_store();
+        let remote = Url::parse("http://127.0.0.1:9204").unwrap();
+        sekai_credential_local::save(&remote, &live_credential()).unwrap();
+
+        logout(&remote, false, Styler::disabled()).await.unwrap();
+        assert_eq!(sekai_credential_local::load(&remote).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn logout_fails_without_a_credential() {
+        sekai_credential_local::testing::use_memory_store();
+        let remote = Url::parse("http://127.0.0.1:9205").unwrap();
+        let err = logout(&remote, false, Styler::disabled())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not logged in"), "{err}");
     }
 
     #[tokio::test]
