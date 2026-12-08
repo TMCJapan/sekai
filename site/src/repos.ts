@@ -1,0 +1,48 @@
+import { apiRequest } from "./api";
+import type { CreateRepositoryRequest, RepositoryRecord } from "./api-types";
+
+/** Address components share the name grammar from `sekai_util::RepoName`. */
+export const REPO_NAME_MAX_BYTES = 255;
+
+/** The worker's cap on a repository description, in UTF-8 bytes. */
+export const REPO_DESCRIPTION_MAX_BYTES = 1024;
+
+const REPO_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
+const encoder = new TextEncoder();
+
+export type RepoNameIssue = "empty" | "too-long" | "invalid" | "traversal";
+
+/**
+ * Mirror the server-side grammar so the form can report problems without a
+ * round trip. The server stays authoritative; this only improves feedback.
+ */
+export function repoNameIssue(value: string): RepoNameIssue | null {
+  if (value.length === 0) {
+    return "empty";
+  }
+  if (value.length > REPO_NAME_MAX_BYTES) {
+    return "too-long";
+  }
+  if (!REPO_NAME_PATTERN.test(value)) {
+    return "invalid";
+  }
+  if (value === "." || value === "..") {
+    return "traversal";
+  }
+  return null;
+}
+
+export function utf8Length(value: string): number {
+  return encoder.encode(value).length;
+}
+
+/** Create the repository; the endpoint is idempotent per address. */
+export async function createRepository(
+  input: CreateRepositoryRequest,
+): Promise<RepositoryRecord> {
+  return apiRequest<RepositoryRecord>("/v1/repos", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}

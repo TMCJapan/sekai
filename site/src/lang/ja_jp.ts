@@ -216,6 +216,73 @@ export const copy: Dictionary = {
     loading: "読み込み中…",
     noSessions: "ログイン中の端末はありません。",
     refresh: "再読み込み",
+    createRepo: "リポジトリを作成",
+  },
+  newRepo: {
+    meta: {
+      title: "リポジトリを作成 — sekai",
+      description:
+        "sekai にホストするリポジトリを organization/name のアドレスで作成します。",
+    },
+    eyebrow: "new repository",
+    heading: "リポジトリを作成",
+    lead: "ワールドのリモート保存先を、organization/name のアドレスで登録します。作成済みのアドレスを送信した場合は、既存のリポジトリがそのまま返ります。",
+    facts: [
+      {
+        title: "organization は名前空間",
+        body: "organization はアカウントではなく、リポジトリをまとめる名前空間です。同じ organization に複数のリポジトリを持てます。",
+      },
+      {
+        title: "同じアドレスは安全",
+        body: "同じ organization/name を送信しても、既存のリポジトリは変更されません。新規に作成されたかどうかが結果でわかります。",
+      },
+      {
+        title: "名前の文法",
+        body: "organization とリポジトリ名はそれぞれ 1〜255 バイトの英数字と . _ - で指定します。大文字と小文字は区別されます。",
+      },
+    ],
+    formLabel: "create repository",
+    formHeading: "ホストするリポジトリ",
+    formBody:
+      "organization/name のアドレスで登録します。説明は任意で、あとからリポジトリの用途を思い出せるように残せます。",
+    organization: "Organization",
+    organizationHint: "英数字と . _ - を使った 1〜255 バイト。",
+    name: "リポジトリ名",
+    nameHint: "organization 内で一意になる名前。",
+    description: "説明",
+    descriptionOptional: "任意",
+    descriptionHint: "リポジトリの用途などを残せます。",
+    descriptionCount: (used, max) =>
+      `${used.toLocaleString("en-US")} / ${max.toLocaleString("en-US")} バイト`,
+    previewLabel: "アドレス",
+    previewEmpty: "organization/name",
+    submit: "リポジトリを作成",
+    submitting: "作成中…",
+    createdTitle: "リポジトリを作成しました",
+    existingTitle: "リポジトリは既に存在します",
+    createdBody: "このアドレスでリポジトリを登録しました。",
+    existingBody:
+      "同じアドレスのリポジトリが登録済みです。既存の記録は変更されていません。",
+    createAnother: "続けて作成",
+    viewAccount: "アカウントに戻る",
+    loading: "読み込み中…",
+    signInFirst:
+      "リポジトリを作成するにはログインが必要です。ログインページに移動します。",
+    errors: {
+      required: "入力してください。",
+      invalidName:
+        "英数字と . _ - だけを使い、1〜255 バイトで入力してください。",
+      tooLong: (max) => `${max} バイト以内で入力してください。`,
+      descriptionTooLong: (max) =>
+        `説明は ${max} バイト以内で入力してください。`,
+      invalidDescription: "説明の長さを確認してください。",
+      invalidRequest:
+        "送信内容を処理できませんでした。入力内容を確認してください。",
+      storage:
+        "リポジトリを保存できませんでした。時間をおいて、もう一度お試しください。",
+      unauthorized: "ログインが必要です。ログインページに移動します。",
+      unknown: "リポジトリを作成できませんでした。もう一度お試しください。",
+    },
   },
 };
 

@@ -1,8 +1,8 @@
 # sekai site
 
-The site for sekai: a landing page plus `/login` and `/account`, built as a
-Vue 3 single-page app with [Vue Router](https://router.vuejs.org) and compiled
-by [Vize](https://vizejs.dev) through
+The site for sekai: a landing page plus `/login`, `/account`, and `/new`, built
+as a Vue 3 single-page app with [Vue Router](https://router.vuejs.org) and
+compiled by [Vize](https://vizejs.dev) through
 [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
 
 ## Requirements
@@ -27,7 +27,7 @@ bun run typecheck
 ```
 
 The static output is written to `site/dist/`. The site ships no server code:
-`/api/auth/*` is served by `crates/remote-worker`.
+`/api/auth/*` and `/v1/repos` are served by `crates/remote-worker`.
 
 Routes use HTML5 history mode and are defined in `src/router.ts`. The Worker
 deployment resolves unknown paths to `index.html` via
@@ -41,6 +41,10 @@ successful Discord or GitHub sign-in creates the account. `/account` lists the
 linked identities and every browser session, and can revoke them individually.
 Unlinked providers can be attached to the account from the same page.
 
+`/new` creates a hosted repository through `POST /v1/repos`. The page requires
+a signed-in session and redirects anonymous visitors to `/login` before showing
+the form.
+
 The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
 browser only receives an opaque session cookie; the database stores its SHA-256
 hash. See the worker README for the D1 schema, provider credentials, and
@@ -52,16 +56,17 @@ identities are never merged automatically by email.
 
 ### Origin layout
 
-By default the site calls `/api/auth/*` on its own origin:
+By default the site calls the API on its own origin:
 
-- In development, `bun run dev` serves the site and Vite proxies `/api` to the
-  worker on `http://127.0.0.1:8787`. The backend is not part of this directory:
-  its local D1 database, Discord/GitHub credentials, and `wrangler dev` setup
-  live in `crates/remote-worker/README.md`. Without the worker the pages render,
-  but sign-in reports that the authentication server is unavailable.
-- In production, route `/api/*` on the site's origin to the worker (for example
-  with a Cloudflare Worker route). Cookies stay same-origin and no CORS setup is
-  needed.
+- In development, `bun run dev` serves the site and Vite proxies `/api` and
+  `/v1` to the worker on `http://127.0.0.1:8787`. The backend is not part of
+  this directory: its local D1 database, Discord/GitHub credentials, and
+  `wrangler dev` setup live in `crates/remote-worker/README.md`. Without the
+  worker the pages render, but sign-in reports that the authentication server
+  is unavailable.
+- In production, route `/api/*` and `/v1/*` on the site's origin to the worker
+  (for example with a Cloudflare Worker route). Cookies stay same-origin and no
+  CORS setup is needed.
 - If the worker runs on another origin, set `VITE_API_BASE=https://api.example`
   at build time, set `SITE_ORIGIN` on the worker, and configure
   `AUTH_COOKIE_SAMESITE` as described in the worker README. Third-party cookie
@@ -73,7 +78,7 @@ VITE_API_BASE=https://api.example
 ```
 
 For deployment, `crates/remote-worker` serves `site/dist` as Worker static
-assets on the same origin as `/api/*`; its `[build]` step runs `bun run build`
+assets on the same origin as `/api/*` and `/v1/*`; its `[build]` step runs `bun run build`
 first. See the worker README for the deploy steps.
 
 ## Checks
@@ -99,18 +104,20 @@ run with `bunx -b`.
 ## Layout
 
 - `src/main.ts` — creates the app and installs the router
-- `src/router.ts` — history-mode routes for the landing page, `/login`, and `/account`
+- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, and `/new`
 - `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
   components used only by that page live beside it
   - `home/index.vue` — `/` (the landing page and its sections)
   - `login/index.vue` — `/login`
   - `account/index.vue` — `/account`
+  - `new/index.vue` — `/new`
 - `src/App.vue` — app shell around the router view
 - `src/components/` — shared header, footer, and provider marks
 - `src/content.ts` — Japanese and English copy
 - `src/world.ts` — deterministic 32 × 32 chunk map and demo commits
-- `src/auth.ts` — session state and the `/api/auth/*` client
-- `src/api.ts` — API base URL and OAuth start links
+- `src/auth.ts` — session state and the authenticated account operations
+- `src/repos.ts` — repository creation and client-side address validation
+- `src/api.ts` — API base URL, shared request helper, and OAuth start links
 - `src/api-types.ts` — wire types mirroring the Rust DTOs
 - `src/styles.css` — design tokens and shared primitives
 

@@ -157,6 +157,48 @@ export interface Dictionary {
     loading: string;
     noSessions: string;
     refresh: string;
+    createRepo: string;
+  };
+  newRepo: {
+    meta: { title: string; description: string };
+    eyebrow: string;
+    heading: string;
+    lead: string;
+    facts: AuthFact[];
+    formLabel: string;
+    formHeading: string;
+    formBody: string;
+    organization: string;
+    organizationHint: string;
+    name: string;
+    nameHint: string;
+    description: string;
+    descriptionOptional: string;
+    descriptionHint: string;
+    descriptionCount: (used: number, max: number) => string;
+    previewLabel: string;
+    previewEmpty: string;
+    submit: string;
+    submitting: string;
+    createdTitle: string;
+    existingTitle: string;
+    createdBody: string;
+    existingBody: string;
+    createAnother: string;
+    viewAccount: string;
+    loading: string;
+    signInFirst: string;
+    errors: {
+      required: string;
+      invalidName: string;
+      tooLong: (max: number) => string;
+      descriptionTooLong: (max: number) => string;
+      invalidDescription: string;
+      invalidRequest: string;
+      storage: string;
+      unauthorized: string;
+      unknown: string;
+    };
   };
 }
 

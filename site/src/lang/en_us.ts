@@ -221,6 +221,71 @@ export const copy: Dictionary = {
     loading: "Loading…",
     noSessions: "No devices are signed in.",
     refresh: "Reload",
+    createRepo: "Create repository",
+  },
+  newRepo: {
+    meta: {
+      title: "Create a repository — sekai",
+      description:
+        "Create a hosted sekai repository with an organization/name address.",
+    },
+    eyebrow: "new repository",
+    heading: "Create a repository",
+    lead: "Register a remote destination for your world under an organization/name address. Sending an existing address returns the stored repository unchanged.",
+    facts: [
+      {
+        title: "organization is a namespace",
+        body: "An organization is a namespace that groups repositories, not an account. One organization can hold any number of repositories.",
+      },
+      {
+        title: "Existing addresses are safe",
+        body: "Sending an organization/name that already exists leaves the stored repository untouched. The response reports whether it was created.",
+      },
+      {
+        title: "Name grammar",
+        body: "Each part is 1-255 bytes of ASCII letters, digits, and . _ -. Names are case-sensitive.",
+      },
+    ],
+    formLabel: "create repository",
+    formHeading: "Hosted repository",
+    formBody:
+      "Register the organization/name address. The description is optional and can record what the repository is for.",
+    organization: "Organization",
+    organizationHint: "1-255 bytes of letters, digits, and . _ -.",
+    name: "Repository name",
+    nameHint: "Unique within the organization.",
+    description: "Description",
+    descriptionOptional: "optional",
+    descriptionHint: "Record what the repository is for.",
+    descriptionCount: (used, max) =>
+      `${used.toLocaleString("en-US")} / ${max.toLocaleString("en-US")} bytes`,
+    previewLabel: "Address",
+    previewEmpty: "organization/name",
+    submit: "Create repository",
+    submitting: "Creating…",
+    createdTitle: "Repository created",
+    existingTitle: "Repository already exists",
+    createdBody: "The repository is now registered at this address.",
+    existingBody:
+      "A repository with this address is already registered. The stored record was left unchanged.",
+    createAnother: "Create another",
+    viewAccount: "Back to account",
+    loading: "Loading…",
+    signInFirst:
+      "Sign in before creating a repository. Redirecting to the sign-in page.",
+    errors: {
+      required: "Enter a value.",
+      invalidName:
+        "Use only letters, digits, and . _ -, between 1 and 255 bytes.",
+      tooLong: (max) => `Use at most ${max} bytes.`,
+      descriptionTooLong: (max) =>
+        `The description must be at most ${max} bytes.`,
+      invalidDescription: "Check the description length.",
+      invalidRequest: "The request could not be processed. Check the form.",
+      storage: "The repository could not be stored. Please try again later.",
+      unauthorized: "Sign-in is required. Redirecting to the sign-in page.",
+      unknown: "Could not create the repository. Please try again.",
+    },
   },
 };
 
