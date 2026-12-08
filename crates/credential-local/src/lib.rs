@@ -46,6 +46,16 @@ pub enum Backend {
     File,
 }
 
+/// A loaded credential plus the backend that served it, so `auth status`
+/// can report where the secret lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCredential {
+    /// The session credential.
+    pub credential: Credential,
+    /// The backend that served it.
+    pub backend: Backend,
+}
+
 /// Keyring, file, and decoding failures. Callers add the remote and
 /// operation context (the CLI wraps them in `anyhow`).
 #[derive(Debug, thiserror::Error)]
@@ -71,19 +81,25 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Store (or replace) the credential for `remote`, reporting whether the
 /// keyring or the fallback file accepted it.
 pub fn save(remote: &Url, credential: &Credential) -> Result<Backend> {
-    store::set(&entry_key(remote), credential)
+    store::set(&remote_key(remote), credential)
 }
 
 /// Read the credential for `remote`; `None` when nothing is stored. The
 /// keyring wins when both it and the fallback file have an entry.
 pub fn load(remote: &Url) -> Result<Option<Credential>> {
-    store::get(&entry_key(remote))
+    Ok(load_with_backend(remote)?.map(|stored| stored.credential))
+}
+
+/// Read the credential for `remote` together with the backend that served
+/// it; `None` when nothing is stored.
+pub fn load_with_backend(remote: &Url) -> Result<Option<StoredCredential>> {
+    store::get(&remote_key(remote))
 }
 
 /// Remove the credential for `remote` from both backends; `false` when
 /// neither had one.
 pub fn delete(remote: &Url) -> Result<bool> {
-    store::delete(&entry_key(remote))
+    store::delete(&remote_key(remote))
 }
 
 /// The path of the owner-only fallback file used when the OS keyring is
@@ -92,11 +108,12 @@ pub fn fallback_path() -> Result<PathBuf> {
     file::path()
 }
 
-/// The canonical keyring user name for a remote base URL: the normalized
-/// origin plus the path without trailing slashes. Query and fragment never
-/// identify a remote, and `http://h:80/`, `HTTP://h`, and `http://h/` must
-/// all name one entry.
-fn entry_key(remote: &Url) -> String {
+/// The canonical keyring user name for a remote base URL.
+///
+/// It is the normalized origin plus the path without trailing slashes.
+/// Query and fragment never identify a remote, and `http://h:80/`,
+/// `HTTP://h`, and `http://h/` must all name one entry.
+pub fn remote_key(remote: &Url) -> String {
     let mut key = remote.origin().ascii_serialization();
     key.push_str(remote.path().trim_end_matches('/'));
     key
@@ -130,16 +147,16 @@ mod tests {
             ("http://host/sekai///", "http://host/sekai"),
             ("https://host/sekai/?x=1#frag", "https://host/sekai"),
         ] {
-            assert_eq!(entry_key(&parse(url)), expected, "{url}");
+            assert_eq!(remote_key(&parse(url)), expected, "{url}");
         }
         // Different bases stay different entries.
         assert_ne!(
-            entry_key(&parse("http://host/sekai")),
-            entry_key(&parse("http://host/other"))
+            remote_key(&parse("http://host/sekai")),
+            remote_key(&parse("http://host/other"))
         );
         assert_ne!(
-            entry_key(&parse("http://host:8787")),
-            entry_key(&parse("http://host:8788"))
+            remote_key(&parse("http://host:8787")),
+            remote_key(&parse("http://host:8788"))
         );
     }
 
@@ -191,13 +208,25 @@ mod tests {
     }
 
     #[test]
+    fn load_reports_the_serving_backend() {
+        testing::use_memory_store();
+        let remote = parse("http://127.0.0.1:9005");
+        assert_eq!(load_with_backend(&remote).unwrap(), None);
+
+        save(&remote, &credential()).unwrap();
+        let stored = load_with_backend(&remote).unwrap().unwrap();
+        assert_eq!(stored.credential, credential());
+        assert_eq!(stored.backend, Backend::Keyring);
+    }
+
+    #[test]
     fn a_corrupt_stored_credential_fails_loudly() {
         testing::use_memory_store();
         let remote = parse("http://127.0.0.1:9004");
         testing::lock()
             .as_mut()
             .unwrap()
-            .insert(entry_key(&remote), "not json".to_owned());
+            .insert(remote_key(&remote), "not json".to_owned());
         assert!(matches!(load(&remote), Err(Error::Decode(_))));
     }
 }
