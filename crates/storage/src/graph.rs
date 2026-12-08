@@ -142,7 +142,38 @@ pub async fn commit_history<M: MetaStore>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Vec<Commit>, CommitError<M::Error>> {
-    let mut reached: BTreeSet<CommitId> = BTreeSet::from([commit]);
+    walk_history(meta, commit, BTreeSet::new()).await
+}
+
+/// The commits `include`'s history holds and `exclude`'s does not, in
+/// [`commit_history`]'s order: what `git log <exclude>..<include>`
+/// shows.
+///
+/// Git marks the excluded commits as its date-ordered walk goes, and a
+/// clock that ran backwards can keep it from marking one in time, so it
+/// may show a commit `exclude`'s history holds. Reading that whole
+/// history first rules this out, at the cost of one read of it.
+pub async fn commit_range<M: MetaStore>(
+    meta: &M,
+    include: CommitId,
+    exclude: CommitId,
+) -> Result<Vec<Commit>, CommitError<M::Error>> {
+    let mut hidden: BTreeSet<CommitId> =
+        commit_ancestors(meta, exclude).await?.into_iter().collect();
+    hidden.insert(exclude);
+    walk_history(meta, include, hidden).await
+}
+
+/// Walk `commit`'s history in [`commit_history`]'s order, never entering
+/// a commit of `hidden`.
+async fn walk_history<M: MetaStore>(
+    meta: &M,
+    commit: CommitId,
+    mut reached: BTreeSet<CommitId>,
+) -> Result<Vec<Commit>, CommitError<M::Error>> {
+    if !reached.insert(commit) {
+        return Ok(Vec::new());
+    }
     // Held in the order the walk reached them. A history runs only a
     // few lines side by side, so a scan for the newest tip beats a heap.
     let mut tips = Vec::from([lookup_record(meta, commit).await?]);
@@ -810,6 +841,60 @@ mod tests {
             history_ids(&meta, merge),
             [merge, first, second, side, root]
         );
+    }
+
+    fn range_ids(meta: &MemMeta, include: CommitId, exclude: CommitId) -> Vec<CommitId> {
+        block_on(commit_range(meta, include, exclude))
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect()
+    }
+
+    #[test]
+    fn a_range_leaves_out_the_excluded_history() {
+        let mut meta = MemMeta::default();
+        let root = block_on(meta.create_commit(100, &[])).unwrap();
+        let base = block_on(meta.create_commit(200, &[root])).unwrap();
+        let main = block_on(meta.create_commit(300, &[base])).unwrap();
+        let dev = block_on(meta.create_commit(400, &[base])).unwrap();
+        let tip = block_on(meta.create_commit(500, &[dev])).unwrap();
+        let stray = block_on(meta.create_commit(600, &[])).unwrap();
+
+        assert_eq!(range_ids(&meta, tip, main), [tip, dev]);
+        assert_eq!(range_ids(&meta, main, tip), [main]);
+        assert_eq!(range_ids(&meta, tip, base), [tip, dev]);
+        assert_eq!(range_ids(&meta, base, tip), [] as [CommitId; 0]);
+        assert_eq!(range_ids(&meta, tip, tip), [] as [CommitId; 0]);
+        // An unrelated exclusion leaves the whole history.
+        assert_eq!(range_ids(&meta, tip, stray), [tip, dev, base, root]);
+    }
+
+    #[test]
+    fn a_range_leaves_out_excluded_commits_a_skewed_clock_reaches_first() {
+        // `old` is behind `dev` in time but in `main`'s history: a
+        // date-ordered cut-off would reach it from `dev` before the
+        // exclusion walk from `main` marked it.
+        let mut meta = MemMeta::default();
+        let old = block_on(meta.create_commit(100, &[])).unwrap();
+        let mid = block_on(meta.create_commit(50, &[old])).unwrap();
+        let main = block_on(meta.create_commit(10, &[mid])).unwrap();
+        let dev = block_on(meta.create_commit(200, &[old])).unwrap();
+
+        assert_eq!(range_ids(&meta, dev, main), [dev]);
+    }
+
+    #[test]
+    fn a_range_needs_both_commits() {
+        let mut meta = MemMeta::default();
+        let root = block_on(meta.create_commit(100, &[])).unwrap();
+        let missing = CommitId([0xEE; 32]);
+        for (include, exclude) in [(root, missing), (missing, root)] {
+            assert_eq!(
+                block_on(commit_range(&meta, include, exclude)).unwrap_err(),
+                CommitError::UnknownCommit { id: missing }
+            );
+        }
     }
 
     #[test]

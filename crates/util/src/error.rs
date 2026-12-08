@@ -126,6 +126,8 @@ pub enum RevisionError {
     Name(RefNameError),
     /// What follows the starting point is not one `~<n>`.
     BadStep,
+    /// A range is not two revisions around one `..`.
+    BadRange,
 }
 
 impl fmt::Display for RevisionError {
@@ -134,6 +136,7 @@ impl fmt::Display for RevisionError {
             Self::Empty => write!(f, "revision has no starting point"),
             Self::Name(err) => write!(f, "not a commit ID or ref name: {err}"),
             Self::BadStep => write!(f, "expected one ~<n> after the starting point"),
+            Self::BadRange => write!(f, "expected one '..' between two revisions"),
         }
     }
 }

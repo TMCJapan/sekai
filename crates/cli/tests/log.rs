@@ -102,6 +102,26 @@ fn a_revision_starts_the_history_elsewhere() {
     assert_eq!(logged(&store, &["main"]), history);
 }
 
+#[test]
+fn a_range_leaves_out_the_excluded_history() {
+    let root = tempdir("log-range");
+    let (store, world) = init(root.path());
+    for _ in 0..3 {
+        commit(&store, &world);
+    }
+    let history = logged(&store, &[]);
+
+    assert_eq!(logged(&store, &["HEAD~2..HEAD~1"]), history[1..2]);
+    assert_eq!(logged(&store, &["HEAD~2.."]), history[..2]);
+    assert_eq!(
+        logged(&store, &[&format!("{}..", history[1])]),
+        history[..1]
+    );
+    assert_eq!(logged(&store, &["..HEAD~1"]), [] as [String; 0]);
+    // An empty range prints nothing and still succeeds.
+    assert_eq!(stdout(&sekai(&store, &["log", "HEAD.."])), "");
+}
+
 #[tokio::test]
 async fn other_branch_commits_stay_out_of_heads_history() {
     let root = tempdir("log-branches");
@@ -127,6 +147,8 @@ async fn other_branch_commits_stay_out_of_heads_history() {
     assert_eq!(logged(&store, &[]), main);
     assert_eq!(logged(&store, &["dev"]), dev);
     assert_eq!(logged(&link, &["main"]), main);
+    assert_eq!(logged(&store, &["main..dev"]), dev);
+    assert_eq!(logged(&link, &["..main"]), main);
 }
 
 #[test]
@@ -150,10 +172,12 @@ fn an_unborn_head_has_no_history() {
 }
 
 #[test]
-fn a_malformed_revision_is_a_usage_error() {
+fn a_malformed_range_is_a_usage_error() {
     let root = tempdir("log-malformed");
     let (store, _world) = init(root.path());
 
-    let (code, _) = failure(&sekai(&store, &["log", "a b"]));
-    assert_eq!(code, Some(2));
+    for range in ["a b", "main...dev", "a..b..c"] {
+        let (code, _) = failure(&sekai(&store, &["log", range]));
+        assert_eq!(code, Some(2), "{range}");
+    }
 }

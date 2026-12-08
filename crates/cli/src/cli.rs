@@ -4,7 +4,8 @@ use crate::style::ColorChoice;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use sekai_app::{
-    Area, ChunkCoord, Dimension, Rect, RefName, RegionKind, Revision, Scope, ScopeName,
+    Area, ChunkCoord, Dimension, Rect, RefName, RegionKind, Revision, RevisionRange, Scope,
+    ScopeName,
 };
 use sekai_storage_local::config::ConfigKey;
 use sekai_util::{RepoAddress, RepoName};
@@ -111,9 +112,11 @@ pub enum Command {
     /// Show the history of HEAD, or of a revision, newest first.
     Log {
         /// Revision whose history to show: a commit ID, a branch, a tag,
-        /// or `HEAD` / `@`, optionally followed by one `~<n>`.
-        #[arg(default_value = "HEAD")]
-        revision: Revision,
+        /// or `HEAD` / `@`, optionally followed by one `~<n>`. `<a>..<b>`
+        /// shows the commits `b`'s history holds and `a`'s does not; an
+        /// omitted side is HEAD.
+        #[arg(value_name = "REVISION_RANGE", default_value = "HEAD")]
+        range: RevisionRange,
         /// Emit commit list as JSON instead of human text.
         /// See docs/json.md.
         #[arg(long)]

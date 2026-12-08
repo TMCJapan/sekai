@@ -368,7 +368,9 @@ to the root by the generic graph reads (`sekai_storage::graph::commit_ancestors`
 / `commit_history`). Every parent must exist, and a parent listed twice
 is recorded once. `commit_history` walks in Git's default `log` order -
 newest first by creation time, a parent only after the child that reached
-it - and is what `log` shows.
+it - and is what `log` shows. `commit_range` is the same walk with one
+excluded history read in full first (`log <a>..<b>`), so a skewed clock
+never lets an excluded commit through.
 
 Commit IDs are content-addressed: a Blake3 digest over the canonical
 parents, creation time, and root snapshot hash. Observation metadata and
