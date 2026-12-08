@@ -18,6 +18,7 @@ const pages = [
   "new-repo",
   "new-organization",
   "device",
+  "organization",
 ] as const;
 
 type Page = (typeof pages)[number];
@@ -41,7 +42,11 @@ function storedLocale(): Locale | null {
   }
 }
 
-function applyDocumentLocale(locale: Locale, page: Page): void {
+function applyDocumentLocale(
+  locale: Locale,
+  page: Page,
+  organization: string,
+): void {
   const dict = copy[locale];
   const meta =
     page === "login"
@@ -54,7 +59,9 @@ function applyDocumentLocale(locale: Locale, page: Page): void {
             ? dict.newRepo.meta
             : page === "new-organization"
               ? dict.newOrg.meta
-              : siteMeta[locale];
+              : page === "organization"
+                ? dict.organization.meta(organization)
+                : siteMeta[locale];
   document.documentElement.lang = locale;
   document.title = meta.title;
   document
@@ -76,17 +83,23 @@ export function createI18n(): I18n {
       name === "account" ||
       name === "new-repo" ||
       name === "new-organization" ||
-      name === "device"
+      name === "device" ||
+      name === "organization"
       ? name
       : "home";
+  });
+  const organization = computed(() => {
+    const value = route.params.org;
+    return typeof value === "string" ? value : "";
   });
   const initial = storedLocale() ?? "ja";
   const locale = ref<Locale>(initial);
   const t = computed<Dictionary>(() => copy[locale.value]);
 
   watch(
-    [locale, page],
-    ([nextLocale, nextPage]) => applyDocumentLocale(nextLocale, nextPage),
+    [locale, page, organization],
+    ([nextLocale, nextPage, nextOrganization]) =>
+      applyDocumentLocale(nextLocale, nextPage, nextOrganization),
     { immediate: true },
   );
 

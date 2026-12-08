@@ -1,7 +1,8 @@
 # sekai site
 
-The site for sekai: a landing page plus `/login`, `/account`, `/new`, and
-`/organizations/new`, built as a Vue 3 single-page app with
+The site for sekai: a landing page plus `/login`, `/account`, `/new`,
+`/organizations/new`, and the public organization page at
+`/<organization-name>`, built as a Vue 3 single-page app with
 [Vue Router](https://router.vuejs.org) and compiled by [Vize](https://vizejs.dev)
 through [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
 
@@ -49,6 +50,12 @@ session and redirect anonymous visitors to `/login` before showing the form.
 The repository form's organization field is a selector populated from
 `GET /v1/organizations`, so only organizations the user belongs to are
 offered.
+
+`/<organization-name>` is public and needs no session. It loads the
+organization's repository list from `GET /v1/repos?organization=<name>`,
+its member list from `GET /v1/organizations/<name>/members`, and confirms
+the organization exists through `GET /v1/organizations/<name>`. An unknown
+name shows a not-found state instead of the empty sections.
 
 The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
 browser only receives an opaque session cookie; the database stores its SHA-256
@@ -109,7 +116,7 @@ run with `bunx -b`.
 ## Layout
 
 - `src/main.ts` — creates the app and installs the router
-- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, and `/organizations/new`
+- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, and `/<organization-name>`
 - `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
   components used only by that page live beside it
   - `home/index.vue` — `/` (the landing page and its sections)
@@ -117,13 +124,16 @@ run with `bunx -b`.
   - `account/index.vue` — `/account`
   - `new/index.vue` — `/new`
   - `new-organization/index.vue` — `/organizations/new`
+  - `organization/index.vue` — `/<organization-name>`
 - `src/App.vue` — app shell around the router view
 - `src/components/` — shared header, footer, and provider marks
 - `src/content.ts` — Japanese and English copy
 - `src/world.ts` — deterministic 32 × 32 chunk map and demo commits
 - `src/auth.ts` — session state and the authenticated account operations
-- `src/organizations.ts` — organization listing and creation
-- `src/repos.ts` — repository creation and client-side address validation
+- `src/organizations.ts` — organization listing, public detail and members,
+  and creation
+- `src/repos.ts` — repository listing, creation, and client-side address
+  validation
 - `src/api.ts` — API base URL, shared request helper, and OAuth start links
 - `src/api-types.ts` — wire types mirroring the Rust DTOs
 - `src/styles.css` — design tokens and shared primitives

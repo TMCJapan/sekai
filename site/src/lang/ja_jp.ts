@@ -385,6 +385,32 @@ export const copy: Dictionary = {
       unknown: "organization を作成できませんでした。もう一度お試しください。",
     },
   },
+  organization: {
+    meta: (name) => ({
+      title: `${name} — sekai`,
+      description: `${name} のリポジトリとメンバーの一覧。`,
+    }),
+    eyebrow: "organization",
+    loading: "リポジトリとメンバーを読み込み中…",
+    notFoundLabel: "404 / organization",
+    notFoundTitle: "organization が見つかりません",
+    notFoundBody: (name) =>
+      `「${name}」という organization は、このホストに存在しません。`,
+    backHome: "ホームに戻る",
+    errorLabel: "organization",
+    errorTitle: "organization を読み込めませんでした",
+    errorBody:
+      "リポジトリとメンバーの一覧を取得できませんでした。時間をおいて、もう一度お試しください。",
+    retry: "再読み込み",
+    repositories: "リポジトリ",
+    members: "メンバー",
+    summary: (repositories, members) =>
+      `${repositories.toLocaleString("en-US")} リポジトリ / ${members.toLocaleString("en-US")} メンバー`,
+    noRepositories: "リポジトリはまだありません。",
+    noMembers: "メンバーはまだいません。",
+    noDescription: "説明はありません。",
+    member: "メンバー",
+  },
 };
 
 export const siteMeta = {

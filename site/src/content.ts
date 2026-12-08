@@ -261,6 +261,26 @@ export interface Dictionary {
       unknown: string;
     };
   };
+  organization: {
+    meta: (name: string) => { title: string; description: string };
+    eyebrow: string;
+    loading: string;
+    notFoundLabel: string;
+    notFoundTitle: string;
+    notFoundBody: (name: string) => string;
+    backHome: string;
+    errorLabel: string;
+    errorTitle: string;
+    errorBody: string;
+    retry: string;
+    repositories: string;
+    members: string;
+    summary: (repositories: number, members: number) => string;
+    noRepositories: string;
+    noMembers: string;
+    noDescription: string;
+    member: string;
+  };
 }
 
 export const repoUrl = "https://github.com/tmcjapan/sekai";
