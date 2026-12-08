@@ -11,7 +11,9 @@
 //!
 //! `/api/auth` backs the static site's account pages. Account state lives in
 //! the same D1 database through the `DB` binding; the site itself ships no
-//! server code.
+//! server code. Non-browser clients authenticate with an additional session
+//! token minted over a browser session and verified as a bearer at
+//! `GET /v1/auth/me` (ADR-0045).
 //!
 //! Layout: this file is the fetch entry point and the CORS boundary;
 //! `origin` holds the allow-list behind it. `routes` holds the route map

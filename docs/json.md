@@ -27,6 +27,7 @@ carries the bare result only.
 | `worktree` | worktree array (`list`) or removal record (`remove`) | n/a | no phases exist |
 | `config` | entry record, key record, or entry array | n/a | no phases exist |
 | `repo` | record or repository array | n/a | no phases exist |
+| `auth` | login result or logout record | n/a | no phases exist |
 
 Without `--timing`, `--json` emits the bare result. With `--timing`,
 the report that would be a bare array (`diff`) is promoted to an object
@@ -44,7 +45,7 @@ Every invocation prints exactly one JSON object to stdout:
 {"command": "<name>", "status": "error", "error": "<full context chain>"}
 ```
 
-`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `worktree`, `config`, `repo`.
+`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `worktree`, `config`, `repo`, `auth`.
 The error string is the full anyhow context chain (outermost message
 first, then `Caused by:` lines), JSON-escaped.
 
@@ -70,6 +71,12 @@ See the `branch` payload below.
 Semantics change: `branch` lists an unborn branch only from the worktree
 whose HEAD names it. A linked worktree no longer lists the main
 worktree's unborn `main`. The payload shape is unchanged.
+
+Change (ADR-0045): the `auth` command is added. `command` gains the value
+`auth`; its payloads are the login result and the logout record below.
+Tokens are read from stdin, stored in the store's config, and never
+appear in output. Existing commands are unchanged; `repo create` and
+`repo list` attach a stored bearer when the store has one for the remote.
 
 Change (ADR-0043): the `repo` command gains `list`. Its payload is an
 array of repository summaries; `create` keeps its existing record
@@ -552,7 +559,41 @@ every organization when `user.name` is unset (ADR-0043). Like `create`,
 a remote rejection is a runtime error envelope and malformed arguments
 are usage errors (exit 2). The remote worker returns stored repositories
 in address order, optionally filtered by organization (ADR-0043,
-ADR-0044).
+ADR-0044). When the store exists, both commands attach the bearer token
+saved in its `config.toml` for that remote; an explicit address run
+without a store stays unauthenticated.
+
+### `auth`
+
+Login (`auth login --with-token --remote <URL>`) reads one token from
+standard input, verifies it with the remote, stores it, and returns the
+account it belongs to:
+
+```jsonc
+{"remote": "http://localhost:8787",
+ "user": {"id": "user-id", "display_name": "Alice", "avatar_url": null}}
+```
+
+`remote` is the base URL without a trailing slash. `user` is the
+`/v1/auth/me` payload unchanged. The token itself never appears in
+output, errors, or logs. `--with-token` is required until interactive
+sign-in lands; a missing flag is a runtime error (exit 1). An empty or
+malformed stdin token and a rejected token are runtime errors (exit 1);
+a missing `--remote` or a non-http(s) URL is a usage error (exit 2).
+Credentials are store-scoped: login and logout open the store named by
+`--store` (default `.sekai`) and fail with exit 1 when it has not been
+initialized. The token lives in `<store>/config.toml` under
+`[credentials."<remote>"]` and is never listed by `sekai config`.
+
+Logout (`auth logout --remote <URL>`) removes the credential from the
+store config:
+
+```jsonc
+{"remote": "http://localhost:8787"}
+```
+
+It is a runtime error when no credential is stored. Logout is local
+only; revoke the session itself from the remote's account API.
 
 ## Compatibility promise
 

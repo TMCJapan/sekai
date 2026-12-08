@@ -94,6 +94,20 @@ pub struct SessionsResponse {
     pub sessions: Vec<SessionSummary>,
 }
 
+/// `POST /api/auth/sessions`: the only response that carries the plaintext
+/// session token.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCreated {
+    /// Canonical UUID string of the 16-byte `sessions.id`.
+    pub id: Uuid,
+    pub token: String,
+    #[serde(serialize_with = "serialize_iso")]
+    pub created_at: i64,
+    #[serde(serialize_with = "serialize_iso")]
+    pub expires_at: i64,
+}
+
 /// `POST /api/auth/logout` and the per-session revoke response. `current`
 /// tells the client whether it just revoked its own session.
 #[derive(Debug, Serialize)]
@@ -277,6 +291,22 @@ mod tests {
             })
             .unwrap(),
             r#"{"ok":true,"current":false}"#
+        );
+    }
+
+    #[test]
+    fn serializes_created_session() {
+        let created = SessionCreated {
+            id: Uuid::from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+            token: "session-token-secret".to_owned(),
+            created_at: 1_700_000_000_000,
+            expires_at: 1_702_592_000_000,
+        };
+        assert_eq!(
+            serde_json::to_string(&created).unwrap(),
+            format!(
+                r#"{{"id":"{ID_STRING}","token":"session-token-secret","createdAt":"2023-11-14T22:13:20Z","expiresAt":"2023-12-14T22:13:20Z"}}"#
+            )
         );
     }
 }

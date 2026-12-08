@@ -148,6 +148,11 @@ pub enum Command {
         #[command(subcommand)]
         action: RepoCommand,
     },
+    /// Authenticate with a sekai remote (ADR-0045).
+    Auth {
+        #[command(subcommand)]
+        action: AuthCommand,
+    },
 }
 
 impl Command {
@@ -167,6 +172,7 @@ impl Command {
             Self::Worktree { .. } => "worktree",
             Self::Config(_) => "config",
             Self::Repo { .. } => "repo",
+            Self::Auth { .. } => "auth",
         }
     }
 
@@ -186,6 +192,7 @@ impl Command {
             Self::Worktree { action } => action.output_json(),
             Self::Config(args) => args.json,
             Self::Repo { action } => action.output_json(),
+            Self::Auth { action } => action.output_json(),
         }
     }
 }
@@ -595,6 +602,47 @@ impl RepoCommand {
     pub const fn output_json(&self) -> bool {
         match self {
             Self::Create { json, .. } | Self::List { json, .. } => *json,
+        }
+    }
+}
+
+/// Remote authentication operations (ADR-0045).
+///
+/// Credentials live in the store's `config.toml`, so every operation here
+/// opens the store named by `--store`. Only the non-interactive flow exists
+/// so far; tokens are minted by the remote's account page and piped in.
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Store a bearer token for a remote (like `gh auth login --with-token`).
+    Login {
+        /// Read the token from standard input. Required today because the
+        /// interactive sign-in flow is not implemented yet.
+        #[arg(long)]
+        with_token: bool,
+        /// Base URL of the sekai remote, e.g. `http://localhost:8787`.
+        #[arg(long, value_name = "URL", value_parser = parse_remote_url)]
+        remote: Url,
+        /// Emit output as JSON instead of human text. See docs/json.md.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget the stored token for a remote. The token stays valid on the
+    /// server until it is revoked from the account page.
+    Logout {
+        /// Base URL of the sekai remote, e.g. `http://localhost:8787`.
+        #[arg(long, value_name = "URL", value_parser = parse_remote_url)]
+        remote: Url,
+        /// Emit output as JSON instead of human text. See docs/json.md.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+impl AuthCommand {
+    /// Whether the operation runs in JSON mode (`--json`).
+    pub const fn output_json(&self) -> bool {
+        match self {
+            Self::Login { json, .. } | Self::Logout { json, .. } => *json,
         }
     }
 }

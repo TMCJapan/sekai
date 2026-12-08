@@ -30,8 +30,9 @@ against the same `DB` database (`migrations/0002_auth.sql`):
 | ------ | ------------------------------ | ----------------------------------------- |
 | GET    | `/api/auth/session`            | Current user and linked identities        |
 | POST   | `/api/auth/logout`             | Revoke this browser's session             |
-| GET    | `/api/auth/sessions`           | Sessions signed in to the account         |
-| DELETE | `/api/auth/sessions/:id`       | Revoke one session (including this one)   |
+| GET    | `/api/auth/sessions`           | Every session for the account             |
+| POST   | `/api/auth/sessions`           | Mint an additional session token          |
+| DELETE | `/api/auth/sessions/:id`       | Revoke one session                        |
 | GET    | `/api/auth/:provider/start`    | Begin sign-in; `?mode=link` links instead |
 | GET    | `/api/auth/:provider/callback` | OAuth callback                            |
 
