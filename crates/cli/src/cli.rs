@@ -108,8 +108,12 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = OnMissingFile::SiblingFirst)]
         on_missing_file: OnMissingFile,
     },
-    /// List recorded commits, oldest first.
+    /// Show the history of HEAD, or of a revision, newest first.
     Log {
+        /// Revision whose history to show: a commit ID, a branch, a tag,
+        /// or `HEAD` / `@`, optionally followed by one `~<n>`.
+        #[arg(default_value = "HEAD")]
+        revision: Revision,
         /// Emit commit list as JSON instead of human text.
         /// See docs/json.md.
         #[arg(long)]

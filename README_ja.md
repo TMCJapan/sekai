@@ -33,7 +33,7 @@ sekai commit ./world
 # ワールドに変更を加えずに、コミットで何が記録されるかをプレビュー
 sekai status ./world
 
-# コミットの一覧を表示
+# HEAD の履歴を新しい順に表示
 sekai log
 
 

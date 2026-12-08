@@ -421,6 +421,47 @@ async fn an_explicit_start_works_while_head_is_unborn() {
     assert_eq!(instance.current_commit_id().await.unwrap(), None);
 }
 
+async fn history(instance: &Instance, raw: &str) -> Result<Vec<CommitId>, AppError> {
+    let commits = instance.commit_history(&revision(raw).unwrap()).await?;
+    Ok(commits.iter().map(|commit| commit.id).collect())
+}
+
+#[tokio::test]
+async fn history_follows_the_named_commit_only() {
+    let root = tempdir();
+    let (mut instance, first, tip) = store_with_history(root.path()).await;
+    // A newer root no ref names: it is in the store but in no history.
+    let stray = instance
+        .store_mut()
+        .meta_mut()
+        .create_commit(3_000, &[])
+        .await
+        .unwrap();
+    instance
+        .create_branch(name("dev"), Some(&revision("HEAD~1").unwrap()), false)
+        .await
+        .unwrap();
+
+    assert_eq!(history(&instance, "HEAD").await.unwrap(), [tip, first]);
+    assert_eq!(history(&instance, "dev").await.unwrap(), [first]);
+    assert_eq!(
+        history(&instance, &stray.to_string()).await.unwrap(),
+        [stray]
+    );
+}
+
+#[tokio::test]
+async fn an_unborn_head_has_no_history() {
+    let root = tempdir();
+    let instance = fixtures::init(root.path().join("store")).await.unwrap();
+    assert_err(
+        history(&instance, "HEAD").await,
+        &AppError::Revision(ResolveError::UnbornHead {
+            branch: main_branch(),
+        }),
+    );
+}
+
 /// Register a linked worktree at `<root>/<label>.sekai` whose HEAD is `head`.
 async fn add_worktree(
     instance: &Instance,

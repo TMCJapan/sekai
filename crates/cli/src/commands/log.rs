@@ -2,13 +2,20 @@
 
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
+use sekai_app::Revision;
 use sekai_storage_local::LocalStore;
 use serde::Serialize;
 use std::fmt::Write as _;
 
-pub async fn run(store: &str, json: bool, stat: bool, style: Styler) -> anyhow::Result<()> {
+pub async fn run(
+    store: &str,
+    revision: &Revision,
+    json: bool,
+    stat: bool,
+    style: Styler,
+) -> anyhow::Result<()> {
     let instance = sekai_app::SekaiInstance::<LocalStore>::open(store).await?;
-    let commits = instance.list_commits().await?;
+    let commits = instance.commit_history(revision).await?;
     let mut stats = Vec::new();
     if stat {
         for commit in &commits {
@@ -23,10 +30,6 @@ pub async fn run(store: &str, json: bool, stat: bool, style: Styler) -> anyhow::
                 &log_payload(&commits, stat.then_some(stats.as_slice()))
             )?
         );
-        return Ok(());
-    }
-    if commits.is_empty() {
-        eprintln!("no commits found in store");
         return Ok(());
     }
     for (index, commit) in commits.iter().enumerate() {

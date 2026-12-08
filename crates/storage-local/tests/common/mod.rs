@@ -333,8 +333,9 @@ where
     assert!(walked[1].is_root());
 
     // A merge commit continues two histories at once. The parents are
-    // recorded in canonical (ascending hash) order, and the walk reports
-    // the direct parents first, in that order.
+    // recorded in canonical (ascending hash) order, and the ancestor walk
+    // reports the direct parents first, in that order. The history comes
+    // newest first instead.
     let merge = meta.create_commit(6_500, &[other, second]).await.unwrap();
     let mut direct = vec![second, other];
     direct.sort();
@@ -342,9 +343,7 @@ where
     let mut ancestors = direct.clone();
     ancestors.push(first);
     assert_eq!(commit_ancestors(meta, merge).await.unwrap(), ancestors);
-    let mut history = vec![merge];
-    history.extend(direct);
-    history.push(first);
+    let history = vec![merge, other, second, first];
     assert_eq!(
         commit_history(meta, merge)
             .await

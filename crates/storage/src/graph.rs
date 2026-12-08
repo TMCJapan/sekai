@@ -7,6 +7,7 @@
 use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 use core::fmt;
 
 use sekai_util::{Commit, CommitId, Ref, RefName, Revision, RevisionBase, worktree::HeadState};
@@ -124,34 +125,41 @@ pub async fn is_ancestor<M: MetaStore>(
     Ok(false)
 }
 
-/// The history of `commit`: the commit itself followed by its
-/// ancestors, nearest first.
+/// The history of `commit` in `git log` order: the commit itself, then
+/// its ancestors, newest first.
 ///
-/// One walk reads the whole history: a record carries the parents the
-/// walk follows. Every ancestor must have a record - a missing one is a
-/// broken history, not a shorter history.
+/// The walk is Git's default revision walk. It keeps the tip of each
+/// line of history it has reached and takes the newest tip each time;
+/// a commit's parents become tips only once the commit has come out.
+/// Tips of one creation time come out in the order the walk reached
+/// them, and a parent whose clock reads newer than its child's still
+/// follows the child that reached it. Parents are stored sorted by ID,
+/// so the walk reaches a merge's parents in ascending ID order.
+///
+/// Every ancestor must have a record - a missing one is a broken
+/// history, not a shorter history.
 pub async fn commit_history<M: MetaStore>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Vec<Commit>, CommitError<M::Error>> {
+    let mut reached: BTreeSet<CommitId> = BTreeSet::from([commit]);
+    // Held in the order the walk reached them. A history runs only a
+    // few lines side by side, so a scan for the newest tip beats a heap.
+    let mut tips = Vec::from([lookup_record(meta, commit).await?]);
     let mut out = Vec::new();
-    let mut seen: BTreeSet<CommitId> = BTreeSet::new();
-    let mut level: BTreeSet<CommitId> = BTreeSet::from([commit]);
-    while !level.is_empty() {
-        let mut next: BTreeSet<CommitId> = BTreeSet::new();
-        for id in level {
-            if !seen.insert(id) {
-                continue;
+    while let Some(newest) = tips
+        .iter()
+        .enumerate()
+        .min_by_key(|&(index, tip)| (Reverse(tip.created_at_ms), index))
+        .map(|(index, _)| index)
+    {
+        let record = tips.remove(newest);
+        for &parent in &record.parents {
+            if reached.insert(parent) {
+                tips.push(lookup_record(meta, parent).await?);
             }
-            let record = lookup_record(meta, id).await?;
-            for parent in &record.parents {
-                if !seen.contains(parent) {
-                    next.insert(*parent);
-                }
-            }
-            out.push(record);
         }
-        level = next;
+        out.push(record);
     }
     Ok(out)
 }
@@ -762,6 +770,56 @@ mod tests {
         );
         assert_eq!(walked[0].parents, [second]);
         assert!(walked[2].is_root());
+    }
+
+    fn history_ids(meta: &MemMeta, commit: CommitId) -> Vec<CommitId> {
+        block_on(commit_history(meta, commit))
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect()
+    }
+
+    #[test]
+    fn history_comes_newest_first_across_branches() {
+        let mut meta = MemMeta::default();
+        let root = block_on(meta.create_commit(100, &[])).unwrap();
+        let left = block_on(meta.create_commit(200, &[root])).unwrap();
+        let right = block_on(meta.create_commit(300, &[root])).unwrap();
+        let merge = block_on(meta.create_commit(400, &[left, right])).unwrap();
+
+        assert_eq!(history_ids(&meta, merge), [merge, right, left, root]);
+    }
+
+    #[test]
+    fn history_keeps_walk_order_among_equal_times() {
+        let mut meta = MemMeta::default();
+        let root = block_on(meta.create_commit(100, &[])).unwrap();
+        let mid = block_on(meta.create_commit(100, &[root])).unwrap();
+        let top = block_on(meta.create_commit(100, &[mid])).unwrap();
+        assert_eq!(history_ids(&meta, top), [top, mid, root]);
+
+        // Both parents of the merge share a time, so they come in the
+        // order the walk reached them: ascending ID.
+        let side = block_on(meta.create_commit(150, &[root])).unwrap();
+        let a = block_on(meta.create_commit(200, &[root])).unwrap();
+        let b = block_on(meta.create_commit(200, &[side])).unwrap();
+        let merge = block_on(meta.create_commit(300, &[a, b])).unwrap();
+        let (first, second) = if a < b { (a, b) } else { (b, a) };
+        assert_eq!(
+            history_ids(&meta, merge),
+            [merge, first, second, side, root]
+        );
+    }
+
+    #[test]
+    fn a_parent_with_a_newer_clock_still_follows_its_child() {
+        let mut meta = MemMeta::default();
+        let root = block_on(meta.create_commit(300, &[])).unwrap();
+        let child = block_on(meta.create_commit(100, &[root])).unwrap();
+        let top = block_on(meta.create_commit(200, &[child])).unwrap();
+
+        assert_eq!(history_ids(&meta, top), [top, child, root]);
     }
 
     #[test]
