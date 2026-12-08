@@ -77,7 +77,8 @@ restore's pathspec, it requires a selection (`--in`, `--region`, or
 output contract.
 
 > [!Note]
-> If you want to make a full secondary backup of all your commits and storage, 
+> If you want to make a full secondary backup of all your commits and storage,
+> simply copy or archive the entire directory specified by `--store` to an external location.
 
 `sekai` never touches the server process; save coordination belongs to the
 caller. 
