@@ -43,7 +43,7 @@ jobs:
       # After Bun on purpose: Vize loads `vite.config.ts` through Node's module
       # hooks (22.15+), which `bunx -b` cannot provide. Node must win the PATH.
       - name: Setup Node.js
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: "22"
 
