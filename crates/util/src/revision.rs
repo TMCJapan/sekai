@@ -77,6 +77,72 @@ impl Revision {
     }
 }
 
+/// A `log` argument: the history of one revision, or with
+/// `<exclude>..<include>` the commits `include`'s history holds and
+/// `exclude`'s does not. An omitted side of `..` is `HEAD`, as in Git.
+///
+/// Git's `^<rev>`, `...`, and several starting points are not adopted
+/// (deviation): one range with at most one excluded side covers the
+/// history views sekai has. A ref name may start with `.`, but not as
+/// the include side: `a...b` would then split into `a..` and `.b`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevisionRange {
+    /// The history of one revision.
+    Single(Revision),
+    /// `<exclude>..<include>`.
+    Between {
+        /// The revision whose history the range leaves out.
+        exclude: Revision,
+        /// The revision whose history the range shows.
+        include: Revision,
+    },
+}
+
+impl RevisionRange {
+    /// Check `text` against the range grammar.
+    pub fn parse(text: &str) -> Result<Self, RevisionError> {
+        match text.split_once("..") {
+            // A ref name never holds `..`, so a second one is malformed. A
+            // leading `.` is a legal ref spelling, but `a...b` splits into
+            // `a..` and `.b`, so it is rejected rather than misread.
+            Some((_, include)) if include.contains("..") || include.starts_with('.') => {
+                Err(RevisionError::BadRange)
+            }
+            Some((exclude, include)) => Ok(Self::Between {
+                exclude: range_side(exclude)?,
+                include: range_side(include)?,
+            }),
+            None => Revision::parse(text).map(Self::Single),
+        }
+    }
+}
+
+fn range_side(side: &str) -> Result<Revision, RevisionError> {
+    if side.is_empty() {
+        Ok(Revision::head())
+    } else {
+        Revision::parse(side)
+    }
+}
+
+/// An omitted side is written out as `HEAD`.
+impl fmt::Display for RevisionRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Single(revision) => write!(f, "{revision}"),
+            Self::Between { exclude, include } => write!(f, "{exclude}..{include}"),
+        }
+    }
+}
+
+impl FromStr for RevisionRange {
+    type Err = RevisionError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text)
+    }
+}
+
 fn parse_base(base: &str) -> Result<RevisionBase, RevisionError> {
     if base.is_empty() {
         return Err(RevisionError::Empty);
@@ -131,6 +197,7 @@ impl FromStr for Revision {
 mod tests {
     use super::*;
     use crate::error::RefNameError;
+    use alloc::string::ToString;
 
     fn name(raw: &str) -> RefName {
         RefName::parse(raw).unwrap()
@@ -193,6 +260,61 @@ mod tests {
             ),
         ] {
             assert_eq!(Revision::parse(text), Err(err), "{text:?}");
+        }
+    }
+
+    fn revision(text: &str) -> Revision {
+        Revision::parse(text).unwrap()
+    }
+
+    fn between(exclude: &str, include: &str) -> RevisionRange {
+        RevisionRange::Between {
+            exclude: revision(exclude),
+            include: revision(include),
+        }
+    }
+
+    #[test]
+    fn parses_ranges_with_head_for_an_omitted_side() {
+        for (text, range) in [
+            ("main", RevisionRange::Single(revision("main"))),
+            ("HEAD~2", RevisionRange::Single(revision("HEAD~2"))),
+            ("main..dev", between("main", "dev")),
+            ("v1..HEAD~1", between("v1", "HEAD~1")),
+            ("main..", between("main", "HEAD")),
+            ("..dev", between("HEAD", "dev")),
+            ("..", between("HEAD", "HEAD")),
+            ("a.b..c.d", between("a.b", "c.d")),
+        ] {
+            assert_eq!(RevisionRange::parse(text), Ok(range), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn displays_ranges_with_head_written_out() {
+        for (text, shown) in [
+            ("@~1", "@~1"),
+            ("main..dev", "main..dev"),
+            ("main..", "main..HEAD"),
+            ("..", "HEAD..HEAD"),
+        ] {
+            assert_eq!(RevisionRange::parse(text).unwrap().to_string(), shown);
+        }
+    }
+
+    #[test]
+    fn refuses_ranges_that_are_not_adopted() {
+        for (text, err) in [
+            ("main...dev", RevisionError::BadRange),
+            ("main...", RevisionError::BadRange),
+            ("main...hidden", RevisionError::BadRange),
+            ("a..b..c", RevisionError::BadRange),
+            ("^main", RevisionError::Name(RefNameError::BadChar('^'))),
+            ("main~x..dev", RevisionError::BadStep),
+            ("main..a b", RevisionError::Name(RefNameError::BadChar(' '))),
+            ("", RevisionError::Empty),
+        ] {
+            assert_eq!(RevisionRange::parse(text), Err(err), "{text:?}");
         }
     }
 }

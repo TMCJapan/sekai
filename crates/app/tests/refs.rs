@@ -8,7 +8,7 @@ use fixtures::chunk_nbt;
 use fixtures::Instance;
 use sekai_app::{
     AppError, CommitId, CommitRef, DEFAULT_REF_NAME, Head, HeadState, ListedBranch, Lookup,
-    NameKind, Ref, RefName, RefOperation, RenamedBranch, Revision, RevisionError,
+    NameKind, Ref, RefName, RefOperation, RenamedBranch, Revision, RevisionError, RevisionRange,
 };
 use sekai_storage::{MetaStore as _, ResolveError, SekaiStore as _, StorageError};
 use sekai_world_local::HostWorldTree;
@@ -422,7 +422,8 @@ async fn an_explicit_start_works_while_head_is_unborn() {
 }
 
 async fn history(instance: &Instance, raw: &str) -> Result<Vec<CommitId>, AppError> {
-    let commits = instance.commit_history(&revision(raw).unwrap()).await?;
+    let range = RevisionRange::parse(raw).unwrap();
+    let commits = instance.commit_history(&range).await?;
     Ok(commits.iter().map(|commit| commit.id).collect())
 }
 
@@ -451,15 +452,47 @@ async fn history_follows_the_named_commit_only() {
 }
 
 #[tokio::test]
+async fn a_range_takes_head_for_an_omitted_side() {
+    let root = tempdir();
+    let (mut instance, _, tip) = store_with_history(root.path()).await;
+    instance
+        .create_branch(name("dev"), Some(&revision("HEAD~1").unwrap()), false)
+        .await
+        .unwrap();
+
+    assert_eq!(history(&instance, "dev..").await.unwrap(), [tip]);
+    assert_eq!(history(&instance, "dev..HEAD").await.unwrap(), [tip]);
+    assert_eq!(
+        history(&instance, "..dev").await.unwrap(),
+        [] as [CommitId; 0]
+    );
+    assert_eq!(history(&instance, "HEAD~1..main").await.unwrap(), [tip]);
+    assert_eq!(history(&instance, "..").await.unwrap(), [] as [CommitId; 0]);
+    assert_eq!(
+        history(&instance, "nope..").await.unwrap_err().to_string(),
+        "unknown ref: nope"
+    );
+}
+
+#[tokio::test]
 async fn an_unborn_head_has_no_history() {
     let root = tempdir();
-    let instance = fixtures::init(root.path().join("store")).await.unwrap();
-    assert_err(
-        history(&instance, "HEAD").await,
-        &AppError::Revision(ResolveError::UnbornHead {
-            branch: main_branch(),
-        }),
-    );
+    let mut instance = fixtures::init(root.path().join("store")).await.unwrap();
+    let unborn = AppError::Revision(ResolveError::UnbornHead {
+        branch: main_branch(),
+    });
+    assert_err(history(&instance, "HEAD").await, &unborn);
+
+    // Either side of a range that reads HEAD fails the same way, even
+    // when the other side names a commit.
+    let commit = instance
+        .store_mut()
+        .meta_mut()
+        .create_commit(1_000, &[])
+        .await
+        .unwrap();
+    assert_err(history(&instance, &format!("{commit}..")).await, &unborn);
+    assert_err(history(&instance, &format!("..{commit}")).await, &unborn);
 }
 
 /// Register a linked worktree at `<root>/<label>.sekai` whose HEAD is `head`.

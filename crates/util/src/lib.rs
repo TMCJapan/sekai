@@ -35,6 +35,6 @@ pub use refs::{CommitRef, DEFAULT_REF_NAME, Ref, RefKind, RefName};
 pub use region::{ApplyOutcome, CommitEntry, RegionFingerprint, RegionKey};
 pub use region_kind::{RegionKind, UnknownRegionKind};
 pub use repo::{RepoAddress, RepoName};
-pub use revision::{Revision, RevisionBase};
+pub use revision::{Revision, RevisionBase, RevisionRange};
 pub use scope::{Area, Rect, Scope};
 pub use tree::{DimHash, RegionHash, RootHash};
