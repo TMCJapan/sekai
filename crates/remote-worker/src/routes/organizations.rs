@@ -40,6 +40,20 @@ JOIN organization_members m ON m.organization_id = o.id
 WHERE m.user_id = ?1
 ORDER BY o.name";
 
+/// Resolve one organization by its public name. The detail response reuses
+/// [`OrganizationRow`], so the query selects the same shape.
+const SELECT_ORGANIZATION: &str = "SELECT name FROM organizations WHERE name = ?1";
+
+/// Public member profiles of one organization: only the display name and
+/// avatar the site already presents, never account ids or provider details.
+const SELECT_MEMBERS: &str = "\
+SELECT u.display_name, u.avatar_url
+FROM organization_members m
+JOIN users u ON u.id = m.user_id
+JOIN organizations o ON o.id = m.organization_id
+WHERE o.name = ?1
+ORDER BY u.display_name, u.id";
+
 /// `POST /v1/organizations` request body.
 #[derive(Deserialize)]
 struct CreateOrganization {
@@ -65,6 +79,14 @@ struct OrganizationRow {
 struct IdRow {
     #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
     id: Uuid,
+}
+
+/// One public member of an organization, as shown on the organization page.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct MemberRow {
+    display_name: String,
+    avatar_url: Option<String>,
 }
 
 /// List the organizations the signed-in user belongs to, in name order.
@@ -95,6 +117,74 @@ async fn list_organizations(
         .await
         .map_err(storage_error)?
         .results::<OrganizationRow>()
+        .map_err(storage_error)
+}
+
+/// `GET /v1/organizations/:name`: public organization detail. A missing name
+/// answers 404 so the site can tell an unknown organization from one that has
+/// no repositories or members yet.
+pub async fn detail(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    console_log!("GET /v1/organizations/{name}");
+    match find_organization(&db, &name).await {
+        Ok(Some(organization)) => Response::from_json(&organization),
+        Ok(None) => organization_not_found(&name).respond(404),
+        Err(err) => err.respond(500),
+    }
+}
+
+/// `GET /v1/organizations/:name/members`: public member profiles, in display
+/// name order. The organization is resolved first so an empty list stays a
+/// valid answer only for an existing organization.
+pub async fn members(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    console_log!("GET /v1/organizations/{name}/members");
+    match find_organization(&db, &name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return organization_not_found(&name).respond(404),
+        Err(err) => return err.respond(500),
+    }
+    match list_members(&db, &name).await {
+        Ok(members) => Response::from_json(&members),
+        Err(err) => err.respond(500),
+    }
+}
+
+async fn find_organization(
+    db: &worker::D1Database,
+    name: &str,
+) -> std::result::Result<Option<OrganizationRow>, ApiError> {
+    db.prepare(SELECT_ORGANIZATION)
+        .bind_refs(&[D1Type::Text(name)])
+        .map_err(storage_error)?
+        .first(None)
+        .await
+        .map_err(storage_error)
+}
+
+async fn list_members(
+    db: &worker::D1Database,
+    name: &str,
+) -> std::result::Result<Vec<MemberRow>, ApiError> {
+    db.prepare(SELECT_MEMBERS)
+        .bind_refs(&[D1Type::Text(name)])
+        .map_err(storage_error)?
+        .all()
+        .await
+        .map_err(storage_error)?
+        .results::<MemberRow>()
         .map_err(storage_error)
 }
 
@@ -192,6 +282,13 @@ fn unauthorized() -> ApiError {
     }
 }
 
+fn organization_not_found(name: &str) -> ApiError {
+    ApiError {
+        code: "organization_not_found",
+        message: format!("organization {name:?} does not exist"),
+    }
+}
+
 fn storage_error(err: impl std::fmt::Display) -> ApiError {
     console_error!("organization storage failed: {err}");
     ApiError {
@@ -238,6 +335,26 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&rows).unwrap(),
             r#"[{"name":"my-org"},{"name":"other"}]"#
+        );
+    }
+
+    #[test]
+    fn reads_and_renders_member_rows() {
+        let member: MemberRow =
+            serde_json::from_str(r#"{"display_name":"topi","avatar_url":null}"#).unwrap();
+        assert_eq!(member.display_name, "topi");
+        assert_eq!(member.avatar_url, None);
+
+        let members = vec![
+            member,
+            MemberRow {
+                display_name: "other".to_owned(),
+                avatar_url: Some("https://example.com/avatar.png".to_owned()),
+            },
+        ];
+        assert_eq!(
+            serde_json::to_string(&members).unwrap(),
+            r#"[{"displayName":"topi","avatarUrl":null},{"displayName":"other","avatarUrl":"https://example.com/avatar.png"}]"#
         );
     }
 
@@ -358,5 +475,68 @@ mod tests {
             .map(|row| row.try_get::<String, _>("name").unwrap())
             .collect();
         assert_eq!(names, ["alpha", "zeta"]);
+    }
+
+    #[tokio::test]
+    async fn finds_an_organization_by_name() {
+        let pool = test_support::pool().await;
+        test_support::seed_organization(&pool, &Uuid::now_v7(), "my-org").await;
+
+        let found: Option<String> = sqlx::query_scalar(SELECT_ORGANIZATION)
+            .bind("my-org")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert_eq!(found.as_deref(), Some("my-org"));
+
+        let missing: Option<String> = sqlx::query_scalar(SELECT_ORGANIZATION)
+            .bind("other")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+    }
+
+    #[tokio::test]
+    async fn lists_members_of_one_organization_in_name_order() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        let other_organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        test_support::seed_organization(&pool, &other_organization_id, "other-org").await;
+
+        let topi = Uuid::now_v7();
+        let alice = Uuid::now_v7();
+        let outsider = Uuid::now_v7();
+        test_support::seed_user(&pool, &topi, "topi").await;
+        test_support::seed_user(&pool, &alice, "alice").await;
+        test_support::seed_user(&pool, &outsider, "outsider").await;
+
+        for (organization, user) in [
+            (&organization_id, &topi),
+            (&organization_id, &alice),
+            (&other_organization_id, &outsider),
+        ] {
+            sqlx::query(
+                "INSERT INTO organization_members (organization_id, user_id)
+                 VALUES (?, ?)",
+            )
+            .bind(organization.as_bytes().to_vec())
+            .bind(user.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let rows = sqlx::query(SELECT_MEMBERS)
+            .bind("my-org")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let names: Vec<String> = rows
+            .iter()
+            .map(|row| row.try_get::<String, _>("display_name").unwrap())
+            .collect();
+        assert_eq!(names, ["alice", "topi"]);
     }
 }
