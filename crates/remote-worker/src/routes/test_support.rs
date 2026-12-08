@@ -1,0 +1,57 @@
+//! Shared native-SQLite setup for the route SQL tests.
+//!
+//! D1 is SQLite, so applying the deployed migrations verbatim exercises the
+//! real tables, constraints, and indexes without the Workers runtime.
+
+use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use uuid::Uuid;
+
+const MIGRATIONS: &[&str] = &[
+    include_str!("../../migrations/0001_repositories.sql"),
+    include_str!("../../migrations/0002_auth.sql"),
+    include_str!("../../migrations/0003_organization_members.sql"),
+];
+
+pub(crate) async fn empty_pool() -> SqlitePool {
+    // One connection keeps the whole test on a single in-memory database.
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    // D1 enforces foreign keys; enable the same behavior here.
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool
+}
+
+pub(crate) async fn pool() -> SqlitePool {
+    let pool = empty_pool().await;
+    for &migration in MIGRATIONS {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    pool
+}
+
+pub(crate) async fn seed_user(pool: &SqlitePool, id: &Uuid, name: &str) {
+    sqlx::query(
+        "INSERT INTO users (id, display_name, avatar_url, created_at, updated_at)
+         VALUES (?, ?, NULL, 1, 1)",
+    )
+    .bind(id.as_bytes().to_vec())
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+pub(crate) async fn seed_organization(pool: &SqlitePool, id: &Uuid, name: &str) {
+    sqlx::query("INSERT INTO organizations (id, name) VALUES (?, ?)")
+        .bind(id.as_bytes().to_vec())
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+}

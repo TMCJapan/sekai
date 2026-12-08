@@ -4,16 +4,21 @@
 //! registry bound as `DB` (ADR-0044). Every repository gets an immutable
 //! UUID v7 primary key, stored as a 16-byte BLOB and kept internal, so a
 //! future rename or transfer can change the `organization/name` address
-//! without changing its identity. Re-creating an existing repository is
-//! idempotent and reports `created: false`; listing reads the registry in
-//! address order.
+//! without changing its identity. The owning organization is also keyed by
+//! its immutable id, while the wire keeps its name: the signed-in user must
+//! belong to the organization before a repository can be created in it.
+//! Re-creating an existing repository is idempotent and reports
+//! `created: false`; listing reads the registry in address order.
 
 use sekai_util::RepoName;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use worker::{D1Type, Env, Request, Response, Result, RouteContext, console_error, console_log};
+use worker::{
+    D1Database, D1Type, Env, Request, Response, Result, RouteContext, console_error, console_log,
+};
 
 use super::DB_BINDING;
+use super::auth;
 use crate::error::ApiError;
 use crate::origin::AllowedOrigin;
 
@@ -24,23 +29,35 @@ const INSERT_REPO: &str = "\
 INSERT INTO repositories (id, organization, name, description)
 VALUES (?1, ?2, ?3, ?4)
 ON CONFLICT (organization, name) DO NOTHING
-RETURNING organization, name, description";
+RETURNING id";
 
 const SELECT_REPO: &str = "\
-SELECT organization, name, description
-FROM repositories
-WHERE organization = ?1 AND name = ?2";
+SELECT o.name AS organization, r.name, r.description
+FROM repositories r
+JOIN organizations o ON o.id = r.organization
+WHERE r.organization = ?1 AND r.name = ?2";
 
 const SELECT_REPOS: &str = "\
-SELECT organization, name, description
-FROM repositories
-ORDER BY organization, name";
+SELECT o.name AS organization, r.name, r.description
+FROM repositories r
+JOIN organizations o ON o.id = r.organization
+ORDER BY o.name, r.name";
 
 const SELECT_REPOS_BY_ORGANIZATION: &str = "\
-SELECT organization, name, description
-FROM repositories
-WHERE organization = ?1
-ORDER BY organization, name";
+SELECT o.name AS organization, r.name, r.description
+FROM repositories r
+JOIN organizations o ON o.id = r.organization
+WHERE o.name = ?1
+ORDER BY o.name, r.name";
+
+/// Resolve an organization the user belongs to by its wire name.
+const SELECT_MEMBER_ORGANIZATION: &str = "\
+SELECT o.id
+FROM organizations o
+JOIN organization_members m ON m.organization_id = o.id
+WHERE o.name = ?1 AND m.user_id = ?2";
+
+const SELECT_ORGANIZATION: &str = "SELECT id FROM organizations WHERE name = ?1";
 
 /// Longest accepted repository description, in bytes. The cap keeps the
 /// stored row far below D1's per-row and per-statement limits.
@@ -66,13 +83,28 @@ struct RepoRecord {
     created: bool,
 }
 
-/// A row of the `repositories` table, which is also the wire shape of
-/// one repository in a `GET /v1/repos` listing (ADR-0043).
+/// A row of the `repositories` table joined with its organization, which is
+/// also the wire shape of one repository in a `GET /v1/repos` listing
+/// (ADR-0043).
 #[derive(Deserialize, Serialize)]
 struct RepoRow {
     organization: String,
     name: String,
     description: Option<String>,
+}
+
+/// The UUID a conditional insert or lookup reports through `id`.
+#[derive(Deserialize)]
+struct IdRow {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    id: Uuid,
+}
+
+/// Whether the signed-in user may create repositories in an organization.
+enum OrganizationAccess {
+    Member(Uuid),
+    NotMember,
+    Missing,
 }
 
 /// List hosted repositories, optionally filtered by `?organization=`.
@@ -116,8 +148,16 @@ async fn list_repos(
 
 /// Create a repository. The explicit init is idempotent (ADR-0026): a
 /// second request leaves the stored record intact and reports
-/// `created: false`.
+/// `created: false`. The caller must be signed in and belong to the
+/// organization that owns the address.
 pub async fn create(mut req: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(user_id) = auth::current_user_id(&req, &ctx.env, &db).await? else {
+        return unauthorized().respond(401);
+    };
     let body: CreateRepo = match req.json().await {
         Ok(body) => body,
         Err(err) => {
@@ -137,34 +177,92 @@ pub async fn create(mut req: Request, ctx: RouteContext<AllowedOrigin>) -> Resul
         return err.respond(422);
     }
     console_log!(
-        "POST /v1/repos: organization={:?} name={:?} description={:?}",
+        "POST /v1/repos: user={user_id} organization={:?} name={:?} description={:?}",
         body.organization,
         body.name,
         body.description
     );
-    let record = match record_repo(&ctx.env, &organization, &name, description).await {
+
+    let organization_id = match lookup_organization(&db, &organization, &user_id).await {
+        Ok(OrganizationAccess::Member(id)) => id,
+        Ok(OrganizationAccess::NotMember) => {
+            return ApiError {
+                code: "not_organization_member",
+                message: format!(
+                    "you are not a member of organization {:?}",
+                    organization.as_str()
+                ),
+            }
+            .respond(403);
+        }
+        Ok(OrganizationAccess::Missing) => {
+            return ApiError {
+                code: "organization_not_found",
+                message: format!("organization {:?} does not exist", organization.as_str()),
+            }
+            .respond(404);
+        }
+        Err(err) => return err.respond(500),
+    };
+
+    let record = match record_repo(&db, &organization_id, &name, description).await {
         Ok(record) => record,
         Err(err) => return err.respond(500),
     };
     Ok(Response::from_json(&record)?.with_status(201))
 }
 
+/// Resolve the organization by name and check that the user belongs to it.
+/// A missing organization and a non-member are kept apart so the form can
+/// refresh its selector instead of retrying a forbidden write.
+async fn lookup_organization(
+    db: &D1Database,
+    organization: &RepoName,
+    user_id: &Uuid,
+) -> std::result::Result<OrganizationAccess, ApiError> {
+    let member: Option<IdRow> = db
+        .prepare(SELECT_MEMBER_ORGANIZATION)
+        .bind_refs(&[
+            D1Type::Text(organization.as_str()),
+            D1Type::Blob(user_id.as_bytes()),
+        ])
+        .map_err(storage_error)?
+        .first(None)
+        .await
+        .map_err(storage_error)?;
+    if let Some(row) = member {
+        return Ok(OrganizationAccess::Member(row.id));
+    }
+
+    let organization: Option<IdRow> = db
+        .prepare(SELECT_ORGANIZATION)
+        .bind_refs(&[D1Type::Text(organization.as_str())])
+        .map_err(storage_error)?
+        .first(None)
+        .await
+        .map_err(storage_error)?;
+    Ok(if organization.is_some() {
+        OrganizationAccess::NotMember
+    } else {
+        OrganizationAccess::Missing
+    })
+}
+
 /// Insert the repository and read the stored record back in one batch.
 /// The insert reports a row only when it created the repository, so an
 /// existing address returns its original row instead.
 async fn record_repo(
-    env: &Env,
-    organization: &RepoName,
+    db: &D1Database,
+    organization_id: &Uuid,
     name: &RepoName,
     description: Option<&str>,
 ) -> std::result::Result<RepoRecord, ApiError> {
-    let db = env.d1(DB_BINDING).map_err(storage_error)?;
     let id = new_repository_id();
     let insert = db
         .prepare(INSERT_REPO)
         .bind_refs(&[
             D1Type::Blob(id.as_bytes()),
-            D1Type::Text(organization.as_str()),
+            D1Type::Blob(organization_id.as_bytes()),
             D1Type::Text(name.as_str()),
             description.map_or(D1Type::Null, D1Type::Text),
         ])
@@ -172,7 +270,7 @@ async fn record_repo(
     let select = db
         .prepare(SELECT_REPO)
         .bind_refs(&[
-            D1Type::Text(organization.as_str()),
+            D1Type::Blob(organization_id.as_bytes()),
             D1Type::Text(name.as_str()),
         ])
         .map_err(storage_error)?;
@@ -183,10 +281,11 @@ async fn record_repo(
     let [inserted, selected] =
         <[worker::D1Result; 2]>::try_from(results).map_err(|_| storage_failure())?;
 
-    let created = !inserted
-        .results::<RepoRow>()
+    let created = inserted
+        .results::<IdRow>()
         .map_err(storage_error)?
-        .is_empty();
+        .into_iter()
+        .any(|row| row.id == id);
     let row = selected
         .results::<RepoRow>()
         .map_err(storage_error)?
@@ -207,6 +306,13 @@ async fn record_repo(
 /// is an internal key only; no response exposes it.
 fn new_repository_id() -> Uuid {
     Uuid::now_v7()
+}
+
+fn unauthorized() -> ApiError {
+    ApiError {
+        code: "unauthorized",
+        message: "sign-in is required".to_owned(),
+    }
 }
 
 fn storage_error(err: impl std::fmt::Display) -> ApiError {
@@ -256,6 +362,8 @@ fn validate_description(description: Option<&str>) -> std::result::Result<(), Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routes::test_support;
+    use sqlx::Row;
 
     #[test]
     fn reads_create_repo_body() {
@@ -377,5 +485,64 @@ mod tests {
         assert!(validate_description(Some(&multibyte)).is_ok());
         let too_long = "é".repeat(MAX_DESCRIPTION_BYTES / 2 + 1);
         assert!(validate_description(Some(&too_long)).is_err());
+    }
+
+    #[tokio::test]
+    async fn stores_the_organization_id_and_reads_its_name_back() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+
+        let repository_id = Uuid::now_v7();
+        let inserted = sqlx::query(INSERT_REPO)
+            .bind(repository_id.as_bytes().to_vec())
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("my-project")
+            .bind(Option::<String>::None)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(inserted.len(), 1);
+
+        let rows = sqlx::query(SELECT_REPO)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("my-project")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows[0].try_get::<String, _>("organization").unwrap(),
+            "my-org"
+        );
+
+        // The second insert conflicts and leaves the stored row untouched.
+        let duplicate = sqlx::query(INSERT_REPO)
+            .bind(Uuid::now_v7().as_bytes().to_vec())
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("my-project")
+            .bind(Some("changed"))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(duplicate.is_empty());
+        let description: Option<String> =
+            sqlx::query_scalar("SELECT description FROM repositories WHERE name = 'my-project'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(description, None);
+    }
+
+    #[tokio::test]
+    async fn rejects_an_unknown_organization() {
+        let pool = test_support::pool().await;
+        let result = sqlx::query(INSERT_REPO)
+            .bind(Uuid::now_v7().as_bytes().to_vec())
+            .bind(Uuid::now_v7().as_bytes().to_vec())
+            .bind("my-project")
+            .bind(Option::<String>::None)
+            .execute(&pool)
+            .await;
+        assert!(result.is_err(), "the organization foreign key must hold");
     }
 }

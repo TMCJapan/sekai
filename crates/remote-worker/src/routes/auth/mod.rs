@@ -16,7 +16,7 @@ mod store;
 use serde::Serialize;
 use uuid::Uuid;
 use worker::{
-    D1Database, Request, Response, Result, RouteContext, Url, console_error, console_warn,
+    D1Database, Env, Request, Response, Result, RouteContext, Url, console_error, console_warn,
 };
 
 use cookie::Cookies;
@@ -151,6 +151,19 @@ async fn current_session(
     Ok(store::load(db, &token, store::now_millis())
         .await?
         .map(|loaded| (token, loaded)))
+}
+
+/// Resolve the signed-in user behind the request's session cookie, if any.
+/// Resource handlers outside `auth` use this to authenticate and authorize.
+pub(crate) async fn current_user_id(
+    request: &Request,
+    env: &Env,
+    db: &D1Database,
+) -> Result<Option<Uuid>> {
+    let cookies = Cookies::new(request, env)?;
+    Ok(current_session(request, db, &cookies)
+        .await?
+        .map(|(_, loaded)| loaded.user.id))
 }
 
 /// Reclaim expired sessions and flows; the scheduled trigger calls this so

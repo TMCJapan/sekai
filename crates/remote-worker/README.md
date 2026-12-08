@@ -13,14 +13,24 @@ the pure crates (`util`, `anvil`, `core`, `storage`) already lint clean
 for wasm, so the wire codec and verification rules can be shared with
 the native `remote` crate.
 
-`GET /health`, `GET /v1/repos`, and `POST /v1/repos` are implemented so
-far. Creation validates the address and inserts it into the
-`repositories` table idempotently, reporting `created: false` for an
-address that already exists ([ADR-0042](../../docs/adr/0042-repo-create.md)).
-Every repository carries an immutable UUID v7 `id` (stored as a
+`GET /health`, `/v1/organizations`, `GET /v1/repos`, and
+`POST /v1/repos` are implemented so far. An organization owns a namespace
+and records its members: `POST /v1/organizations` creates an organization
+and adds the signed-in user as a member in one batch, and
+`GET /v1/organizations` lists only the organizations that user belongs to.
+Every organization carries an immutable UUID v7 `id` (stored as a 16-byte
+BLOB); its unique name is what the wire uses. The repository registry keys
+`organization` on that id, so `POST /v1/repos` resolves the address name to
+the owning organization and requires the caller to be a member. Creation
+validates the address and inserts it idempotently, reporting
+`created: false` for an address that already exists
+([ADR-0042](../../docs/adr/0042-repo-create.md),
+[ADR-0045](../../docs/adr/0045-organization-membership.md)).
+Every repository carries its own immutable UUID v7 `id` (stored as a
 16-byte BLOB) that stays internal, so a future rename or transfer can
-move the address without changing its identity. Listing reads the same
-table in address order, optionally filtered by `?organization=`
+move the address without changing its identity. Listing joins the
+organization name back in and reads the registry in address order,
+optionally filtered by `?organization=`
 ([ADR-0043](../../docs/adr/0043-repo-list.md)).
 
 `/api/auth` backs the static site's sign-in, account, and session pages
@@ -34,6 +44,15 @@ against the same `DB` database (`migrations/0002_auth.sql`):
 | DELETE | `/api/auth/sessions/:id`       | Revoke one session (including this one)   |
 | GET    | `/api/auth/:provider/start`    | Begin sign-in; `?mode=link` links instead |
 | GET    | `/api/auth/:provider/callback` | OAuth callback                            |
+
+Organizations and repositories use the signed-in session cookie too:
+
+| Method | Path                  | Purpose                                             |
+| ------ | --------------------- | --------------------------------------------------- |
+| GET    | `/v1/organizations`   | Organizations the signed-in user belongs to         |
+| POST   | `/v1/organizations`   | Create an organization and its creator membership   |
+| GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
+| POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
 
 `GET /api/auth/session` refreshes the cookie so its lifetime slides with
 the stored 30-day expiry.
@@ -94,11 +113,17 @@ wrangler d1 migrations apply sekai-remote --local
 cp .dev.vars.example .dev.vars      # Discord/GitHub client id/secret
 wrangler dev    # builds the site + worker, serves on http://localhost:8787
 curl http://localhost:8787/health   # {"status":"ok"}
-curl -X POST http://localhost:8787/v1/repos \
+# Sign in at http://localhost:8787/login, then export the session cookie as
+# cookies.txt; organization and repository creation both require it.
+curl -b cookies.txt -X POST http://localhost:8787/v1/organizations \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-org"}'
+# 201 {"name":"my-org","created":true}
+curl -b cookies.txt -X POST http://localhost:8787/v1/repos \
   -H 'Content-Type: application/json' \
   -d '{"organization":"my-org","name":"my-project","description":"My new repository"}'
 # 201 {"organization":"my-org","name":"my-project","description":"My new repository","created":true}
-curl -X POST http://localhost:8787/v1/repos \
+curl -b cookies.txt -X POST http://localhost:8787/v1/repos \
   -H 'Content-Type: application/json' \
   -d '{"organization":"my-org","name":"my-project"}'
 # 201 {"organization":"my-org","name":"my-project","description":"My new repository","created":false}
@@ -247,7 +272,7 @@ One-time setup:
    preview, including fork PRs, can read these secrets, so use a dedicated
    preview OAuth app and never reuse production credentials. Keep production
    bindings out of the Preview base configuration for the same reason. The
-   unauthenticated API (`/health`, `/v1/repos`) works without secrets.
+   unauthenticated API (`/health`, `GET /v1/repos`) works without secrets.
 
 ## Notes
 
@@ -267,14 +292,20 @@ One-time setup:
   artifact built by the pull request workflow without running any PR code.
 - Migrations in `migrations/` create the D1 tables and must be applied
   before serving; local and remote databases are tracked separately.
+  `0001_repositories.sql` defines organizations and repositories,
+  `0002_auth.sql` adds accounts, and `0003_organization_members.sql` joins
+  the two. The schema is pre-release: databases that applied an older
+  migration version must be recreated instead of upgraded in place.
 - The daily cron (`[triggers]`) reclaims expired sessions and flows. Test
   it locally with `wrangler dev --test-scheduled` and
   `curl http://localhost:8787/cdn-cgi/handler/scheduled`.
 - The auth store's SQL is exercised against native SQLite (D1's engine) in
   `src/routes/auth/store.rs` tests, covering the sign-in batch, the
   owner-guarded link, single-use/provider-bound flow consumption, the
-  pending-flow cap, and cleanup. The D1 JS bridge itself is verified by the
-  wasm build and a `wrangler dev` round trip.
+  pending-flow cap, and cleanup. The organization/repository SQL has its own
+  SQLite tests in `src/routes/organizations.rs` and `src/routes/repos.rs`.
+  The D1 JS bridge itself is verified by the wasm build and a
+  `wrangler dev` round trip.
 - `compatibility_date` is pinned to the newest date the local workerd
   supports; bump it together with wrangler upgrades.
 - Release size tuning (`lto`, `codegen-units = 1`) is a workspace-wide
