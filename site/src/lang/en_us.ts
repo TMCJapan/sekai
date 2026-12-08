@@ -222,6 +222,7 @@ export const copy: Dictionary = {
     noSessions: "No devices are signed in.",
     refresh: "Reload",
     createRepo: "Create repository",
+    createOrganization: "Create organization",
   },
   newRepo: {
     meta: {
@@ -251,7 +252,14 @@ export const copy: Dictionary = {
     formBody:
       "Register the organization/name address. The description is optional and can record what the repository is for.",
     organization: "Organization",
-    organizationHint: "1-255 bytes of letters, digits, and . _ -.",
+    organizationPlaceholder: "Select an organization",
+    organizationHint: "Only organizations you belong to are listed.",
+    organizationsLoading: "Loading your organizations…",
+    organizationsError: "Could not load your organizations.",
+    noOrganizations:
+      "You do not belong to any organization yet. Create one before registering a repository.",
+    createOrganization: "Create organization",
+    retry: "Try again",
     name: "Repository name",
     nameHint: "Unique within the organization.",
     description: "Description",
@@ -282,9 +290,66 @@ export const copy: Dictionary = {
         `The description must be at most ${max} bytes.`,
       invalidDescription: "Check the description length.",
       invalidRequest: "The request could not be processed. Check the form.",
+      notOrganizationMember:
+        "You are not a member of this organization. Reload the organization list and try again.",
+      organizationNotFound:
+        "This organization no longer exists. Reload the organization list.",
       storage: "The repository could not be stored. Please try again later.",
       unauthorized: "Sign-in is required. Redirecting to the sign-in page.",
       unknown: "Could not create the repository. Please try again.",
+    },
+  },
+  newOrg: {
+    meta: {
+      title: "Create an organization — sekai",
+      description:
+        "Create a sekai organization that groups repositories and their members.",
+    },
+    eyebrow: "new organization",
+    heading: "Create an organization",
+    lead: "An organization is the namespace repositories live under. Create one to host repositories and invite people to work under the same name.",
+    facts: [
+      {
+        title: "A namespace, not a folder",
+        body: "The organization name becomes the first half of every repository address, such as my-org/my-world.",
+      },
+      {
+        title: "The creator joins automatically",
+        body: "Creating an organization adds you as a member. The repository form offers only organizations you belong to.",
+      },
+      {
+        title: "Name grammar",
+        body: "The name is 1-255 bytes of ASCII letters, digits, and . _ -. Names are case-sensitive and unique.",
+      },
+    ],
+    formLabel: "create organization",
+    formHeading: "Organization details",
+    formBody:
+      "Choose a name that groups your repositories. It becomes part of each repository address.",
+    name: "Organization name",
+    nameHint: "1-255 bytes of letters, digits, and . _ -.",
+    submit: "Create organization",
+    submitting: "Creating…",
+    createdTitle: "Organization created",
+    createdBody:
+      "You are now a member of this organization. You can create repositories under it.",
+    createRepo: "Create a repository",
+    createAnother: "Create another",
+    viewAccount: "Back to account",
+    loading: "Loading…",
+    signInFirst:
+      "Sign in before creating an organization. Redirecting to the sign-in page.",
+    errors: {
+      required: "Enter a value.",
+      invalidName:
+        "Use only letters, digits, and . _ -, between 1 and 255 bytes.",
+      tooLong: (max) => `Use at most ${max} bytes.`,
+      exists:
+        "An organization with this name already exists. Choose another name.",
+      invalidRequest: "The request could not be processed. Check the form.",
+      storage: "The organization could not be stored. Please try again later.",
+      unauthorized: "Sign-in is required. Redirecting to the sign-in page.",
+      unknown: "Could not create the organization. Please try again.",
     },
   },
 };

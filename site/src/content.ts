@@ -158,6 +158,7 @@ export interface Dictionary {
     noSessions: string;
     refresh: string;
     createRepo: string;
+    createOrganization: string;
   };
   newRepo: {
     meta: { title: string; description: string };
@@ -169,7 +170,13 @@ export interface Dictionary {
     formHeading: string;
     formBody: string;
     organization: string;
+    organizationPlaceholder: string;
     organizationHint: string;
+    organizationsLoading: string;
+    organizationsError: string;
+    noOrganizations: string;
+    createOrganization: string;
+    retry: string;
     name: string;
     nameHint: string;
     description: string;
@@ -194,6 +201,39 @@ export interface Dictionary {
       tooLong: (max: number) => string;
       descriptionTooLong: (max: number) => string;
       invalidDescription: string;
+      invalidRequest: string;
+      notOrganizationMember: string;
+      organizationNotFound: string;
+      storage: string;
+      unauthorized: string;
+      unknown: string;
+    };
+  };
+  newOrg: {
+    meta: { title: string; description: string };
+    eyebrow: string;
+    heading: string;
+    lead: string;
+    facts: AuthFact[];
+    formLabel: string;
+    formHeading: string;
+    formBody: string;
+    name: string;
+    nameHint: string;
+    submit: string;
+    submitting: string;
+    createdTitle: string;
+    createdBody: string;
+    createRepo: string;
+    createAnother: string;
+    viewAccount: string;
+    loading: string;
+    signInFirst: string;
+    errors: {
+      required: string;
+      invalidName: string;
+      tooLong: (max: number) => string;
+      exists: string;
       invalidRequest: string;
       storage: string;
       unauthorized: string;
