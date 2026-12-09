@@ -631,6 +631,9 @@ impl CacheCommand {
 #[derive(Debug, Subcommand)]
 pub enum RepoCommand {
     /// Create a repository on the remote (like `gh repo create`).
+    ///
+    /// Requires a sign-in for the remote: run `sekai auth login --remote
+    /// <URL>` first. The stored session credential is sent as a bearer token.
     Create {
         /// Repository address, `organization/name`. Both parts are
         /// required: sekai has no accounts, so there is no default

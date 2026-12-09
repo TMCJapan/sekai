@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::RepoCommand;
-use crate::commands::remote::{client, endpoint};
+use crate::commands::remote::{CredentialProvider, LocalCredentials, authorize, client, endpoint};
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
 
@@ -18,7 +18,17 @@ pub async fn run(action: &RepoCommand, style: Styler) -> anyhow::Result<()> {
             description,
             remote,
             json,
-        } => create(address, description.as_deref(), remote, *json, style).await,
+        } => {
+            create(
+                address,
+                description.as_deref(),
+                remote,
+                *json,
+                style,
+                &LocalCredentials,
+            )
+            .await
+        }
         RepoCommand::List {
             organization,
             remote,
@@ -34,15 +44,16 @@ async fn create(
     remote: &Url,
     json: bool,
     style: Styler,
+    credentials: &impl CredentialProvider,
 ) -> anyhow::Result<()> {
-    let request = CreateRepoRequest {
+    let body = CreateRepoRequest {
         organization: address.organization().as_str(),
         name: address.name().as_str(),
         description,
     };
-    let response = client()?
-        .post(endpoint(remote, "v1/repos")?)
-        .json(&request)
+    let request = client()?.post(endpoint(remote, "v1/repos")?).json(&body);
+    let response = authorize(request, remote, credentials)
+        .await?
         .send()
         .await
         .with_context(|| format!("repo create of {address} failed to reach {remote}"))?;

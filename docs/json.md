@@ -604,7 +604,10 @@ returns the repository record the remote reports:
 
 `description` is `null` when none was given. `created` is `true` when
 this run created the repository and `false` when it already existed
-(idempotent, like `git init`). An existing repository keeps its stored
+(idempotent, like `git init`). Create requires a credential stored by
+`sekai auth login --remote <URL>` and sends it as a bearer token; a
+missing or expired credential is a runtime error envelope (exit 1)
+naming `sekai auth login`. An existing repository keeps its stored
 description; descriptions longer than 1024 bytes are rejected with 422
 `invalid_description`. A remote rejection (non-2xx) is a runtime error
 envelope

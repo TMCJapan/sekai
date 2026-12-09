@@ -4,14 +4,16 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-/// One captured HTTP request: the request line, the content type, and
-/// the body.
+/// One captured HTTP request: the request line, the content type, the
+/// authorization header, and the body.
 struct Captured {
     request_line: String,
     content_type: Option<String>,
+    authorization: Option<String>,
     body: String,
 }
 
@@ -40,6 +42,7 @@ fn mock_remote(status: u16, body: &'static str) -> (String, std::thread::JoinHan
         reader.read_line(&mut request_line).unwrap();
         let mut content_length = 0usize;
         let mut content_type = None;
+        let mut authorization = None;
         loop {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
@@ -51,6 +54,8 @@ fn mock_remote(status: u16, body: &'static str) -> (String, std::thread::JoinHan
                 content_length = value.trim().parse().unwrap();
             } else if name.eq_ignore_ascii_case("content-type") {
                 content_type = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value.trim().to_owned());
             }
         }
         let mut request_body = vec![0u8; content_length];
@@ -65,6 +70,7 @@ fn mock_remote(status: u16, body: &'static str) -> (String, std::thread::JoinHan
         Captured {
             request_line: request_line.trim().to_owned(),
             content_type,
+            authorization,
             body: String::from_utf8(request_body).unwrap(),
         }
     });
@@ -77,6 +83,60 @@ fn sekai(args: &[&str]) -> Output {
         .args(args)
         .output()
         .unwrap()
+}
+
+/// Run the binary with an isolated credential-config root, so a create
+/// reads only the credential this test stored, never the developer's real
+/// keyring or fallback file.
+fn sekai_with_config(args: &[&str], config_home: impl AsRef<Path>) -> Output {
+    let config_home = config_home.as_ref();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sekai"));
+    command.args(["--color", "never"]).args(args);
+    #[cfg(windows)]
+    command.env("APPDATA", config_home);
+    #[cfg(target_os = "macos")]
+    command.env("HOME", config_home);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    command.env("XDG_CONFIG_HOME", config_home);
+    command.output().unwrap()
+}
+
+/// The fallback credential file under a test config root, mirroring the
+/// platform-specific layout of `sekai-credential-local`.
+#[cfg(windows)]
+fn fallback_file(config_home: impl AsRef<Path>) -> PathBuf {
+    config_home.as_ref().join("sekai").join("credentials.json")
+}
+
+#[cfg(target_os = "macos")]
+fn fallback_file(config_home: impl AsRef<Path>) -> PathBuf {
+    config_home
+        .as_ref()
+        .join("Library")
+        .join("Application Support")
+        .join("sekai")
+        .join("credentials.json")
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn fallback_file(config_home: impl AsRef<Path>) -> PathBuf {
+    config_home.as_ref().join("sekai").join("credentials.json")
+}
+
+/// Install one credential in the fallback file, as a previous
+/// `sekai auth login` would.
+fn store_credential(config_home: impl AsRef<Path>, remote: &str) {
+    let path = fallback_file(config_home);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let credential = serde_json::json!({
+        "token": "session-token",
+        "expires_at_ms": 4_000_000_000_000_i64,
+        "display_name": "topi",
+    });
+    let key = sekai_credential_local::remote_key(&reqwest::Url::parse(remote).unwrap());
+    let mut credentials = std::collections::BTreeMap::new();
+    credentials.insert(key, credential);
+    std::fs::write(&path, serde_json::to_vec(&credentials).unwrap()).unwrap();
 }
 
 fn stdout(output: &Output) -> &str {
@@ -94,16 +154,21 @@ fn creates_a_repository_over_http() {
         201,
         r#"{"organization":"my-org","name":"my-project","description":"My new repository","created":true}"#,
     );
-    let output = sekai(&[
-        "repo",
-        "create",
-        "my-org/my-project",
-        "--remote",
-        &url,
-        "-d",
-        "My new repository",
-        "--json",
-    ]);
+    let config = tempfile::tempdir().unwrap();
+    store_credential(config.path(), &url);
+    let output = sekai_with_config(
+        &[
+            "repo",
+            "create",
+            "my-org/my-project",
+            "--remote",
+            &url,
+            "-d",
+            "My new repository",
+            "--json",
+        ],
+        config.path(),
+    );
     assert_eq!(
         stdout(&output),
         "{\"command\":\"repo\",\"status\":\"ok\",\"result\":{\"organization\":\"my-org\",\"name\":\"my-project\",\"description\":\"My new repository\",\"created\":true}}\n"
@@ -111,6 +176,10 @@ fn creates_a_repository_over_http() {
     let captured = server.join().unwrap();
     assert_eq!(captured.request_line, "POST /v1/repos HTTP/1.1");
     assert_eq!(captured.content_type.as_deref(), Some("application/json"));
+    assert_eq!(
+        captured.authorization.as_deref(),
+        Some("Bearer session-token")
+    );
     assert_eq!(
         captured.body,
         r#"{"organization":"my-org","name":"my-project","description":"My new repository"}"#
@@ -123,7 +192,12 @@ fn omits_an_absent_description() {
         201,
         r#"{"organization":"my-org","name":"my-project","description":null,"created":true}"#,
     );
-    let output = sekai(&["repo", "create", "my-org/my-project", "--remote", &url]);
+    let config = tempfile::tempdir().unwrap();
+    store_credential(config.path(), &url);
+    let output = sekai_with_config(
+        &["repo", "create", "my-org/my-project", "--remote", &url],
+        config.path(),
+    );
     // The human line names the remote as the URL normalizes it.
     assert_eq!(
         stdout(&output),
@@ -142,14 +216,19 @@ fn a_remote_rejection_fails_with_an_error_envelope() {
         422,
         r#"{"code":"invalid_name","message":"invalid repository name: repository name is empty"}"#,
     );
-    let output = sekai(&[
-        "repo",
-        "create",
-        "my-org/my-project",
-        "--remote",
-        &url,
-        "--json",
-    ]);
+    let config = tempfile::tempdir().unwrap();
+    store_credential(config.path(), &url);
+    let output = sekai_with_config(
+        &[
+            "repo",
+            "create",
+            "my-org/my-project",
+            "--remote",
+            &url,
+            "--json",
+        ],
+        config.path(),
+    );
     assert_eq!(output.status.code(), Some(1));
     let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["command"], "repo");
@@ -170,14 +249,19 @@ fn an_unreachable_remote_fails_with_an_error_envelope() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
-    let output = sekai(&[
-        "repo",
-        "create",
-        "my-org/my-project",
-        "--remote",
-        &url,
-        "--json",
-    ]);
+    let config = tempfile::tempdir().unwrap();
+    store_credential(config.path(), &url);
+    let output = sekai_with_config(
+        &[
+            "repo",
+            "create",
+            "my-org/my-project",
+            "--remote",
+            &url,
+            "--json",
+        ],
+        config.path(),
+    );
     assert_eq!(output.status.code(), Some(1));
     let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["command"], "repo");
@@ -190,6 +274,30 @@ fn an_unreachable_remote_fails_with_an_error_envelope() {
         "{}",
         envelope["error"]
     );
+}
+
+#[test]
+fn create_requires_a_stored_credential() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let config = tempfile::tempdir().unwrap();
+    let output = sekai_with_config(
+        &[
+            "repo",
+            "create",
+            "my-org/my-project",
+            "--remote",
+            &url,
+            "--json",
+        ],
+        config.path(),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let error = envelope["error"].as_str().unwrap();
+    assert!(error.contains("not logged in"), "{error}");
+    assert!(error.contains("sekai auth login"), "{error}");
 }
 
 #[test]

@@ -185,17 +185,40 @@ async fn current_session(
         .map(|loaded| (token, loaded)))
 }
 
-/// Resolve the signed-in user behind the request's session cookie, if any.
+/// Resolve the signed-in user behind the request's credential, if any.
 /// Resource handlers outside `auth` use this to authenticate and authorize.
+///
+/// The CLI sends the session it received from the device flow as
+/// `Authorization: Bearer <token>`; the browser keeps using its cookie. A
+/// bearer header takes precedence, so an explicit token is never silently
+/// replaced by an unrelated cookie.
 pub(crate) async fn current_user_id(
     request: &Request,
     env: &Env,
     db: &D1Database,
 ) -> Result<Option<Uuid>> {
+    if let Some(header) = request.headers().get("authorization")? {
+        let Some(token) = bearer_token(&header) else {
+            return Ok(None);
+        };
+        return Ok(store::load(db, token, store::now_millis())
+            .await?
+            .map(|loaded| loaded.user.id));
+    }
     let cookies = Cookies::new(request, env)?;
     Ok(current_session(request, db, &cookies)
         .await?
         .map(|(_, loaded)| loaded.user.id))
+}
+
+/// The token in an `Authorization: Bearer <token>` header. Other schemes and
+/// malformed values authenticate nothing.
+fn bearer_token(header: &str) -> Option<&str> {
+    let mut parts = header.split_whitespace();
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(scheme), Some(token), None) if scheme.eq_ignore_ascii_case("bearer") => Some(token),
+        _ => None,
+    }
 }
 
 /// Reclaim expired sessions and flows; the scheduled trigger calls this so
@@ -509,6 +532,20 @@ pub async fn callback(request: Request, ctx: RouteContext<AllowedOrigin>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_bearer_authorization_tokens() {
+        assert_eq!(bearer_token("Bearer session-token"), Some("session-token"));
+        assert_eq!(
+            bearer_token("bearer   session-token "),
+            Some("session-token")
+        );
+        assert_eq!(bearer_token("Bearer opaque=token"), Some("opaque=token"));
+        assert_eq!(bearer_token("Basic session-token"), None);
+        assert_eq!(bearer_token("Bearer"), None);
+        assert_eq!(bearer_token("Bearer one two"), None);
+        assert_eq!(bearer_token(""), None);
+    }
 
     #[test]
     fn maps_expected_error_statuses() {
