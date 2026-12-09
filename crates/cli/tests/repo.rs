@@ -35,6 +35,13 @@ fn mock_remote(status: u16, body: &'static str) -> (String, std::thread::JoinHan
                 Err(err) => panic!("accept failed: {err}"),
             }
         };
+        // On macOS and Windows the accepted socket inherits the listener's
+        // non-blocking mode, so a read can fail with `WouldBlock` before the
+        // request arrives. Block on it instead, bounded by a timeout.
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut request_line = String::new();
         reader.read_line(&mut request_line).unwrap();
