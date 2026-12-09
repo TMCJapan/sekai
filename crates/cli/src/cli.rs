@@ -150,6 +150,11 @@ pub enum Command {
         #[command(subcommand)]
         action: RepoCommand,
     },
+    /// Sign in to a sekai remote and store the credential securely.
+    Auth {
+        #[command(subcommand)]
+        action: AuthCommand,
+    },
 }
 
 impl Command {
@@ -170,6 +175,7 @@ impl Command {
             Self::Worktree { .. } => "worktree",
             Self::Config(_) => "config",
             Self::Repo { .. } => "repo",
+            Self::Auth { .. } => "auth",
         }
     }
 
@@ -190,6 +196,7 @@ impl Command {
             Self::Worktree { action } => action.output_json(),
             Self::Config(args) => args.json,
             Self::Repo { action } => action.output_json(),
+            Self::Auth { action } => action.output_json(),
         }
     }
 }
@@ -666,6 +673,42 @@ impl RepoCommand {
     pub const fn output_json(&self) -> bool {
         match self {
             Self::Create { json, .. } | Self::List { json, .. } => *json,
+        }
+    }
+}
+
+/// Remote sign-in operations.
+///
+/// The credential is global per remote (kept in the OS keyring, or an
+/// owner-only file when no keyring is available), not per store, so no
+/// command here reads `--store`.
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Sign in through the web (like `gh auth login`): the CLI shows a
+    /// one-time code, you approve it in the browser, and the session
+    /// credential lands in the OS keyring (or an owner-only fallback file
+    /// when no keyring is available).
+    Login {
+        /// Base URL of the sekai remote, e.g. `http://localhost:8787`.
+        #[arg(long, value_name = "URL", value_parser = parse_remote_url)]
+        remote: Url,
+        /// Do not open the browser automatically; print the URL and the
+        /// one-time code only (headless servers, SSH sessions).
+        #[arg(long)]
+        no_browser: bool,
+        /// Emit output as JSON instead of human text. The one-time code and
+        /// approval URL go to stderr so stdout stays exactly one JSON
+        /// document. See docs/json.md.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+impl AuthCommand {
+    /// Whether the operation runs in JSON mode (`--json`).
+    pub const fn output_json(&self) -> bool {
+        match self {
+            Self::Login { json, .. } => *json,
         }
     }
 }

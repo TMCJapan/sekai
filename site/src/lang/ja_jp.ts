@@ -137,6 +137,11 @@ export const copy: Dictionary = {
         description:
           "sekai アカウントの認証方法と、ログイン中の端末を管理します。",
       },
+      device: {
+        title: "CLI ログインの承認 — sekai",
+        description:
+          "ターミナルに表示されたワンタイムコードを承認して、sekai CLI をアカウントに接続します。",
+      },
     },
     login: "ログイン",
     account: "アカウント",
@@ -183,8 +188,37 @@ export const copy: Dictionary = {
       link_requires_login: "認証方法を連携するには、先にログインしてください。",
       invalid_request: "リクエストを処理できませんでした。",
       unauthorized: "ログインが必要です。",
+      not_found:
+        "このコードは見つかりませんでした。ターミナルのコードを確認してください。",
+      expired_token:
+        "このログインの有効期限が切れました。ターミナルでやり直してください。",
+      already_approved: "このコードは別のアカウントで承認済みです。",
       unknown: "ログインに失敗しました。もう一度お試しください。",
     },
+  },
+  device: {
+    heading: "CLI ログインの承認",
+    lead: "ターミナルで `sekai auth login` を実行するとワンタイムコードが表示されます。このページでそのコードを承認すると、CLI がアカウントに接続されます。",
+    codeLabel: "ワンタイムコード",
+    entryHeading: "コードを入力",
+    entryBody: "ターミナルに表示された 8 文字のコードを入力してください。",
+    entryPlaceholder: "BCDF-GHJK",
+    entryAction: "次へ",
+    entryInvalid:
+      "コードは XXXX-XXXX 形式（母音を除く英字 8 文字）で入力してください。",
+    signInHeading: "ログインして承認",
+    signInBody:
+      "CLI で使うアカウントにログインしてください。ログイン後、このページに戻ります。",
+    approveHeading: "このログインを承認しますか?",
+    approveBody: "このアカウントで CLI からのログインを承認します。",
+    approveWarning:
+      "必ず自分がターミナルで開始したログインのみを承認してください。心当たりがない場合は承認しないでください。",
+    approve: "承認する",
+    approving: "承認中...",
+    switchAccount: "別のアカウントでログイン",
+    approvedHeading: "承認しました",
+    approvedBody:
+      "ターミナルに戻ってください。CLI が自動的にログインを完了します。",
   },
   account: {
     eyebrow: "account",

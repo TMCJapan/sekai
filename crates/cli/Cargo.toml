@@ -22,15 +22,20 @@ indicatif.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 sekai-app.workspace = true
+sekai-credential-local.workspace = true
 sekai-storage-local.workspace = true
 sekai-world-local.workspace = true
 sekai-platform.workspace = true
 sekai-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+# `time` drives the device-flow polling interval (`auth login`).
+tokio = { workspace = true, features = ["time"] }
 unicode-width.workspace = true
 
 [dev-dependencies]
 sekai-anvil.workspace = true
+# The in-memory keyring fake lets the login flow's unit tests run without a
+# platform secret store (headless CI has none).
+sekai-credential-local = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

@@ -17,6 +17,7 @@ export interface AuthStore {
   logout: () => Promise<void>;
   loadSessions: () => Promise<AuthSessionSummary[]>;
   revokeSession: (id: string) => Promise<void>;
+  approveDevice: (userCode: string) => Promise<void>;
 }
 
 const authKey: InjectionKey<AuthStore> = Symbol("sekai-auth");
@@ -60,6 +61,14 @@ export function createAuth(): AuthStore {
     );
   }
 
+  async function approveDevice(userCode: string): Promise<void> {
+    await apiRequest<{ ok: boolean }>("/api/auth/device/approve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ userCode }),
+    });
+  }
+
   const store: AuthStore = {
     user,
     identities,
@@ -69,6 +78,7 @@ export function createAuth(): AuthStore {
     logout,
     loadSessions,
     revokeSession,
+    approveDevice,
   };
 
   provide(authKey, store);

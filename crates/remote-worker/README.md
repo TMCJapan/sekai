@@ -57,6 +57,33 @@ Organizations and repositories use the signed-in session cookie too:
 `GET /api/auth/session` refreshes the cookie so its lifetime slides with
 the stored 30-day expiry.
 
+`/api/auth/device/*` implements the device authorization flow behind
+`sekai auth login` (`migrations/0004_device_auth.sql`, RFC 8628 shape):
+
+| Method | Path                     | Purpose                                        |
+| ------ | ------------------------ | ---------------------------------------------- |
+| POST   | `/api/auth/device/start` | CLI starts a flow; returns the codes and URLs  |
+| POST   | `/api/auth/device/approve` | Signed-in browser approves a user code       |
+| POST   | `/api/auth/device/token` | CLI polls; an approved flow yields one session |
+
+The CLI holds the secret `device_code` (D1 stores only its SHA-256 hash)
+and shows the short `user_code`; the browser opens `/device?user_code=...`,
+signs in if needed, and approves explicitly. Approval binds the flow to the
+approving account (a foreign account cannot steal an approved flow, and a
+repeat approval by the same account is idempotent). The token endpoint
+consumes the flow single-use and mints one ordinary session row, so a CLI
+sign-in appears on the account page as a `sekai CLI` device and can be
+revoked there like any browser session. Pending flows expire after 10
+minutes; `authorization_pending`, `expired_token`, and `not_found` follow
+RFC 8628. `start` is unauthenticated, so the same pending-flow cap and edge
+rate-limiting advice as the OAuth start apply.
+
+The OAuth `start` accepts an optional `?next=<site-relative path>` (login
+mode only): the callback redirects there instead of `/account` after
+sign-in, which is how the device page survives the provider round trip.
+Only single-leading-slash paths are honored; anything else falls back to
+`/account`, so the parameter can never redirect off-site.
+
 The browser only ever holds opaque cookie tokens (`__Host-` prefixed,
 `HttpOnly`, `Secure` on HTTPS); D1 stores the session token's SHA-256 hash.
 The OAuth flow uses `state` plus PKCE (S256) and is **server-side**: `auth_flows`
@@ -131,6 +158,10 @@ curl 'http://localhost:8787/v1/repos?organization=my-org'
 # 200 [{"organization":"my-org","name":"my-project","description":"My new repository"}]
 curl http://localhost:8787/api/auth/session
 # {"user":null,"identities":[]}
+curl -X POST http://localhost:8787/api/auth/device/start \
+  -H 'Content-Type: application/json' \
+  -d '{"client":"sekai-cli/0.1.0 (Linux)"}'
+# 200 {"deviceCode":"...","userCode":"BCDF-GHJK","verificationUri":"http://localhost:8787/device",...}
 ```
 
 The same server also serves the site at `http://localhost:8787/`.
@@ -293,19 +324,20 @@ One-time setup:
 - Migrations in `migrations/` create the D1 tables and must be applied
   before serving; local and remote databases are tracked separately.
   `0001_repositories.sql` defines organizations and repositories,
-  `0002_auth.sql` adds accounts, and `0003_organization_members.sql` joins
-  the two. The schema is pre-release: databases that applied an older
+  `0002_auth.sql` adds accounts, `0003_organization_members.sql` joins the
+  two, and `0004_device_auth.sql` adds the CLI device flow. The schema is
+  pre-release: databases that applied an older
   migration version must be recreated instead of upgraded in place.
 - The daily cron (`[triggers]`) reclaims expired sessions and flows. Test
   it locally with `wrangler dev --test-scheduled` and
   `curl http://localhost:8787/cdn-cgi/handler/scheduled`.
 - The auth store's SQL is exercised against native SQLite (D1's engine) in
   `src/routes/auth/store.rs` tests, covering the sign-in batch, the
-  owner-guarded link, single-use/provider-bound flow consumption, the
-  pending-flow cap, and cleanup. The organization/repository SQL has its own
-  SQLite tests in `src/routes/organizations.rs` and `src/routes/repos.rs`.
-  The D1 JS bridge itself is verified by the wasm build and a
-  `wrangler dev` round trip.
+  owner-guarded link, single-use/provider-bound flow consumption,
+  pending-flow caps, device-flow approval and single-use token consumption,
+  and cleanup. The organization/repository SQL has its own SQLite tests in
+  `src/routes/organizations.rs` and `src/routes/repos.rs`. The D1 JS bridge
+  itself is verified by the wasm build and a `wrangler dev` round trip.
 - `compatibility_date` is pinned to the newest date the local workerd
   supports; bump it together with wrangler upgrades.
 - Release size tuning (`lto`, `codegen-units = 1`) is a workspace-wide

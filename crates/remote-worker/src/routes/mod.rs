@@ -55,6 +55,9 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         .post_async("/api/auth/logout", auth::logout)
         .get_async("/api/auth/sessions", auth::sessions)
         .delete_async("/api/auth/sessions/:id", auth::revoke_session)
+        .post_async("/api/auth/device/start", auth::device_start)
+        .post_async("/api/auth/device/approve", auth::device_approve)
+        .post_async("/api/auth/device/token", auth::device_token)
         .get_async("/api/auth/:provider/start", auth::start)
         .get_async("/api/auth/:provider/callback", auth::callback)
 }

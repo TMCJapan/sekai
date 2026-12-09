@@ -1,14 +1,17 @@
-//! `/api/auth`: Discord and GitHub sign-in, account sessions, and identity
-//! linking.
+//! `/api/auth`: Discord and GitHub sign-in, account sessions, identity
+//! linking, and the device flow behind `sekai auth login`.
 //!
 //! The static site only receives opaque cookies. Account state lives in D1
 //! and is provider-neutral: `users` own `identities` and `sessions`, so
 //! several devices and several sign-in methods can share one account. The
 //! OAuth flow is server-side and single-use (see `store`); the browser holds
-//! only the `state` that names its flow.
+//! only the `state` that names its flow. The device flow (`device`) is its
+//! terminal-facing sibling: the CLI holds the secret device code, and the
+//! browser approves the short user code while signed in.
 
 mod cookie;
 mod crypto;
+mod device;
 mod dto;
 mod provider;
 mod store;
@@ -28,6 +31,8 @@ use store::{LinkResult, LoadedSession};
 use crate::origin::{AllowedOrigin, Origins};
 use crate::routes::DB_BINDING;
 
+pub use device::{approve as device_approve, start as device_start, token as device_token};
+
 /// The auth error envelope: `{"error": code}` with its HTTP status. The OAuth
 /// callbacks report the same codes as `?error=` on the site redirect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +47,9 @@ enum AuthError {
     Unauthorized,
     NotFound,
     Busy,
+    AuthorizationPending,
+    ExpiredToken,
+    AlreadyApproved,
 }
 
 impl AuthError {
@@ -57,6 +65,9 @@ impl AuthError {
             Self::Unauthorized => "unauthorized",
             Self::NotFound => "not_found",
             Self::Busy => "busy",
+            Self::AuthorizationPending => "authorization_pending",
+            Self::ExpiredToken => "expired_token",
+            Self::AlreadyApproved => "already_approved",
         }
     }
 
@@ -65,13 +76,15 @@ impl AuthError {
             Self::Unauthorized => 401,
             Self::LinkRequiresLogin => 403,
             Self::NotFound => 404,
-            Self::IdentityConflict => 409,
+            Self::IdentityConflict | Self::AlreadyApproved => 409,
             Self::Busy => 503,
             Self::InvalidRequest
             | Self::Unconfigured
             | Self::Denied
             | Self::State
-            | Self::Provider => 400,
+            | Self::Provider
+            | Self::AuthorizationPending
+            | Self::ExpiredToken => 400,
         }
     }
 
@@ -113,6 +126,25 @@ fn redirect(location: &str, cookies: &[String]) -> Result<Response> {
 
 fn site_url(origins: &Origins, path: &str) -> String {
     format!("{}{path}", origins.site())
+}
+
+/// Longest accepted `next` path, in bytes: enough for `/device?user_code=...`
+/// and any future site page, far below any URL limit.
+const MAX_NEXT_PATH_BYTES: usize = 512;
+
+/// Validate the OAuth `next` parameter: a site-relative path the callback
+/// may redirect to after login (the device page survives the provider round
+/// trip through it). Only a single leading slash is allowed - `//` and `/\`
+/// would smuggle an authority into the redirect - and control characters are
+/// refused. Anything unusable falls back to the default `/account`.
+fn sanitize_next(raw: Option<String>) -> Option<String> {
+    let path = raw?;
+    let usable = path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.starts_with("/\\")
+        && path.len() <= MAX_NEXT_PATH_BYTES
+        && !path.chars().any(char::is_control);
+    usable.then_some(path)
 }
 
 fn login_redirect(origins: &Origins, code: AuthError, cookies: &[String]) -> Result<Response> {
@@ -298,6 +330,20 @@ pub async fn start(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result
         .query_pairs()
         .any(|(key, value)| key == "mode" && value == "link");
     let mode = if link_mode { "link" } else { "login" };
+    // A login flow may carry the site page to return to (the device approval
+    // page rides this through the provider round trip); a link flow always
+    // lands on the account page.
+    let next_path = if link_mode {
+        None
+    } else {
+        sanitize_next(
+            request
+                .url()?
+                .query_pairs()
+                .find(|(key, _)| key == "next")
+                .map(|(_, value)| value.into_owned()),
+        )
+    };
 
     // A link flow must survive the provider's cross-site callback, where a
     // `Strict` session cookie would be withheld; relax it to `Lax` for the
@@ -333,6 +379,7 @@ pub async fn start(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result
         redirect_uri: &redirect_uri,
         mode,
         link_user_id,
+        next_path: next_path.as_deref(),
         created_at: now,
         expires_at: now + store::FLOW_TTL_MS,
     };
@@ -452,8 +499,9 @@ pub async fn callback(request: Request, ctx: RouteContext<AllowedOrigin>) -> Res
     )
     .await?;
     let max_age = (session.expires_at - now) / 1000;
+    let target = flow.next_path.as_deref().unwrap_or("/account");
     redirect(
-        &site_url(&origins, "/account"),
+        &site_url(&origins, target),
         &[clear_flow, cookies.session(&session.token, max_age)],
     )
 }
@@ -470,5 +518,32 @@ mod tests {
         assert_eq!(AuthError::InvalidRequest.status(), 400);
         assert_eq!(AuthError::IdentityConflict.status(), 409);
         assert_eq!(AuthError::Busy.status(), 503);
+        assert_eq!(AuthError::AuthorizationPending.status(), 400);
+        assert_eq!(AuthError::ExpiredToken.status(), 400);
+        assert_eq!(AuthError::AlreadyApproved.status(), 409);
+    }
+
+    #[test]
+    fn keeps_next_paths_on_the_site() {
+        assert_eq!(
+            sanitize_next(Some("/device?user_code=BCDF-GHJK".to_owned())).as_deref(),
+            Some("/device?user_code=BCDF-GHJK")
+        );
+        assert_eq!(
+            sanitize_next(Some("/account".to_owned())).as_deref(),
+            Some("/account")
+        );
+        assert_eq!(sanitize_next(None), None);
+        // Open-redirect shapes fall back to the default target.
+        assert_eq!(sanitize_next(Some("//evil.example".to_owned())), None);
+        assert_eq!(sanitize_next(Some("/\\evil.example".to_owned())), None);
+        assert_eq!(sanitize_next(Some("https://evil.example".to_owned())), None);
+        assert_eq!(sanitize_next(Some("device".to_owned())), None);
+        assert_eq!(sanitize_next(Some("/a\0b".to_owned())), None);
+        assert_eq!(sanitize_next(Some("/a\nb".to_owned())), None);
+        assert_eq!(
+            sanitize_next(Some(format!("/{}", "a".repeat(MAX_NEXT_PATH_BYTES)))),
+            None
+        );
     }
 }

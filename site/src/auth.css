@@ -509,6 +509,28 @@
   cursor: progress;
 }
 
+.device-code {
+  margin-block: 0.6rem 1rem;
+  font-family: var(--font-data);
+  font-size: 1.7rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.4;
+}
+
+.device-code-input {
+  width: 100%;
+  margin-block-start: 1rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-data);
+  font-size: 1.05rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
 @media (max-width: 900px) {
   .auth-layout {
     grid-template-columns: minmax(0, 1fr);

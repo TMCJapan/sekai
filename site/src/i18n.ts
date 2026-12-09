@@ -11,7 +11,16 @@ import {
 import { useRoute } from "vue-router";
 import { copy, siteMeta, type Dictionary, type Locale } from "./content";
 
-type Page = "home" | "login" | "account" | "new-repo" | "new-organization";
+const pages = [
+  "home",
+  "login",
+  "account",
+  "new-repo",
+  "new-organization",
+  "device",
+] as const;
+
+type Page = (typeof pages)[number];
 
 export interface I18n {
   locale: Ref<Locale>;
@@ -39,11 +48,13 @@ function applyDocumentLocale(locale: Locale, page: Page): void {
       ? dict.auth.meta.login
       : page === "account"
         ? dict.auth.meta.account
-        : page === "new-repo"
-          ? dict.newRepo.meta
-          : page === "new-organization"
-            ? dict.newOrg.meta
-            : siteMeta[locale];
+        : page === "device"
+          ? dict.auth.meta.device
+          : page === "new-repo"
+            ? dict.newRepo.meta
+            : page === "new-organization"
+              ? dict.newOrg.meta
+              : siteMeta[locale];
   document.documentElement.lang = locale;
   document.title = meta.title;
   document
@@ -64,7 +75,8 @@ export function createI18n(): I18n {
     return name === "login" ||
       name === "account" ||
       name === "new-repo" ||
-      name === "new-organization"
+      name === "new-organization" ||
+      name === "device"
       ? name
       : "home";
   });

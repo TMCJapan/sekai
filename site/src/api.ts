@@ -60,9 +60,22 @@ export async function apiRequest<T>(
   return (await response.json()) as T;
 }
 
-export function authStartUrl(provider: string, mode?: "link"): string {
-  const query = mode ? `?mode=${mode}` : "";
-  return apiUrl(`/api/auth/${provider}/start${query}`);
+export function authStartUrl(
+  provider: string,
+  mode?: "link",
+  next?: string,
+): string {
+  const params = new URLSearchParams();
+  if (mode) {
+    params.set("mode", mode);
+  }
+  // `next` is a site-relative path the OAuth callback returns to after
+  // login; the device approval page rides it through the provider round trip.
+  if (next) {
+    params.set("next", next);
+  }
+  const query = params.toString();
+  return apiUrl(`/api/auth/${provider}/start${query ? `?${query}` : ""}`);
 }
 
 /** Sign-in methods offered by the UI; each id resolves in `providers::get`. */

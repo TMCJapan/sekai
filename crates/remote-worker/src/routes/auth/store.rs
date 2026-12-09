@@ -1,11 +1,15 @@
-//! D1 persistence for accounts, identities, sessions, and OAuth flows.
+//! D1 persistence for accounts, identities, sessions, OAuth flows, and
+//! device flows.
 //!
 //! Account, identity, and session ids are time-ordered UUID v7 values stored
 //! as 16-byte BLOBs, matching the repository registry. Tokens never reach a
-//! table in plaintext: sessions store the SHA-256 hash of the cookie token and
-//! flows store the hash of the OAuth `state`. The flow row also keeps the PKCE
-//! verifier, redirect URI, mode, link target, and expiry server-side, so the
-//! browser cannot forge or extend a flow; it is consumed single-use.
+//! table in plaintext: sessions store the SHA-256 hash of the cookie token,
+//! OAuth flows store the hash of the `state`, and device flows store the hash
+//! of the CLI's device code. The OAuth flow row also keeps the PKCE verifier,
+//! redirect URI, mode, link target, and expiry server-side, so the browser
+//! cannot forge or extend a flow; it is consumed single-use. A device flow
+//! binds to the account that approves its user code and is consumed
+//! single-use at token issuance.
 //!
 //! Every statement is built as a backend-neutral [`Statement`] (SQL plus bound
 //! [`Param`]s). Production binds them through the D1 JS bridge; the native tests
@@ -26,12 +30,18 @@ pub const SESSION_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const SESSION_TOUCH_INTERVAL_MS: i64 = 60 * 60 * 1000;
 /// How long a started OAuth flow may be completed.
 pub const FLOW_TTL_MS: i64 = 10 * 60 * 1000;
-const MAX_USER_AGENT_CHARS: usize = 400;
+/// How long a started device flow may be approved and redeemed.
+pub const DEVICE_TTL_MS: i64 = 10 * 60 * 1000;
+/// The polling interval the device token endpoint advertises (RFC 8628).
+pub const DEVICE_INTERVAL_SECS: i64 = 5;
+pub(crate) const MAX_USER_AGENT_CHARS: usize = 400;
 /// Safety valve bounding pending flows: `start` is unauthenticated, so without
 /// a cap a caller could grow `auth_flows` without limit between cleanups. The
 /// conditional insert refuses new flows once the table is full; a real
 /// deployment should also rate-limit `start` at the edge.
 const MAX_PENDING_FLOWS: i64 = 10_000;
+/// The same valve for device flows: `device/start` is unauthenticated too.
+const MAX_PENDING_DEVICE_FLOWS: i64 = 10_000;
 
 /// Current wall clock as Unix milliseconds.
 #[allow(clippy::cast_possible_wrap)]
@@ -460,7 +470,7 @@ pub async fn link_identity(
 
 /// Expired rows are cleaned opportunistically when a flow starts or ends, and
 /// by the scheduled trigger so they are reclaimed even without auth traffic.
-fn cleanup_statements(now: i64) -> [Statement; 2] {
+fn cleanup_statements(now: i64) -> [Statement; 3] {
     [
         Statement::new(
             "DELETE FROM sessions WHERE expires_at <= ?",
@@ -468,6 +478,10 @@ fn cleanup_statements(now: i64) -> [Statement; 2] {
         ),
         Statement::new(
             "DELETE FROM auth_flows WHERE expires_at <= ?",
+            vec![integer(now)],
+        ),
+        Statement::new(
+            "DELETE FROM device_flows WHERE expires_at <= ?",
             vec![integer(now)],
         ),
     ]
@@ -485,6 +499,9 @@ pub struct NewFlow<'a> {
     pub redirect_uri: &'a str,
     pub mode: &'a str,
     pub link_user_id: Option<Uuid>,
+    /// Site-relative path the callback redirects to after a login; `None`
+    /// keeps the default `/account`.
+    pub next_path: Option<&'a str>,
     pub created_at: i64,
     pub expires_at: i64,
 }
@@ -495,9 +512,9 @@ fn create_flow_statement(flow: &NewFlow<'_>, cap: i64) -> Statement {
     Statement::new(
         "INSERT INTO auth_flows
            (state_hash, provider, code_verifier, redirect_uri, mode, link_user_id,
-            created_at, expires_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-         WHERE (SELECT COUNT(*) FROM auth_flows) < ?9",
+            next_path, created_at, expires_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+         WHERE (SELECT COUNT(*) FROM auth_flows) < ?10",
         vec![
             blob(flow.state_hash),
             text(flow.provider),
@@ -505,6 +522,7 @@ fn create_flow_statement(flow: &NewFlow<'_>, cap: i64) -> Statement {
             text(flow.redirect_uri),
             text(flow.mode),
             optional_uuid_blob(flow.link_user_id.as_ref()),
+            optional_text(flow.next_path),
             integer(flow.created_at),
             integer(flow.expires_at),
             integer(cap),
@@ -529,6 +547,7 @@ pub struct AuthFlowRow {
     pub mode: String,
     #[serde(with = "uuid::serde::bytes::option")]
     pub link_user_id: Option<Uuid>,
+    pub next_path: Option<String>,
     pub expires_at: i64,
 }
 
@@ -536,7 +555,7 @@ fn consume_flow_statement(state_hash: &[u8], provider: &str) -> Statement {
     Statement::new(
         "DELETE FROM auth_flows
           WHERE state_hash = ? AND provider = ?
-          RETURNING code_verifier, redirect_uri, mode, link_user_id, expires_at",
+          RETURNING code_verifier, redirect_uri, mode, link_user_id, next_path, expires_at",
         vec![blob(state_hash), text(provider)],
     )
 }
@@ -567,6 +586,194 @@ pub async fn delete_flow(db: &D1Database, state_hash: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Read one account row; the device token endpoint reports the user behind
+/// the session it mints.
+pub async fn load_user(db: &D1Database, user_id: &Uuid) -> Result<Option<User>> {
+    let statement = Statement::new(
+        "SELECT id, display_name, avatar_url, created_at FROM users WHERE id = ?",
+        vec![uuid_blob(user_id)],
+    );
+    prepare(db, &statement)?.first(None).await
+}
+
+/// A started device flow (`sekai auth login`). The CLI holds the raw device
+/// code; D1 stores only its hash, plus the short user code the browser
+/// approves and the client label shown on the approval page.
+pub struct NewDeviceFlow<'a> {
+    pub device_code_hash: &'a [u8],
+    pub user_code: &'a str,
+    pub client: Option<&'a str>,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+/// Insert a device flow only while the table is below `cap`. A user-code
+/// collision also writes nothing (`ON CONFLICT DO NOTHING`), so the caller
+/// can retry with a fresh code; the device-code hash is 256 random bits and
+/// never collides in practice.
+fn create_device_flow_statement(flow: &NewDeviceFlow<'_>, cap: i64) -> Statement {
+    Statement::new(
+        "INSERT INTO device_flows
+           (device_code_hash, user_code, client, created_at, expires_at)
+         SELECT ?1, ?2, ?3, ?4, ?5
+         WHERE (SELECT COUNT(*) FROM device_flows) < ?6
+         ON CONFLICT (user_code) DO NOTHING",
+        vec![
+            blob(flow.device_code_hash),
+            text(flow.user_code),
+            optional_text(flow.client),
+            integer(flow.created_at),
+            integer(flow.expires_at),
+            integer(cap),
+        ],
+    )
+}
+
+/// Persist a started device flow. `false` means the pending-flow cap was
+/// reached or the user code collided; no row was written either way.
+pub async fn create_device_flow(db: &D1Database, flow: &NewDeviceFlow<'_>) -> Result<bool> {
+    let result = prepare(
+        db,
+        &create_device_flow_statement(flow, MAX_PENDING_DEVICE_FLOWS),
+    )?
+    .run()
+    .await?;
+    Ok(result.meta()?.and_then(|meta| meta.changes).unwrap_or(0) > 0)
+}
+
+/// A device flow row: `user_id` is `None` while pending and the approving
+/// account once approved. The client label rides the consume path only.
+#[derive(Debug, Deserialize)]
+pub struct DeviceFlowRow {
+    #[serde(with = "uuid::serde::bytes::option")]
+    pub user_id: Option<Uuid>,
+    pub expires_at: i64,
+}
+
+fn device_flow_by_hash_statement(device_code_hash: &[u8]) -> Statement {
+    Statement::new(
+        "SELECT user_id, expires_at FROM device_flows WHERE device_code_hash = ?",
+        vec![blob(device_code_hash)],
+    )
+}
+
+fn device_flow_by_user_code_statement(user_code: &str) -> Statement {
+    Statement::new(
+        "SELECT user_id, expires_at FROM device_flows WHERE user_code = ?",
+        vec![text(user_code)],
+    )
+}
+
+/// Look up a device flow by the hash of the CLI's device code.
+pub async fn load_device_flow(
+    db: &D1Database,
+    device_code_hash: &[u8],
+) -> Result<Option<DeviceFlowRow>> {
+    prepare(db, &device_flow_by_hash_statement(device_code_hash))?
+        .first(None)
+        .await
+}
+
+/// Delete a device flow; the token endpoint reclaims expired rows it sees.
+pub async fn delete_device_flow(db: &D1Database, device_code_hash: &[u8]) -> Result<()> {
+    let statement = Statement::new(
+        "DELETE FROM device_flows WHERE device_code_hash = ?",
+        vec![blob(device_code_hash)],
+    );
+    prepare(db, &statement)?.run().await?;
+    Ok(())
+}
+
+/// The outcome of approving a device flow.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ApproveOutcome {
+    /// The flow now names this account (a repeat approval by the same
+    /// account is idempotent).
+    Approved,
+    /// No flow carries this user code.
+    NotFound,
+    /// The flow expired before approval.
+    Expired,
+    /// Another account already approved the flow.
+    Conflict,
+}
+
+/// Approve a pending flow for `user_id`. The conditional update is the
+/// serialization point: a pending flow binds to its first approver, a
+/// repeat approval by the same account succeeds, and a foreign account
+/// never steals an approved flow.
+fn approve_device_flow_statement(user_code: &str, user_id: &Uuid, now: i64) -> Statement {
+    Statement::new(
+        "UPDATE device_flows SET user_id = ?1
+          WHERE user_code = ?2 AND expires_at > ?3
+            AND (user_id IS NULL OR user_id = ?1)
+          RETURNING user_id",
+        vec![uuid_blob(user_id), text(user_code), integer(now)],
+    )
+}
+
+pub async fn approve_device_flow(
+    db: &D1Database,
+    user_code: &str,
+    user_id: &Uuid,
+    now: i64,
+) -> Result<ApproveOutcome> {
+    let updated: Option<OwnerRow> =
+        prepare(db, &approve_device_flow_statement(user_code, user_id, now))?
+            .first(None)
+            .await?;
+    if updated.is_some() {
+        return Ok(ApproveOutcome::Approved);
+    }
+    // The update matched nothing: distinguish an unknown code, an expired
+    // flow, and an approval owned by another account.
+    let Some(flow) = prepare(db, &device_flow_by_user_code_statement(user_code))?
+        .first::<DeviceFlowRow>(None)
+        .await?
+    else {
+        return Ok(ApproveOutcome::NotFound);
+    };
+    if flow.expires_at <= now {
+        return Ok(ApproveOutcome::Expired);
+    }
+    Ok(if flow.user_id == Some(*user_id) {
+        ApproveOutcome::Approved
+    } else {
+        ApproveOutcome::Conflict
+    })
+}
+
+/// An approved device flow consumed by the token endpoint.
+#[derive(Debug, Deserialize)]
+pub struct ApprovedDevice {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    pub user_id: Uuid,
+    pub client: Option<String>,
+}
+
+/// Device flows are single-use: only an approved row is deleted and
+/// returned, so concurrent polls cannot both mint a session, and a pending
+/// flow stays intact for its next poll.
+fn consume_device_flow_statement(device_code_hash: &[u8]) -> Statement {
+    Statement::new(
+        "DELETE FROM device_flows
+          WHERE device_code_hash = ? AND user_id IS NOT NULL
+          RETURNING user_id, client",
+        vec![blob(device_code_hash)],
+    )
+}
+
+pub async fn consume_device_flow(
+    db: &D1Database,
+    device_code_hash: &[u8],
+) -> Result<Option<ApprovedDevice>> {
+    let mut rows = prepare(db, &consume_device_flow_statement(device_code_hash))?
+        .all()
+        .await?
+        .results::<ApprovedDevice>()?;
+    Ok(rows.pop())
+}
+
 /// A malformed batch response is a storage failure; D1 always answers one
 /// result per statement and the upsert always returns its owner.
 fn storage_failure() -> Error {
@@ -582,7 +789,10 @@ mod tests {
 
     /// The deployed schema, applied verbatim so the tests exercise the real
     /// tables, constraints, and indexes.
-    const SCHEMA: &str = include_str!("../../../migrations/0002_auth.sql");
+    const SCHEMA: &[&str] = &[
+        include_str!("../../../migrations/0002_auth.sql"),
+        include_str!("../../../migrations/0004_device_auth.sql"),
+    ];
 
     async fn pool() -> SqlitePool {
         // One connection keeps the whole test on a single in-memory database.
@@ -592,7 +802,9 @@ mod tests {
             .await
             .unwrap();
         // `raw_sql` runs the whole script (comments and all) as SQLite parses it.
-        sqlx::raw_sql(SCHEMA).execute(&pool).await.unwrap();
+        for &migration in SCHEMA {
+            sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+        }
         pool
     }
 
@@ -850,6 +1062,7 @@ mod tests {
             redirect_uri: "https://example.com/api/auth/discord/callback",
             mode,
             link_user_id,
+            next_path: None,
             created_at: 1,
             expires_at,
         }
@@ -965,6 +1178,187 @@ mod tests {
         let row: AuthFlowRow = serde_json::from_value(rows[0].clone()).unwrap();
         assert_eq!(row.mode, "link");
         assert_eq!(row.link_user_id, Some(user));
+        assert_eq!(row.next_path, None);
+    }
+
+    #[tokio::test]
+    async fn login_flow_round_trips_its_next_path() {
+        let pool = pool().await;
+        let state_hash = sha256("next");
+        let mut flow = flow(&state_hash, "discord", "login", None, 100);
+        flow.next_path = Some("/device?user_code=BCDF-GHJK");
+        exec(&pool, &create_flow_statement(&flow, 10)).await;
+
+        let rows = exec(&pool, &consume_flow_statement(&state_hash, "discord")).await;
+        let row: AuthFlowRow = serde_json::from_value(rows[0].clone()).unwrap();
+        assert_eq!(
+            row.next_path.as_deref(),
+            Some("/device?user_code=BCDF-GHJK")
+        );
+    }
+
+    fn device_flow<'a>(
+        device_code_hash: &'a [u8],
+        user_code: &'a str,
+        client: Option<&'a str>,
+        expires_at: i64,
+    ) -> NewDeviceFlow<'a> {
+        NewDeviceFlow {
+            device_code_hash,
+            user_code,
+            client,
+            created_at: 1,
+            expires_at,
+        }
+    }
+
+    #[tokio::test]
+    async fn device_flow_approves_and_consumes_single_use() {
+        let pool = pool().await;
+        let user = new_id();
+        seed_user(&pool, &user, "A").await;
+        let hash = sha256("device-code");
+        assert_eq!(
+            exec(
+                &pool,
+                &create_device_flow_statement(
+                    &device_flow(&hash, "BCDF-GHJK", Some("sekai-cli/0.1.0"), 100),
+                    10,
+                ),
+            )
+            .await
+            .len(),
+            0
+        );
+
+        let rows = exec(&pool, &device_flow_by_hash_statement(&hash)).await;
+        let row: DeviceFlowRow = serde_json::from_value(rows[0].clone()).unwrap();
+        assert_eq!(row.user_id, None);
+
+        // A pending flow cannot be consumed.
+        assert_eq!(
+            exec(&pool, &consume_device_flow_statement(&hash)).await,
+            Vec::<Value>::new()
+        );
+
+        let approve = approve_device_flow_statement("BCDF-GHJK", &user, 10);
+        assert_eq!(exec(&pool, &approve).await.len(), 1);
+        // A repeat approval by the same account is idempotent.
+        assert_eq!(exec(&pool, &approve).await.len(), 1);
+        // Another account cannot steal the approved flow.
+        let stranger = new_id();
+        seed_user(&pool, &stranger, "B").await;
+        assert_eq!(
+            exec(
+                &pool,
+                &approve_device_flow_statement("BCDF-GHJK", &stranger, 10),
+            )
+            .await,
+            Vec::<Value>::new()
+        );
+
+        let rows = exec(&pool, &consume_device_flow_statement(&hash)).await;
+        let approved: ApprovedDevice = serde_json::from_value(rows[0].clone()).unwrap();
+        assert_eq!(approved.user_id, user);
+        assert_eq!(approved.client.as_deref(), Some("sekai-cli/0.1.0"));
+        // Consumed: a replay finds nothing.
+        assert_eq!(
+            exec(&pool, &consume_device_flow_statement(&hash)).await,
+            Vec::<Value>::new()
+        );
+        assert_eq!(
+            exec(&pool, &device_flow_by_hash_statement(&hash)).await,
+            Vec::<Value>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn device_flow_approval_reports_unknown_and_expired() {
+        let pool = pool().await;
+        let user = new_id();
+        seed_user(&pool, &user, "A").await;
+
+        assert_eq!(
+            exec(
+                &pool,
+                &approve_device_flow_statement("BCDF-GHJK", &user, 10),
+            )
+            .await,
+            Vec::<Value>::new()
+        );
+
+        let hash = sha256("expired-device");
+        exec(
+            &pool,
+            &create_device_flow_statement(&device_flow(&hash, "BCDF-GHJK", None, 5), 10),
+        )
+        .await;
+        assert_eq!(
+            exec(
+                &pool,
+                &approve_device_flow_statement("BCDF-GHJK", &user, 10),
+            )
+            .await,
+            Vec::<Value>::new()
+        );
+        // The expired row stays for the cleanup pass, but never approves.
+        let rows = exec(&pool, &device_flow_by_user_code_statement("BCDF-GHJK")).await;
+        let row: DeviceFlowRow = serde_json::from_value(rows[0].clone()).unwrap();
+        assert!(row.expires_at <= 10);
+    }
+
+    #[tokio::test]
+    async fn create_device_flow_stops_at_the_pending_cap() {
+        let pool = pool().await;
+        let first =
+            create_device_flow_statement(&device_flow(&sha256("d1"), "BCDF-GHJK", None, 100), 1);
+        exec(&pool, &first).await;
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) AS n FROM device_flows").await,
+            1
+        );
+
+        // Table is at the cap: the conditional insert writes nothing.
+        let second =
+            create_device_flow_statement(&device_flow(&sha256("d2"), "BCDF-GHJM", None, 100), 1);
+        exec(&pool, &second).await;
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) AS n FROM device_flows").await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn create_device_flow_skips_a_colliding_user_code() {
+        let pool = pool().await;
+        let first = sha256("first");
+        exec(
+            &pool,
+            &create_device_flow_statement(&device_flow(&first, "BCDF-GHJK", None, 100), 10),
+        )
+        .await;
+
+        // A colliding user code writes nothing and leaves the first flow intact.
+        let second = sha256("second");
+        exec(
+            &pool,
+            &create_device_flow_statement(&device_flow(&second, "BCDF-GHJK", None, 100), 10),
+        )
+        .await;
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) AS n FROM device_flows").await,
+            1
+        );
+        assert_eq!(
+            exec(&pool, &device_flow_by_hash_statement(&first))
+                .await
+                .len(),
+            1
+        );
+        assert_eq!(
+            exec(&pool, &device_flow_by_hash_statement(&second)).await,
+            Vec::<Value>::new()
+        );
     }
 
     #[tokio::test]
@@ -996,11 +1390,28 @@ mod tests {
             &create_flow_statement(&flow(&sha256("f-live"), "discord", "login", None, 100), 10),
         )
         .await;
+        exec(
+            &pool,
+            &create_device_flow_statement(&device_flow(&sha256("d-old"), "BCDF-GHJK", None, 5), 10),
+        )
+        .await;
+        exec(
+            &pool,
+            &create_device_flow_statement(
+                &device_flow(&sha256("d-live"), "BCDF-GHJM", None, 100),
+                10,
+            ),
+        )
+        .await;
 
         exec_batch(&pool, &cleanup_statements(10)).await;
         assert_eq!(count(&pool, "SELECT COUNT(*) AS n FROM sessions").await, 1);
         assert_eq!(
             count(&pool, "SELECT COUNT(*) AS n FROM auth_flows").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) AS n FROM device_flows").await,
             1
         );
     }

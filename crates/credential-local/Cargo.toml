@@ -1,0 +1,26 @@
+[package]
+name = "sekai-credential-local"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OS keyring credential storage for Sekai remotes"
+keywords = ["minecraft", "version-control", "credentials"]
+
+[lints]
+workspace = true
+
+[features]
+# In-memory secret store for downstream tests, mirroring sekai-storage's
+# feature-gated fake; never compiled into a normal build.
+testing = []
+
+[dependencies]
+keyring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# NamedTempFile gives the fallback file its atomic sibling-plus-rename write.
+tempfile.workspace = true
+# Already in the graph through reqwest; naming it directly adds no crate.
+url.workspace = true

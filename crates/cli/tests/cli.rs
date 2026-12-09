@@ -6,7 +6,7 @@ const H3: &str = "03030303030303030303030303030303030303030303030303030303030303
 use sekai_app::{Dimension, Rect, Revision};
 use sekai_cli::{
     cli::{
-        BranchArgs, CacheCommand, Cli, Command, ConfigArgs, DiffArgs, InlineSelection,
+        AuthCommand, BranchArgs, CacheCommand, Cli, Command, ConfigArgs, DiffArgs, InlineSelection,
         OnMissingBlob, OnMissingFile, RegionSpec, RepoAddressArg, RepoCommand, ScopeCommand,
         Selection, TimingArgs, WorktreeCommand,
     },
@@ -1393,6 +1393,70 @@ fn parses_repo_list() {
         vec![
             "sekai", "repo", "list", "--remote", "http://h", "--limit", "zero",
         ],
+    ] {
+        assert!(
+            Cli::try_parse_from(&args).is_err(),
+            "{args:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn parses_auth_login() {
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "auth",
+        "login",
+        "--remote",
+        "http://localhost:8787",
+        "--no-browser",
+        "--json",
+    ])
+    .expect("auth login parses");
+    let Command::Auth {
+        action:
+            AuthCommand::Login {
+                remote,
+                no_browser: true,
+                json: true,
+            },
+    } = &cli.command
+    else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert_eq!(remote.as_str(), "http://localhost:8787/");
+    assert_eq!(cli.command.name(), "auth");
+    assert!(cli.command.output_json());
+
+    // The flags are optional; the remote is not.
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "auth",
+        "login",
+        "--remote",
+        "http://localhost:8787",
+    ])
+    .expect("auth login parses without the optional flags");
+    assert!(matches!(
+        &cli.command,
+        Command::Auth {
+            action: AuthCommand::Login {
+                no_browser: false,
+                json: false,
+                ..
+            }
+        }
+    ));
+    assert!(!cli.command.output_json());
+
+    for args in [
+        // The remote is required and must be an http(s) URL.
+        vec!["sekai", "auth", "login"],
+        vec!["sekai", "auth", "login", "--remote", "not a url"],
+        vec!["sekai", "auth", "login", "--remote", "ftp://host"],
+        // login is the only operation so far.
+        vec!["sekai", "auth"],
+        vec!["sekai", "auth", "logout", "--remote", "http://h"],
     ] {
         assert!(
             Cli::try_parse_from(&args).is_err(),
