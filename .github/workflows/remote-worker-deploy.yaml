@@ -110,10 +110,12 @@ jobs:
           user=$(jq -r '.user.login' <<<"$pr_json")
           head_repo=$(jq -r '.head.repo.full_name // ""' <<<"$pr_json")
           head_ref=$(jq -r '.head.ref' <<<"$pr_json")
-          base_ref=$(jq -r '.base.ref' <<<"$pr_json")
+          # A stacked pull request targets its parent branch; the stack's root
+          # is what must still resolve back to the default branch.
+          target_ref=$(jq -r '.stack.base.ref // .base.ref' <<<"$pr_json")
           has_preview=$(jq -r '[.labels[].name] | index("preview") != null' <<<"$pr_json")
 
-          test "$base_ref" = 'main'
+          test "$target_ref" = 'main'
 
           # A forged request artifact must not be able to address another
           # pull request's preview. A closed PR may have lost its fork repo,
