@@ -1,6 +1,6 @@
 # ADR-0044: D1 repository registry for the remote worker
 
-- Status: Accepted
+- Status: Superseded in part by [ADR-0045](0045-organization-membership.md)
 - Date: 2026-12-01
 
 ## Context

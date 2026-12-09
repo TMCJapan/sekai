@@ -2,12 +2,17 @@
 //!
 //! One module per resource: a handler lives next to its wire types, and
 //! new endpoints register here. `auth` serves the static site's account
-//! pages; the repository surface grows into `repos` (read, delete, sync
-//! push/pull) as ADR-0041 lands.
+//! pages, `organizations` owns the namespace and membership, and the
+//! repository surface (`repos`) grows into read, delete, and sync
+//! push/pull as ADR-0041 lands.
 
 mod auth;
 mod health;
+mod organizations;
 mod repos;
+
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use worker::Router;
 
@@ -42,6 +47,8 @@ pub(crate) fn serves_method(method: &str) -> bool {
 pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
     Router::with_data(cors)
         .get("/health", health::get)
+        .get_async("/v1/organizations", organizations::list)
+        .post_async("/v1/organizations", organizations::create)
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
         .get_async("/api/auth/session", auth::session)

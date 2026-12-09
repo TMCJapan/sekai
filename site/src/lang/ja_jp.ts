@@ -217,6 +217,7 @@ export const copy: Dictionary = {
     noSessions: "ログイン中の端末はありません。",
     refresh: "再読み込み",
     createRepo: "リポジトリを作成",
+    createOrganization: "organization を作成",
   },
   newRepo: {
     meta: {
@@ -246,7 +247,14 @@ export const copy: Dictionary = {
     formBody:
       "organization/name のアドレスで登録します。説明は任意で、あとからリポジトリの用途を思い出せるように残せます。",
     organization: "Organization",
-    organizationHint: "英数字と . _ - を使った 1〜255 バイト。",
+    organizationPlaceholder: "organization を選択",
+    organizationHint: "参加中の organization だけが表示されます。",
+    organizationsLoading: "参加中の organization を読み込み中…",
+    organizationsError: "参加中の organization を取得できませんでした。",
+    noOrganizations:
+      "参加中の organization がありません。リポジトリを作成する前に organization を作成してください。",
+    createOrganization: "organization を作成",
+    retry: "再読み込み",
     name: "リポジトリ名",
     nameHint: "organization 内で一意になる名前。",
     description: "説明",
@@ -278,10 +286,69 @@ export const copy: Dictionary = {
       invalidDescription: "説明の長さを確認してください。",
       invalidRequest:
         "送信内容を処理できませんでした。入力内容を確認してください。",
+      notOrganizationMember:
+        "この organization のメンバーではありません。organization の一覧を読み込み直してから、もう一度お試しください。",
+      organizationNotFound:
+        "この organization は存在しません。organization の一覧を読み込み直してください。",
       storage:
         "リポジトリを保存できませんでした。時間をおいて、もう一度お試しください。",
       unauthorized: "ログインが必要です。ログインページに移動します。",
       unknown: "リポジトリを作成できませんでした。もう一度お試しください。",
+    },
+  },
+  newOrg: {
+    meta: {
+      title: "organization を作成 — sekai",
+      description:
+        "リポジトリとそのメンバーをまとめる sekai の organization を作成します。",
+    },
+    eyebrow: "new organization",
+    heading: "organization を作成",
+    lead: "organization はリポジトリが属する名前空間です。作成すると、同じ名前の下でリポジトリをホストし、メンバーを招いて作業できます。",
+    facts: [
+      {
+        title: "フォルダではなく名前空間",
+        body: "organization 名は、my-org/my-world のようにリポジトリのアドレスの前半になります。",
+      },
+      {
+        title: "作成者は自動で参加",
+        body: "organization を作成すると、作成者がメンバーとして参加します。リポジトリ作成画面には、参加中の organization だけが表示されます。",
+      },
+      {
+        title: "名前の文法",
+        body: "名前は 1〜255 バイトの英数字と . _ - で指定します。大文字と小文字は区別され、重複はできません。",
+      },
+    ],
+    formLabel: "create organization",
+    formHeading: "organization の詳細",
+    formBody:
+      "リポジトリをまとめる名前を決めてください。この名前は各リポジトリのアドレスの一部になります。",
+    name: "organization 名",
+    nameHint: "英数字と . _ - を使った 1〜255 バイト。",
+    submit: "organization を作成",
+    submitting: "作成中…",
+    createdTitle: "organization を作成しました",
+    createdBody:
+      "この organization のメンバーになりました。この organization の下にリポジトリを作成できます。",
+    createRepo: "リポジトリを作成",
+    createAnother: "続けて作成",
+    viewAccount: "アカウントに戻る",
+    loading: "読み込み中…",
+    signInFirst:
+      "organization を作成するにはログインが必要です。ログインページに移動します。",
+    errors: {
+      required: "入力してください。",
+      invalidName:
+        "英数字と . _ - だけを使い、1〜255 バイトで入力してください。",
+      tooLong: (max) => `${max} バイト以内で入力してください。`,
+      exists:
+        "同じ名前の organization が既に存在します。別の名前を入力してください。",
+      invalidRequest:
+        "送信内容を処理できませんでした。入力内容を確認してください。",
+      storage:
+        "organization を保存できませんでした。時間をおいて、もう一度お試しください。",
+      unauthorized: "ログインが必要です。ログインページに移動します。",
+      unknown: "organization を作成できませんでした。もう一度お試しください。",
     },
   },
 };

@@ -1,9 +1,9 @@
 # sekai site
 
-The site for sekai: a landing page plus `/login`, `/account`, and `/new`, built
-as a Vue 3 single-page app with [Vue Router](https://router.vuejs.org) and
-compiled by [Vize](https://vizejs.dev) through
-[`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
+The site for sekai: a landing page plus `/login`, `/account`, `/new`, and
+`/organizations/new`, built as a Vue 3 single-page app with
+[Vue Router](https://router.vuejs.org) and compiled by [Vize](https://vizejs.dev)
+through [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
 
 ## Requirements
 
@@ -27,7 +27,8 @@ bun run typecheck
 ```
 
 The static output is written to `site/dist/`. The site ships no server code:
-`/api/auth/*` and `/v1/repos` are served by `crates/remote-worker`.
+`/api/auth/*`, `/v1/organizations`, and `/v1/repos` are served by
+`crates/remote-worker`.
 
 Routes use HTML5 history mode and are defined in `src/router.ts`. The Worker
 deployment resolves unknown paths to `index.html` via
@@ -41,9 +42,13 @@ successful Discord or GitHub sign-in creates the account. `/account` lists the
 linked identities and every browser session, and can revoke them individually.
 Unlinked providers can be attached to the account from the same page.
 
-`/new` creates a hosted repository through `POST /v1/repos`. The page requires
-a signed-in session and redirects anonymous visitors to `/login` before showing
-the form.
+`/organizations/new` creates an organization through
+`POST /v1/organizations`; the creator becomes its owner. `/new` creates a
+hosted repository through `POST /v1/repos`. Both pages require a signed-in
+session and redirect anonymous visitors to `/login` before showing the form.
+The repository form's organization field is a selector populated from
+`GET /v1/organizations`, so only organizations the user belongs to are
+offered.
 
 The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
 browser only receives an opaque session cookie; the database stores its SHA-256
@@ -104,18 +109,20 @@ run with `bunx -b`.
 ## Layout
 
 - `src/main.ts` — creates the app and installs the router
-- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, and `/new`
+- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, and `/organizations/new`
 - `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
   components used only by that page live beside it
   - `home/index.vue` — `/` (the landing page and its sections)
   - `login/index.vue` — `/login`
   - `account/index.vue` — `/account`
   - `new/index.vue` — `/new`
+  - `new-organization/index.vue` — `/organizations/new`
 - `src/App.vue` — app shell around the router view
 - `src/components/` — shared header, footer, and provider marks
 - `src/content.ts` — Japanese and English copy
 - `src/world.ts` — deterministic 32 × 32 chunk map and demo commits
 - `src/auth.ts` — session state and the authenticated account operations
+- `src/organizations.ts` — organization listing and creation
 - `src/repos.ts` — repository creation and client-side address validation
 - `src/api.ts` — API base URL, shared request helper, and OAuth start links
 - `src/api-types.ts` — wire types mirroring the Rust DTOs

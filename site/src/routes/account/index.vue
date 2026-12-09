@@ -236,6 +236,13 @@ async function signOut(): Promise<void> {
               {{ t.account.createRepo }}
             </RouterLink>
 
+            <RouterLink
+              class="btn btn--ghost auth-action"
+              to="/organizations/new"
+            >
+              {{ t.account.createOrganization }}
+            </RouterLink>
+
             <button
               class="btn btn--ghost auth-action"
               type="button"

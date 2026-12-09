@@ -23,8 +23,9 @@ directory = "../../site/dist"
 run_worker_first = ["/api/*", "/v1/*", "/health"]
 not_found_handling = "single-page-application"
 
-# Single D1 database for the worker: the repository registry queried by
-# `POST /v1/repos` (ADR-0044) and the account state behind `/api/auth`.
+# Single D1 database for the worker: organization membership, the repository
+# registry queried by `POST /v1/repos` (ADR-0044), and the account state
+# behind `/api/auth`.
 # Run `wrangler d1 create sekai-remote` and replace the committed id with the
 # one it prints before deploying to your account; local development only needs
 # the binding name.

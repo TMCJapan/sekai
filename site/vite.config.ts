@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import vize from "@vizejs/vite-plugin";
 
 export default defineConfig({
-  // History-mode routes (`/login`, `/account`, `/new`) all resolve to one index.html.
+  // History-mode routes (`/login`, `/account`, `/new`, `/organizations/new`) all resolve to one index.html.
   base: "/",
   // Vize compiles the SFCs natively; @vitejs/plugin-vue is not part of this project.
   plugins: [vize()],

@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RouterLink, useRouter } from "vue-router";
-import { REPO_ERROR, type RepositoryRecord } from "../../api-types";
+import { RouterLink, useRoute, useRouter } from "vue-router";
+import {
+  REPO_ERROR,
+  type OrganizationSummary,
+  type RepositoryRecord,
+} from "../../api-types";
 import { ApiError } from "../../api";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
+import { listOrganizations } from "../../organizations";
 import {
   REPO_DESCRIPTION_MAX_BYTES,
   REPO_NAME_MAX_BYTES,
@@ -15,6 +20,7 @@ import {
 
 const { t } = useI18n();
 const { user, ready } = useAuth();
+const route = useRoute();
 const router = useRouter();
 
 const organization = ref("");
@@ -23,6 +29,8 @@ const description = ref("");
 const submitting = ref(false);
 const result = ref<RepositoryRecord | null>(null);
 const formError = ref<string | null>(null);
+const organizations = ref<OrganizationSummary[]>([]);
+const organizationsState = ref<"idle" | "loading" | "ready" | "error">("idle");
 const fieldErrors = ref<{
   organization: string | null;
   name: string | null;
@@ -39,13 +47,44 @@ const descriptionBytes = computed(() => utf8Length(description.value));
 
 let redirecting = false;
 
+async function loadOrganizations(): Promise<void> {
+  organizationsState.value = "loading";
+  try {
+    const list = await listOrganizations();
+    organizations.value = list;
+    const requested =
+      typeof route.query.organization === "string"
+        ? route.query.organization
+        : "";
+    const current = organization.value.trim();
+    const selected = list.find(
+      (entry) => entry.name === requested || entry.name === current,
+    );
+    organization.value = selected?.name ?? list[0]?.name ?? "";
+    organizationsState.value = "ready";
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      void router.replace({ name: "login" });
+      return;
+    }
+    organizationsState.value = "error";
+  }
+}
+
 watch(
   [ready, user],
   ([isReady, current]) => {
-    if (isReady && !current && !redirecting) {
-      redirecting = true;
-      void router.replace({ name: "login" });
+    if (!isReady) {
+      return;
     }
+    if (!current) {
+      if (!redirecting) {
+        redirecting = true;
+        void router.replace({ name: "login" });
+      }
+      return;
+    }
+    void loadOrganizations();
   },
   { immediate: true },
 );
@@ -74,6 +113,10 @@ function submitErrorMessage(error: unknown): string {
       return messages.invalidName;
     case REPO_ERROR.invalidDescription:
       return messages.invalidDescription;
+    case REPO_ERROR.notOrganizationMember:
+      return messages.notOrganizationMember;
+    case REPO_ERROR.organizationNotFound:
+      return messages.organizationNotFound;
     case REPO_ERROR.badRequest:
       return messages.invalidRequest;
     case REPO_ERROR.storage:
@@ -87,7 +130,6 @@ function reset(): void {
   result.value = null;
   formError.value = null;
   fieldErrors.value = { organization: null, name: null, description: null };
-  organization.value = "";
   name.value = "";
   description.value = "";
 }
@@ -124,6 +166,13 @@ async function submit(): Promise<void> {
       return;
     }
     formError.value = submitErrorMessage(error);
+    if (
+      error instanceof ApiError &&
+      (error.code === REPO_ERROR.notOrganizationMember ||
+        error.code === REPO_ERROR.organizationNotFound)
+    ) {
+      void loadOrganizations();
+    }
   } finally {
     submitting.value = false;
   }
@@ -184,9 +233,45 @@ async function submit(): Promise<void> {
           </button>
         </div>
 
+        <div v-else-if="!user" class="auth-card">
+          <p class="auth-loading">{{ t.newRepo.signInFirst }}</p>
+        </div>
+
+        <div v-else-if="organizationsState === 'loading'" class="auth-card">
+          <p class="auth-loading">{{ t.newRepo.organizationsLoading }}</p>
+        </div>
+
+        <div v-else-if="organizationsState === 'error'" class="auth-card">
+          <p class="auth-alert" role="alert">
+            {{ t.newRepo.organizationsError }}
+          </p>
+          <button
+            class="btn btn--ghost auth-action"
+            type="button"
+            @click="loadOrganizations"
+          >
+            {{ t.newRepo.retry }}
+          </button>
+        </div>
+
+        <div v-else-if="organizations.length === 0" class="auth-card">
+          <p class="auth-card-label">{{ t.newRepo.formLabel }}</p>
+          <h2 class="auth-card-title">{{ t.newRepo.formHeading }}</h2>
+          <p class="auth-card-text">{{ t.newRepo.noOrganizations }}</p>
+          <RouterLink
+            class="btn btn--solid auth-action"
+            to="/organizations/new"
+          >
+            {{ t.newRepo.createOrganization }}
+          </RouterLink>
+          <RouterLink class="btn btn--ghost auth-action" to="/account">
+            {{ t.newRepo.viewAccount }}
+          </RouterLink>
+        </div>
+
         <form
           v-else-if="user"
-          class="auth-card repo-form"
+          class="auth-card"
           novalidate
           @submit.prevent="submit"
         >
@@ -194,50 +279,57 @@ async function submit(): Promise<void> {
           <h2 class="auth-card-title">{{ t.newRepo.formHeading }}</h2>
           <p class="auth-card-text">{{ t.newRepo.formBody }}</p>
 
-          <p v-if="formError" class="auth-alert repo-form-error" role="alert">
+          <p v-if="formError" class="auth-alert form-alert" role="alert">
             {{ formError }}
           </p>
 
-          <div class="repo-field">
-            <label class="repo-field-label" for="repo-organization">
+          <div class="form-field">
+            <label class="form-field-label" for="repo-organization">
               {{ t.newRepo.organization }}
             </label>
-            <input
+            <select
               id="repo-organization"
               v-model="organization"
-              class="repo-input"
-              type="text"
-              autocomplete="off"
-              autocapitalize="none"
-              spellcheck="false"
+              class="form-input"
               :aria-invalid="fieldErrors.organization ? 'true' : 'false'"
               :aria-describedby="
                 fieldErrors.organization
                   ? 'repo-organization-hint repo-organization-error'
                   : 'repo-organization-hint'
               "
-            />
-            <p id="repo-organization-hint" class="repo-hint">
+            >
+              <option value="" disabled>
+                {{ t.newRepo.organizationPlaceholder }}
+              </option>
+              <option
+                v-for="entry in organizations"
+                :key="entry.name"
+                :value="entry.name"
+              >
+                {{ entry.name }}
+              </option>
+            </select>
+            <p id="repo-organization-hint" class="form-hint">
               {{ t.newRepo.organizationHint }}
             </p>
             <p
               v-if="fieldErrors.organization"
               id="repo-organization-error"
-              class="repo-error"
+              class="form-error"
               role="alert"
             >
               {{ fieldErrors.organization }}
             </p>
           </div>
 
-          <div class="repo-field">
-            <label class="repo-field-label" for="repo-name">
+          <div class="form-field">
+            <label class="form-field-label" for="repo-name">
               {{ t.newRepo.name }}
             </label>
             <input
               id="repo-name"
               v-model="name"
-              class="repo-input"
+              class="form-input"
               type="text"
               autocomplete="off"
               autocapitalize="none"
@@ -249,30 +341,30 @@ async function submit(): Promise<void> {
                   : 'repo-name-hint'
               "
             />
-            <p id="repo-name-hint" class="repo-hint">
+            <p id="repo-name-hint" class="form-hint">
               {{ t.newRepo.nameHint }}
             </p>
             <p
               v-if="fieldErrors.name"
               id="repo-name-error"
-              class="repo-error"
+              class="form-error"
               role="alert"
             >
               {{ fieldErrors.name }}
             </p>
           </div>
 
-          <div class="repo-field">
-            <label class="repo-field-label" for="repo-description">
+          <div class="form-field">
+            <label class="form-field-label" for="repo-description">
               {{ t.newRepo.description }}
-              <span class="repo-optional">{{
+              <span class="form-optional">{{
                 t.newRepo.descriptionOptional
               }}</span>
             </label>
             <textarea
               id="repo-description"
               v-model="description"
-              class="repo-input repo-textarea"
+              class="form-input form-textarea"
               rows="3"
               :aria-invalid="fieldErrors.description ? 'true' : 'false'"
               :aria-describedby="
@@ -281,14 +373,14 @@ async function submit(): Promise<void> {
                   : 'repo-description-hint'
               "
             ></textarea>
-            <div class="repo-field-foot">
-              <p id="repo-description-hint" class="repo-hint">
+            <div class="form-field-foot">
+              <p id="repo-description-hint" class="form-hint">
                 {{ t.newRepo.descriptionHint }}
               </p>
               <span
-                class="repo-count"
+                class="form-count"
                 :class="{
-                  'repo-count--over':
+                  'form-count--over':
                     descriptionBytes > REPO_DESCRIPTION_MAX_BYTES,
                 }"
               >
@@ -300,7 +392,7 @@ async function submit(): Promise<void> {
             <p
               v-if="fieldErrors.description"
               id="repo-description-error"
-              class="repo-error"
+              class="form-error"
               role="alert"
             >
               {{ fieldErrors.description }}
@@ -322,113 +414,12 @@ async function submit(): Promise<void> {
             {{ submitting ? t.newRepo.submitting : t.newRepo.submit }}
           </button>
         </form>
-
-        <p v-else class="auth-loading">{{ t.newRepo.signInFirst }}</p>
       </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.repo-form-error {
-  margin-block-start: 1.2rem;
-  margin-block-end: 0;
-}
-
-.repo-field {
-  margin-block-start: 1.15rem;
-}
-
-.repo-field-label {
-  display: flex;
-  align-items: baseline;
-  gap: 0.45rem;
-  color: var(--ink);
-  font-family: var(--font-data);
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  line-height: 1.5;
-  text-transform: uppercase;
-}
-
-.repo-optional {
-  color: var(--ink-faint);
-  font-size: 0.56rem;
-  font-weight: 400;
-  letter-spacing: 0.06em;
-}
-
-.repo-input {
-  display: block;
-  width: 100%;
-  min-height: 46px;
-  margin-block-start: 0.35rem;
-  padding: 0.6rem 0.7rem;
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-  background: var(--paper);
-  color: var(--ink);
-  font-family: var(--font-data);
-  font-size: 0.85rem;
-  line-height: 1.5;
-  transition:
-    border-color 160ms ease,
-    background-color 160ms ease;
-}
-
-.repo-input:hover {
-  border-color: var(--ink-faint);
-}
-
-.repo-input:focus-visible {
-  border-color: var(--ink);
-  outline-offset: 1px;
-}
-
-.repo-input[aria-invalid="true"] {
-  border-color: var(--redstone, #a53a2c);
-}
-
-.repo-textarea {
-  min-height: 96px;
-  resize: vertical;
-}
-
-.repo-hint {
-  margin-block-start: 0.35rem;
-  color: var(--ink-faint);
-  font-size: 0.68rem;
-  line-height: 1.7;
-}
-
-.repo-error {
-  margin-block-start: 0.35rem;
-  color: var(--redstone, #a53a2c);
-  font-size: 0.72rem;
-  line-height: 1.7;
-}
-
-.repo-field-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.25rem 0.8rem;
-}
-
-.repo-count {
-  color: var(--ink-faint);
-  font-family: var(--font-data);
-  font-size: 0.58rem;
-  line-height: 1.7;
-}
-
-.repo-count--over {
-  color: var(--redstone, #a53a2c);
-  font-weight: 600;
-}
-
 .repo-preview {
   margin-block-start: 1.3rem;
   padding-block-start: 0.9rem;
@@ -458,11 +449,6 @@ async function submit(): Promise<void> {
 .repo-preview-empty {
   color: var(--ink-faint);
   font-weight: 400 !important;
-}
-
-.repo-form button:disabled {
-  opacity: 0.6;
-  cursor: progress;
 }
 
 .repo-result-address {
