@@ -150,7 +150,8 @@ pub enum Command {
         #[command(subcommand)]
         action: RepoCommand,
     },
-    /// Sign in to a sekai remote and store the credential securely.
+    /// Sign in to a sekai remote, or inspect and remove the credential
+    /// stored for it.
     Auth {
         #[command(subcommand)]
         action: AuthCommand,
@@ -702,13 +703,37 @@ pub enum AuthCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Show the stored credential for a remote (like `gh auth status`):
+    /// whether one exists, which account it names, where it is stored,
+    /// and when it expires. Never contacts the remote.
+    Status {
+        /// Base URL of the sekai remote, e.g. `http://localhost:8787`.
+        #[arg(long, value_name = "URL", value_parser = parse_remote_url)]
+        remote: Url,
+        /// Emit output as JSON instead of human text. See docs/json.md.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sign out of a remote (like `gh auth logout`): remove the credential
+    /// stored for it. The session stays valid on the remote until it
+    /// expires or is revoked from the account page.
+    Logout {
+        /// Base URL of the sekai remote, e.g. `http://localhost:8787`.
+        #[arg(long, value_name = "URL", value_parser = parse_remote_url)]
+        remote: Url,
+        /// Emit output as JSON instead of human text. See docs/json.md.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 impl AuthCommand {
     /// Whether the operation runs in JSON mode (`--json`).
     pub const fn output_json(&self) -> bool {
         match self {
-            Self::Login { json, .. } => *json,
+            Self::Login { json, .. } | Self::Status { json, .. } | Self::Logout { json, .. } => {
+                *json
+            }
         }
     }
 }

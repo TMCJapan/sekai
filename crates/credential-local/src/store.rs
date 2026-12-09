@@ -5,7 +5,7 @@
 use keyring::Error as KeyringError;
 
 use super::file;
-use super::{Backend, Credential, Error, Result, SERVICE};
+use super::{Backend, Credential, Error, Result, SERVICE, StoredCredential};
 
 pub(crate) fn set(key: &str, credential: &Credential) -> Result<Backend> {
     #[cfg(any(test, feature = "testing"))]
@@ -30,25 +30,40 @@ pub(crate) fn set(key: &str, credential: &Credential) -> Result<Backend> {
     }
 }
 
-pub(crate) fn get(key: &str) -> Result<Option<Credential>> {
+pub(crate) fn get(key: &str) -> Result<Option<StoredCredential>> {
     #[cfg(any(test, feature = "testing"))]
     {
         let memory = super::testing::lock();
         if let Some(memory) = memory.as_ref() {
             return memory
                 .get(key)
-                .map(|json| serde_json::from_str(json).map_err(Into::into))
-                .transpose();
+                .map(|json| {
+                    serde_json::from_str(json).map(|credential| StoredCredential {
+                        credential,
+                        backend: Backend::Keyring,
+                    })
+                })
+                .transpose()
+                .map_err(Into::into);
         }
     }
 
-    let json = match keyring::Entry::new(SERVICE, key).and_then(|entry| entry.get_password()) {
-        Ok(secret) => Some(secret),
-        Err(keyring_error) if unavailable(&keyring_error) => fallback_get(key)?,
+    let (json, backend) = match keyring::Entry::new(SERVICE, key)
+        .and_then(|entry| entry.get_password())
+    {
+        Ok(secret) => (Some(secret), Backend::Keyring),
+        Err(keyring_error) if unavailable(&keyring_error) => (fallback_get(key)?, Backend::File),
         Err(err) => return Err(err.into()),
     };
-    json.map(|json| serde_json::from_str(&json).map_err(Into::into))
-        .transpose()
+    json.map(|json| {
+        serde_json::from_str::<Credential>(&json)
+            .map(|credential| StoredCredential {
+                credential,
+                backend,
+            })
+            .map_err(Into::into)
+    })
+    .transpose()
 }
 
 pub(crate) fn delete(key: &str) -> Result<bool> {

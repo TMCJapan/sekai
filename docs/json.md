@@ -27,6 +27,7 @@ carries the bare result only.
 | `tag` | tag array, written tag, or deleted tag array | n/a | no phases exist |
 | `worktree` | worktree array (`list`) or removal record (`remove`) | n/a | no phases exist |
 | `config` | entry record, key record, or entry array | n/a | no phases exist |
+| `auth` | login, status, or logout record | n/a | status and logout read the local credential store only |
 | `repo` | record or repository array | n/a | no phases exist |
 
 Without `--timing`, `--json` emits the bare result. With `--timing`,
@@ -45,7 +46,7 @@ Every invocation prints exactly one JSON object to stdout:
 {"command": "<name>", "status": "error", "error": "<full context chain>"}
 ```
 
-`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `repo`.
+`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`.
 The error string is the full anyhow context chain (outermost message
 first, then `Caused by:` lines), JSON-escaped.
 
@@ -58,6 +59,15 @@ first, then `Caused by:` lines), JSON-escaped.
 | 2 | Usage error (unknown flags, bad values). clap prints its own human-readable error to stderr. |
 
 ## Compatibility
+
+Change: the new `auth` command adds `login` and `status`. `login` returns
+the account and expiry the remote granted; `status` returns the locally
+stored credential, its expiry, and its storage backend. See the `auth`
+payload below.
+
+Change: `auth` gains `logout`, which removes the locally stored credential
+for a remote. The remote session is not revoked and stays valid until it
+expires or is revoked from the account page. See the `auth` payload below.
 
 Semantics change: a revision's name resolves to a tag as well as a
 branch or a remote-tracking ref, and may be qualified (`tags/v1`,
@@ -542,6 +552,46 @@ canonical key order:
 `--name-only` is human-only (refused with `--json`, like `--progress`);
 filter names with `jq` (`.result[].key`). Keys are case-insensitive on
 input and always print in their canonical lowercase spelling.
+
+### `auth`
+
+Login (`auth login --remote <URL> [--no-browser]`) returns the account the
+device flow granted and the session's expiry:
+
+```jsonc
+{"remote": "http://localhost:8787", "display_name": "topi", "expires_at_ms": 1796688000000}
+```
+
+The one-time code and approval URL go to stderr in JSON mode, so stdout
+stays exactly one document even while the flow waits. A rejected or
+expired flow is a runtime error envelope (exit 1).
+
+Status (`auth status --remote <URL>`) reads the locally stored credential
+without contacting the remote:
+
+```jsonc
+{"remote": "http://localhost:8787", "display_name": "topi", "expires_at_ms": 1796688000000, "backend": "keyring"}
+```
+
+`backend` is `keyring` when the OS secret store served the credential and
+`file` when it came from the owner-only fallback file. `--remote` is
+required (credentials are keyed per remote and the OS keyring cannot be
+enumerated), and the reported `remote` is the canonical base URL without a
+trailing slash. No stored credential or one whose `expires_at_ms` has
+passed is a runtime error envelope (exit 1) naming `sekai auth login`.
+`status` never contacts the remote, so it cannot detect a credential
+revoked server-side.
+
+Logout (`auth logout --remote <URL>`) removes the locally stored
+credential and returns the remote whose credential was removed:
+
+```jsonc
+{"remote": "http://localhost:8787"}
+```
+
+No stored credential is a runtime error envelope (exit 1). Like `status`,
+`logout` never contacts the remote, so the session stays valid there until
+it expires or is revoked from the account page.
 
 ### `repo`
 

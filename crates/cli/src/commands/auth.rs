@@ -1,21 +1,27 @@
-//! `auth login` execution: the device flow against a sekai remote, and the
-//! credential-storage hand-off.
+//! `auth` execution: the device flow behind `auth login`, the local
+//! credential report behind `auth status`, the removal behind `auth logout`,
+//! and their output.
 //!
 //! The CLI starts a flow, shows the one-time code, and polls while the user
 //! approves in the browser; the granted session credential is stored per
-//! remote base URL through `sekai-credential-local`.
+//! remote base URL through `sekai-credential-local`. `auth status` reads the
+//! stored credential back without contacting the remote, and `auth logout`
+//! removes it just as locally.
 
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use reqwest::Url;
 use sekai_credential_local::{Backend, Credential};
+use sekai_platform::time::Clock as _;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::AuthCommand;
+use crate::commands::format_time_ms;
 use crate::commands::remote::{client, endpoint};
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
+use crate::time::OsTime;
 
 pub async fn run(action: &AuthCommand, style: Styler) -> anyhow::Result<()> {
     match action {
@@ -24,10 +30,13 @@ pub async fn run(action: &AuthCommand, style: Styler) -> anyhow::Result<()> {
             no_browser,
             json,
         } => login(remote, *no_browser, *json, style).await,
+        AuthCommand::Status { remote, json } => status(remote, *json, style).await,
+        AuthCommand::Logout { remote, json } => logout(remote, *json, style).await,
     }
 }
 
 async fn login(remote: &Url, no_browser: bool, json: bool, style: Styler) -> anyhow::Result<()> {
+    let remote_name = sekai_credential_local::remote_key(remote);
     let client = client()?;
     let start = start_flow(&client, remote).await?;
 
@@ -98,7 +107,7 @@ async fn login(remote: &Url, no_browser: bool, json: bool, style: Styler) -> any
             envelope_ok(
                 "auth",
                 &LoginRecord {
-                    remote: remote.as_str(),
+                    remote: &remote_name,
                     display_name: &granted.user.display_name,
                     expires_at_ms,
                 },
@@ -108,10 +117,121 @@ async fn login(remote: &Url, no_browser: bool, json: bool, style: Styler) -> any
         println!(
             "Logged in as {} on {}",
             style.bold(&granted.user.display_name),
-            remote
+            remote_name
         );
     }
     Ok(())
+}
+
+/// Report the credential stored for `remote` without contacting it. The
+/// keyring is synchronous, so the read hops to a blocking thread for the
+/// same reason the save does.
+async fn status(remote: &Url, json: bool, style: Styler) -> anyhow::Result<()> {
+    let remote_name = sekai_credential_local::remote_key(remote);
+    let read_remote = remote.clone();
+    let stored = tokio::task::spawn_blocking(move || {
+        sekai_credential_local::load_with_backend(&read_remote)
+    })
+    .await
+    .context("the credential read task failed")?
+    .with_context(|| format!("failed to read the credential for {remote_name}"))?;
+    let Some(stored) = stored else {
+        bail!("not logged in to {remote_name}; run `sekai auth login --remote {remote_name}`");
+    };
+    let now_ms = OsTime
+        .now_ms()
+        .and_then(|millis| i64::try_from(millis).ok())
+        .context("the system clock is unreadable")?;
+    if stored.credential.expires_at_ms <= now_ms {
+        bail!(
+            "the stored credential for {remote_name} expired at {}; \
+             run `sekai auth login --remote {remote_name}` again",
+            format_time_ms(stored.credential.expires_at_ms)
+        );
+    }
+
+    let backend = backend_label(stored.backend);
+    if json {
+        println!(
+            "{}",
+            envelope_ok(
+                "auth",
+                &StatusRecord {
+                    remote: &remote_name,
+                    display_name: &stored.credential.display_name,
+                    expires_at_ms: stored.credential.expires_at_ms,
+                    backend,
+                },
+            )?
+        );
+    } else {
+        println!(
+            "{}",
+            render_status(
+                &remote_name,
+                &stored.credential.display_name,
+                stored.credential.expires_at_ms,
+                backend,
+                style,
+            )
+        );
+    }
+    Ok(())
+}
+
+/// Remove the credential stored for `remote`. The keyring is synchronous,
+/// so the delete hops to a blocking thread for the same reason the save and
+/// the status read do. The remote session itself is not revoked: it stays
+/// valid until it expires or is revoked from the account page.
+async fn logout(remote: &Url, json: bool, style: Styler) -> anyhow::Result<()> {
+    let remote_name = sekai_credential_local::remote_key(remote);
+    let delete_remote = remote.clone();
+    let removed =
+        tokio::task::spawn_blocking(move || sekai_credential_local::delete(&delete_remote))
+            .await
+            .context("the credential delete task failed")?
+            .with_context(|| format!("failed to remove the credential for {remote_name}"))?;
+    if !removed {
+        bail!("not logged in to {remote_name}; nothing to log out");
+    }
+
+    if json {
+        let record = LogoutRecord {
+            remote: &remote_name,
+        };
+        println!("{}", envelope_ok("auth", &record)?);
+    } else {
+        println!("Logged out of {}", style.bold(&remote_name));
+    }
+    Ok(())
+}
+
+/// Human-readable backend name for the status report.
+const fn backend_label(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Keyring => "keyring",
+        Backend::File => "file",
+    }
+}
+
+/// A gh-style status block: the remote heading, the sign-in line, and the
+/// expiry.
+fn render_status(
+    remote: &str,
+    display_name: &str,
+    expires_at_ms: i64,
+    backend: &str,
+    style: Styler,
+) -> String {
+    format!(
+        "{}\n  {} Logged in to {} account {} ({})\n  - Expires at: {}",
+        style.bold(remote),
+        style.green("✓"),
+        remote,
+        style.bold(display_name),
+        backend,
+        format_time_ms(expires_at_ms),
+    )
 }
 
 /// The client label shown on the approval page and stored as the session's
@@ -304,6 +424,21 @@ struct LoginRecord<'a> {
     expires_at_ms: i64,
 }
 
+/// The `auth status` JSON payload (docs/json.md: `snake_case`, Unix millis).
+#[derive(Serialize)]
+struct StatusRecord<'a> {
+    remote: &'a str,
+    display_name: &'a str,
+    expires_at_ms: i64,
+    backend: &'a str,
+}
+
+/// The `auth logout` JSON payload: the remote whose credential was removed.
+#[derive(Serialize)]
+struct LogoutRecord<'a> {
+    remote: &'a str,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +577,114 @@ mod tests {
             .to_string();
         assert!(other.contains("HTTP 500"), "{other}");
         assert!(other.contains("boom"), "{other}");
+    }
+
+    fn live_credential() -> Credential {
+        Credential {
+            token: "session-token".to_owned(),
+            expires_at_ms: 4_000_000_000_000,
+            display_name: "topi".to_owned(),
+        }
+    }
+
+    #[test]
+    fn renders_the_status_record() {
+        let record = StatusRecord {
+            remote: "http://localhost:8787",
+            display_name: "topi",
+            expires_at_ms: 4_000_000_000_000,
+            backend: "keyring",
+        };
+        assert_eq!(
+            serde_json::to_string(&record).unwrap(),
+            r#"{"remote":"http://localhost:8787","display_name":"topi","expires_at_ms":4000000000000,"backend":"keyring"}"#
+        );
+    }
+
+    #[test]
+    fn renders_the_status_lines() {
+        assert_eq!(
+            render_status(
+                "http://localhost:8787",
+                "topi",
+                1_796_688_000_000,
+                "file",
+                Styler::disabled(),
+            ),
+            "http://localhost:8787\n  \
+             ✓ Logged in to http://localhost:8787 account topi (file)\n  \
+             - Expires at: 2026-12-08T00:00:00+00:00"
+        );
+    }
+
+    #[tokio::test]
+    async fn status_reports_a_stored_credential() {
+        sekai_credential_local::testing::use_memory_store();
+        let remote = Url::parse("http://127.0.0.1:9201").unwrap();
+        sekai_credential_local::save(&remote, &live_credential()).unwrap();
+        status(&remote, false, Styler::disabled()).await.unwrap();
+        status(&remote, true, Styler::disabled()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn status_fails_without_a_credential() {
+        sekai_credential_local::testing::use_memory_store();
+        let remote = Url::parse("http://127.0.0.1:9202").unwrap();
+        let err = status(&remote, false, Styler::disabled())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not logged in"), "{err}");
+        assert!(err.contains("sekai auth login"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn status_reports_an_expired_credential() {
+        sekai_credential_local::testing::use_memory_store();
+        let remote = Url::parse("http://127.0.0.1:9203").unwrap();
+        let expired = Credential {
+            expires_at_ms: 1_600_000_000_000,
+            ..live_credential()
+        };
+        sekai_credential_local::save(&remote, &expired).unwrap();
+        let err = status(&remote, false, Styler::disabled())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("expired"), "{err}");
+        assert!(err.contains("auth login"), "{err}");
+    }
+
+    #[test]
+    fn renders_the_logout_record() {
+        let record = LogoutRecord {
+            remote: "http://localhost:8787",
+        };
+        assert_eq!(
+            serde_json::to_string(&record).unwrap(),
+            r#"{"remote":"http://localhost:8787"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_removes_the_stored_credential() {
+        sekai_credential_local::testing::use_memory_store();
+        let remote = Url::parse("http://127.0.0.1:9204").unwrap();
+        sekai_credential_local::save(&remote, &live_credential()).unwrap();
+
+        logout(&remote, false, Styler::disabled()).await.unwrap();
+        assert_eq!(sekai_credential_local::load(&remote).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn logout_fails_without_a_credential() {
+        sekai_credential_local::testing::use_memory_store();
+        let remote = Url::parse("http://127.0.0.1:9205").unwrap();
+        let err = logout(&remote, false, Styler::disabled())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not logged in"), "{err}");
     }
 
     #[tokio::test]

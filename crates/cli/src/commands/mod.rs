@@ -33,13 +33,15 @@ pub(crate) use branch::hint;
 /// Render Unix milliseconds as RFC 3339, falling back to raw millis when
 /// the timestamp does not fit.
 fn format_time(created_at_ms: u64) -> String {
-    i64::try_from(created_at_ms)
-        .ok()
-        .and_then(|millis| jiff::Timestamp::from_millisecond(millis).ok())
-        .map_or_else(
-            || format!("{created_at_ms}ms"),
-            |time| time.display_with_offset(jiff::tz::Offset::UTC).to_string(),
-        )
+    i64::try_from(created_at_ms).map_or_else(|_| format!("{created_at_ms}ms"), format_time_ms)
+}
+
+/// [`format_time`] for the signed millisecond stamps credentials carry.
+fn format_time_ms(created_at_ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(created_at_ms).map_or_else(
+        |_| format!("{created_at_ms}ms"),
+        |time| time.display_with_offset(jiff::tz::Offset::UTC).to_string(),
+    )
 }
 
 /// The scope a selection stands for: `--scope NAME` looked up in the
