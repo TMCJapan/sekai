@@ -383,6 +383,36 @@ export const copy: Dictionary = {
       unknown: "Could not create the organization. Please try again.",
     },
   },
+  organization: {
+    meta: (name) => ({
+      title: `${name} — sekai`,
+      description: `Repositories and members of ${name} on sekai.`,
+    }),
+    eyebrow: "organization",
+    loading: "Loading repositories and members…",
+    notFoundLabel: "404 / organization",
+    notFoundTitle: "Organization not found",
+    notFoundBody: (name) =>
+      `No organization named "${name}" exists on this host.`,
+    backHome: "Back to home",
+    errorLabel: "organization",
+    errorTitle: "Could not load this organization",
+    errorBody:
+      "The server did not return the repository and member lists. Please try again later.",
+    retry: "Try again",
+    repositories: "Repositories",
+    members: "Members",
+    summary: (repositories, members) =>
+      `${repositories.toLocaleString("en-US")} ${
+        repositories === 1 ? "repository" : "repositories"
+      } · ${members.toLocaleString("en-US")} ${
+        members === 1 ? "member" : "members"
+      }`,
+    noRepositories: "No repositories yet.",
+    noMembers: "No members yet.",
+    noDescription: "No description.",
+    member: "member",
+  },
 };
 
 export const siteMeta = {

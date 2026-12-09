@@ -4,10 +4,11 @@
 //! it compiles to `wasm32-unknown-unknown` on the Workers runtime, so there
 //! is no tokio and no filesystem - repository records live in the D1
 //! registry bound as `DB` (ADR-0044). `GET /health`, `/v1/organizations`,
-//! `GET /v1/repos`, and `POST /v1/repos` exist so far; organizations group
-//! users and own the repository namespace, so creation and listing share the
-//! registry, keyed by immutable UUID v7 ids so rename and transfer can move
-//! the address (ADR-0042, ADR-0043, ADR-0045). The rest of the `/v1/repos`
+//! its public detail and member listings, `GET /v1/repos`, and
+//! `POST /v1/repos` exist so far; organizations group users and own the
+//! repository namespace, so creation and listing share the registry, keyed
+//! by immutable UUID v7 ids so rename and transfer can move the address
+//! (ADR-0042, ADR-0043, ADR-0045, ADR-0046). The rest of the `/v1/repos`
 //! surface lands with the `remote` crate's wire codec.
 //!
 //! `/api/auth` backs the static site's account pages. Account state lives in

@@ -1,5 +1,9 @@
 import { apiRequest } from "./api";
-import type { CreateRepositoryRequest, RepositoryRecord } from "./api-types";
+import type {
+  CreateRepositoryRequest,
+  RepositoryRecord,
+  RepositorySummary,
+} from "./api-types";
 
 /** Address components share the name grammar from `sekai_util::RepoName`. */
 export const REPO_NAME_MAX_BYTES = 255;
@@ -34,6 +38,15 @@ export function repoNameIssue(value: string): RepoNameIssue | null {
 
 export function utf8Length(value: string): number {
   return encoder.encode(value).length;
+}
+
+/** List repositories, optionally narrowed to one organization. */
+export async function listRepositories(
+  organization: string,
+): Promise<RepositorySummary[]> {
+  return apiRequest<RepositorySummary[]>(
+    `/v1/repos?organization=${encodeURIComponent(organization)}`,
+  );
 }
 
 /** Create the repository; the endpoint is idempotent per address. */

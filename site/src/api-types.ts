@@ -2,6 +2,9 @@
  * Wire types for `/api/auth`, `/v1/organizations`, and `/v1/repos`,
  * implemented by `crates/remote-worker`.
  *
+ * The public organization detail and member listing live under
+ * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`.
+ *
  * Keep these in sync with the Rust DTOs in
  * `crates/remote-worker/src/routes/auth/dto.rs`,
  * `crates/remote-worker/src/routes/organizations.rs`, and
@@ -74,6 +77,17 @@ export interface OrganizationSummary {
   name: string;
 }
 
+/** `GET /v1/organizations/:name`; public. */
+export interface OrganizationDetail {
+  name: string;
+}
+
+/** One public member shown on an organization page. */
+export interface OrganizationMember {
+  displayName: string;
+  avatarUrl: string | null;
+}
+
 export interface CreateOrganizationRequest {
   name: string;
 }
@@ -84,14 +98,18 @@ export interface OrganizationRecord {
   created: boolean;
 }
 
+/** One repository in a `GET /v1/repos` listing. */
+export interface RepositorySummary {
+  organization: string;
+  name: string;
+  description: string | null;
+}
+
 /**
  * `POST /v1/repos` returns the stored record. `created` is false when the
  * address already existed and the original record was left untouched.
  */
-export interface RepositoryRecord {
-  organization: string;
-  name: string;
-  description: string | null;
+export interface RepositoryRecord extends RepositorySummary {
   created: boolean;
 }
 

@@ -18,6 +18,9 @@ the native `remote` crate.
 and records its members: `POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
 `GET /v1/organizations` lists only the organizations that user belongs to.
+The public organization page reads `GET /v1/organizations/:name` for
+existence and `GET /v1/organizations/:name/members` for member profiles;
+neither requires a session.
 Every organization carries an immutable UUID v7 `id` (stored as a 16-byte
 BLOB); its unique name is what the wire uses. The repository registry keys
 `organization` on that id, so `POST /v1/repos` resolves the address name to
@@ -45,12 +48,15 @@ against the same `DB` database (`migrations/0002_auth.sql`):
 | GET    | `/api/auth/:provider/start`    | Begin sign-in; `?mode=link` links instead |
 | GET    | `/api/auth/:provider/callback` | OAuth callback                            |
 
-Organizations and repositories use the signed-in session cookie too:
+Organizations and repositories use the signed-in session cookie for writes
+and private listings; the organization detail and member reads are public:
 
 | Method | Path                  | Purpose                                             |
 | ------ | --------------------- | --------------------------------------------------- |
 | GET    | `/v1/organizations`   | Organizations the signed-in user belongs to         |
 | POST   | `/v1/organizations`   | Create an organization and its creator membership   |
+| GET    | `/v1/organizations/:name` | Public organization detail                       |
+| GET    | `/v1/organizations/:name/members` | Public member profiles                  |
 | GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
 | POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
 
@@ -156,6 +162,10 @@ curl -b cookies.txt -X POST http://localhost:8787/v1/repos \
 # 201 {"organization":"my-org","name":"my-project","description":"My new repository","created":false}
 curl 'http://localhost:8787/v1/repos?organization=my-org'
 # 200 [{"organization":"my-org","name":"my-project","description":"My new repository"}]
+curl http://localhost:8787/v1/organizations/my-org
+# 200 {"name":"my-org"}
+curl http://localhost:8787/v1/organizations/my-org/members
+# 200 [{"displayName":"...","avatarUrl":"..."}]
 curl http://localhost:8787/api/auth/session
 # {"user":null,"identities":[]}
 curl -X POST http://localhost:8787/api/auth/device/start \

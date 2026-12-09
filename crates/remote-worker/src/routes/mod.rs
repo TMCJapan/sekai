@@ -49,6 +49,8 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         .get("/health", health::get)
         .get_async("/v1/organizations", organizations::list)
         .post_async("/v1/organizations", organizations::create)
+        .get_async("/v1/organizations/:name/members", organizations::members)
+        .get_async("/v1/organizations/:name", organizations::detail)
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
         .get_async("/api/auth/session", auth::session)
