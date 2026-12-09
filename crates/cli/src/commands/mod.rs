@@ -154,7 +154,7 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
         Command::Tag(args) => tag::run(&cli.store, args).await,
         Command::Worktree { action } => worktree::run(&cli.store, action).await,
         Command::Config(args) => config::run(&cli.store, args).await,
-        Command::Repo { action } => repo::run(&cli.store, action, style).await,
+        Command::Repo { action } => repo::run(action, style).await,
         Command::Auth { action } => auth::run(action, style).await,
     }
 }

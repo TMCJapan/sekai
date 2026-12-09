@@ -2,7 +2,6 @@
 
 - Status: Accepted
 - Date: 2026-11-27
-- Updated: 2026-12-01
 
 ## Context
 
@@ -11,9 +10,8 @@ the Cloudflare worker (`crates/remote-worker`) serves only `GET /health`.
 The first user-facing remote operation is creating a hosted repository,
 shaped after `gh repo create`. Constraints:
 
-- Sekai has no account model. ADR-0040's store config now holds
-  `user.name`, so the CLI can supply a default organization, but the
-  wire address always spells both parts: `organization/name`.
+- Sekai has no account model and nowhere to store a username, so a
+  repository address always spells both parts: `organization/name`.
   ADR-0041's `{owner}` segment is spelled `organization` on this surface.
 - The worker has no storage bindings yet (no filesystem, no KV/D1/R2);
   actual creation must wait for a wasm storage backend.
@@ -25,22 +23,17 @@ shaped after `gh repo create`. Constraints:
 
 ### CLI
 
-`sekai repo create <organization/name|name> --remote <URL> [-d <text>] [--json]`
+`sekai repo create <organization/name> --remote <URL> [-d <text>] [--json]`
 
-- The address is `organization/name`, or a bare `name` created under the
-  store-scoped `user.name` (ADR-0040). A bare name needs an initialized
-  store named by `--store` and fails (exit 1) when `user.name` is unset;
-  an explicit address never opens the local store. Both spelled parts
-  validate at parse time (ADR-0013) through the new
-  `sekai_util::RepoAddress` and `RepoName` types: 1-255 bytes of ASCII
-  alphanumerics plus `.`, `_`, `-`; no `/` separator, no `.`/`..`
-  traversal - ADR-0041's component grammar, shared by the CLI and the
-  worker.
+- The address is required in `organization/name` form. Both components
+  validate at parse time (ADR-0013) through the new `sekai_util::RepoAddress`
+  and `RepoName` types: 1-255 bytes of ASCII alphanumerics plus `.`, `_`,
+  `-`; no `/` separator, no `.`/`..` traversal - ADR-0041's component
+  grammar, shared by the CLI and the worker.
 - `--remote` names the server base URL (http/https only, validated at
   parse time). There is no remote config yet; ADR-0041's repository-local
-  `config.toml` lands with `remote add`. For an explicit address no local
-  store is opened: like `gh repo create`, the command runs outside any
-  repository. A bare name reads `user.name` through the store opener.
+  `config.toml` lands with `remote add`. No local store is opened: like
+  `gh repo create`, the command runs outside any repository.
 - `-d`/`--description` is optional and omitted from the request when
   absent.
 - gh's visibility flags (`--public`/`--private`/`--internal`), `--clone`,
@@ -81,11 +74,6 @@ the backend.
 - The first remote operation is curl-debuggable end to end:
   `wrangler dev` plus
   `sekai repo create my-org/my-project --remote http://localhost:8787`.
-  With `user.name` configured, `sekai repo create my-project --remote
-  http://localhost:8787` sends `user.name/my-project`.
-- A bare name ties creation to the store's `user.name`; an explicit
-  address remains usable outside any repository. The wire request always
-  carries both components.
 - Wire DTOs are duplicated between the CLI and the worker for now; they
   move into the `remote` crate when ADR-0041's codec lands.
 - `organization` deviates from ADR-0041's `{owner}` spelling; the sync
