@@ -11,13 +11,16 @@ import {
 import { useRoute } from "vue-router";
 import { copy, siteMeta, type Dictionary, type Locale } from "./content";
 
-type Page =
-  | "home"
-  | "login"
-  | "account"
-  | "new-repo"
-  | "new-organization"
-  | "device";
+const pages = [
+  "home",
+  "login",
+  "account",
+  "new-repo",
+  "new-organization",
+  "device",
+] as const;
+
+type Page = (typeof pages)[number];
 
 export interface I18n {
   locale: Ref<Locale>;
