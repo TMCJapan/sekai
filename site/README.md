@@ -2,9 +2,10 @@
 
 The site for sekai: a landing page plus `/login`, `/account`, `/new`,
 `/organizations/new`, the public organization page at
-`/<organization-name>`, and the public repository page at
-`/<organization-name>/<repository-name>`, built as a Vue 3 single-page app
-with [Vue Router](https://router.vuejs.org) and compiled by
+`/<organization-name>`, the public repository page at
+`/<organization-name>/<repository-name>`, and organization settings at
+`/organizations/<organization-name>/settings`, built as a Vue 3 single-page
+app with [Vue Router](https://router.vuejs.org) and compiled by
 [Vize](https://vizejs.dev) through
 [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
 
@@ -46,7 +47,7 @@ linked identities and every browser session, and can revoke them individually.
 Unlinked providers can be attached to the account from the same page.
 
 `/organizations/new` creates an organization through
-`POST /v1/organizations`; the creator becomes its owner. `/new` creates a
+`POST /v1/organizations`; the creator becomes its first member. `/new` creates a
 hosted repository through `POST /v1/repos`. Both pages require a signed-in
 session and redirect anonymous visitors to `/login` before showing the form.
 The repository form's organization field is a selector populated from
@@ -57,7 +58,15 @@ offered.
 organization's repository list from `GET /v1/repos?organization=<name>`,
 its member list from `GET /v1/organizations/<name>/members`, and confirms
 the organization exists through `GET /v1/organizations/<name>`. An unknown
-name shows a not-found state instead of the empty sections.
+name shows a not-found state instead of the empty sections. The public page
+labels every member the same, and signed-in visitors get a settings link.
+
+`/organizations/<name>/settings` is the settings shell. Its general tab
+shows the immutable organization name with links to the public page and the
+repository form. `/organizations/<name>/settings/members` lists every member
+with the account id the remove control needs; any member can view the list
+and search, add, or remove accounts. The worker enforces membership and
+refuses to remove the last member.
 
 `/<organization-name>/<repository-name>` is public too. It resolves the
 repository through the same organization-scoped listing and shows its
@@ -124,7 +133,7 @@ run with `bunx -b`.
 ## Layout
 
 - `src/main.ts` — creates the app and installs the router
-- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, and `/<organization-name>/<repository-name>`
+- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, `/<organization-name>/<repository-name>`, and organization settings
 - `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
   components used only by that page live beside it
   - `home/index.vue` — `/` (the landing page and its sections)
@@ -134,13 +143,15 @@ run with `bunx -b`.
   - `new-organization/index.vue` — `/organizations/new`
   - `organization/index.vue` — `/<organization-name>`
   - `repository/index.vue` — `/<organization-name>/<repository-name>`
+  - `organization-settings/index.vue` — `/organizations/<name>/settings`
+    shell; `general.vue` and `members.vue` are its tab panels
 - `src/App.vue` — app shell around the router view
 - `src/components/` — shared header, footer, and provider marks
 - `src/content.ts` — Japanese and English copy
 - `src/world.ts` — deterministic 32 × 32 chunk map and demo commits
 - `src/auth.ts` — session state and the authenticated account operations
 - `src/organizations.ts` — organization listing, public detail and members,
-  and creation
+  settings members, member search, add/remove, and creation
 - `src/repos.ts` — repository listing and resolution, creation, and client-side
   address validation
 - `src/api.ts` — API base URL, shared request helper, and OAuth start links

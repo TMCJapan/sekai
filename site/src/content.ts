@@ -281,6 +281,74 @@ export interface Dictionary {
     noMembers: string;
     noDescription: string;
     member: string;
+    settings: string;
+  };
+  organizationSettings: {
+    meta: (name: string) => { title: string; description: string };
+    eyebrow: string;
+    loading: string;
+    notFoundLabel: string;
+    notFoundTitle: string;
+    notFoundBody: (name: string) => string;
+    forbiddenLabel: string;
+    forbiddenTitle: string;
+    forbiddenBody: (name: string) => string;
+    errorLabel: string;
+    errorTitle: string;
+    errorBody: string;
+    retry: string;
+    backToOrganization: string;
+    tabsLabel: string;
+    generalTab: string;
+    membersTab: string;
+    summary: (members: number) => string;
+    general: {
+      title: string;
+      lead: string;
+      nameLabel: string;
+      nameHint: string;
+      publicPage: string;
+      createRepository: string;
+      memberCount: (count: number) => string;
+      manageNote: string;
+    };
+    members: {
+      title: string;
+      lead: string;
+      count: (count: number) => string;
+      you: string;
+      addTitle: string;
+      addBody: string;
+      searchLabel: string;
+      searchPlaceholder: string;
+      searchHint: string;
+      searchAction: string;
+      searching: string;
+      searchEmpty: string;
+      addAction: string;
+      adding: string;
+      added: (name: string) => string;
+      empty: string;
+      remove: string;
+      removeConfirm: (name: string) => string;
+      removeAction: string;
+      cancel: string;
+      removing: string;
+      removed: (name: string) => string;
+      lastMember: string;
+      errors: {
+        notMember: string;
+        userNotFound: string;
+        alreadyMember: string;
+        memberNotFound: string;
+        lastMember: string;
+        invalidQuery: string;
+        invalidUserId: string;
+        storage: string;
+        unauthorized: string;
+        unknown: string;
+      };
+    };
   };
   repository: {
     meta: (

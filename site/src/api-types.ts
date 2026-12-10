@@ -88,6 +88,19 @@ export interface OrganizationMember {
   avatarUrl: string | null;
 }
 
+/** One member as the settings page sees them, including the account id. */
+export interface OrganizationSettingsMember extends OrganizationMember {
+  userId: string;
+}
+
+/** An account the member search offers for adding. */
+export interface OrganizationMemberCandidate {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  username: string | null;
+}
+
 export interface CreateOrganizationRequest {
   name: string;
 }
@@ -117,6 +130,13 @@ export const ORGANIZATION_ERROR = {
   badRequest: "bad_request",
   invalidName: "invalid_name",
   exists: "organization_exists",
+  notMember: "not_organization_member",
+  userNotFound: "user_not_found",
+  alreadyMember: "already_member",
+  memberNotFound: "member_not_found",
+  lastMember: "last_member",
+  invalidUserId: "invalid_user_id",
+  invalidQuery: "invalid_query",
   storage: "storage_error",
   unauthorized: "unauthorized",
 } as const;

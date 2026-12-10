@@ -20,6 +20,7 @@ const pages = [
   "device",
   "organization",
   "repository",
+  "organization-settings",
 ] as const;
 
 type Page = (typeof pages)[number];
@@ -65,6 +66,8 @@ function pageMeta(
       return dict.organization.meta(organization);
     case "repository":
       return dict.repository.meta(organization, repository);
+    case "organization-settings":
+      return dict.organizationSettings.meta(organization);
     default:
       return siteMeta[locale];
   }
@@ -94,6 +97,12 @@ export function createI18n(): I18n {
   const route = useRoute();
   const page = computed<Page>(() => {
     const name = route.name;
+    if (
+      name === "organization-settings" ||
+      name === "organization-settings-members"
+    ) {
+      return "organization-settings";
+    }
     return name === "login" ||
       name === "account" ||
       name === "new-repo" ||

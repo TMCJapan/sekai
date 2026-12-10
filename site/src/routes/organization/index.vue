@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
 import type { OrganizationMember, RepositorySummary } from "../../api-types";
+import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
 import { getOrganization, listOrganizationMembers } from "../../organizations";
 import { listRepositories } from "../../repos";
@@ -10,6 +11,7 @@ import { listRepositories } from "../../repos";
 type PageState = "loading" | "ready" | "not-found" | "error";
 
 const { t } = useI18n();
+const { user } = useAuth();
 const route = useRoute();
 
 const requestedName = computed(() => {
@@ -110,6 +112,16 @@ watch(requestedName, () => void load(), { immediate: true });
               {{ t.organization.summary(repositories.length, members.length) }}
             </p>
           </div>
+          <RouterLink
+            v-if="user"
+            class="org-settings-link"
+            :to="{
+              name: 'organization-settings',
+              params: { org: name },
+            }"
+          >
+            {{ t.organization.settings }}
+          </RouterLink>
         </header>
 
         <div class="org-grid">
@@ -247,6 +259,23 @@ watch(requestedName, () => void load(), { immediate: true });
 
 .org-heading {
   min-width: 0;
+}
+
+.org-settings-link {
+  flex: none;
+  margin-inline-start: auto;
+  padding-block: 0.4rem;
+  border-block-end: 1px solid var(--line-strong);
+  font-family: var(--font-data);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  text-decoration: none;
+  text-transform: uppercase;
+}
+
+.org-settings-link:hover {
+  border-color: var(--ink);
 }
 
 .org-name {
@@ -451,10 +480,15 @@ watch(requestedName, () => void load(), { immediate: true });
 @media (max-width: 520px) {
   .org-header {
     align-items: flex-start;
+    flex-wrap: wrap;
   }
 
   .org-mark {
     width: 56px;
+  }
+
+  .org-settings-link {
+    margin-inline-start: 0;
   }
 
   .member-role {

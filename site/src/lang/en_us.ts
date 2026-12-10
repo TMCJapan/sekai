@@ -413,6 +413,91 @@ export const copy: Dictionary = {
     noMembers: "No members yet.",
     noDescription: "No description.",
     member: "member",
+    settings: "Settings",
+  },
+  organizationSettings: {
+    meta: (name) => ({
+      title: `${name} settings — sekai`,
+      description: `Manage members and settings for ${name} on sekai.`,
+    }),
+    eyebrow: "organization settings",
+    loading: "Loading organization settings…",
+    notFoundLabel: "404 / organization settings",
+    notFoundTitle: "Organization not found",
+    notFoundBody: (name) =>
+      `No organization named "${name}" exists on this host.`,
+    forbiddenLabel: "403 / organization settings",
+    forbiddenTitle: "Membership required",
+    forbiddenBody: (name) =>
+      `You must be a member of "${name}" to view its settings.`,
+    errorLabel: "organization settings",
+    errorTitle: "Could not load organization settings",
+    errorBody:
+      "The server did not return the organization settings. Please try again later.",
+    retry: "Try again",
+    backToOrganization: "View organization",
+    tabsLabel: "Organization settings",
+    generalTab: "General",
+    membersTab: "Members",
+    summary: (members) =>
+      `${members.toLocaleString("en-US")} ${
+        members === 1 ? "member" : "members"
+      }`,
+    general: {
+      title: "Organization profile",
+      lead: "The organization name is the first half of every repository address.",
+      nameLabel: "Organization name",
+      nameHint: "Used in repository addresses. Renaming is not available yet.",
+      publicPage: "View public page",
+      createRepository: "Create repository",
+      memberCount: (count) =>
+        `${count.toLocaleString("en-US")} ${
+          count === 1 ? "member" : "members"
+        }`,
+      manageNote:
+        "Any member can add and remove members from the Members tab.",
+    },
+    members: {
+      title: "Members",
+      lead: "People who can create repositories under this organization.",
+      count: (count) =>
+        `${count.toLocaleString("en-US")} ${
+          count === 1 ? "member" : "members"
+        }`,
+      you: "you",
+      addTitle: "Add a member",
+      addBody:
+        "Search by display name or sign-in username, then add the account.",
+      searchLabel: "Find an account",
+      searchPlaceholder: "Display name or username",
+      searchHint: "Searches accounts that are not members yet.",
+      searchAction: "Search",
+      searching: "Searching…",
+      searchEmpty: "No matching accounts were found.",
+      addAction: "Add",
+      adding: "Adding…",
+      added: (name) => `${name} was added to the organization.`,
+      empty: "No members yet.",
+      remove: "Remove",
+      removeConfirm: (name) => `Remove ${name} from the organization?`,
+      removeAction: "Remove member",
+      cancel: "Cancel",
+      removing: "Removing…",
+      removed: (name) => `${name} was removed from the organization.`,
+      lastMember: "The last member cannot be removed.",
+      errors: {
+        notMember: "You are no longer a member of this organization.",
+        userNotFound: "This account no longer exists.",
+        alreadyMember: "This account is already a member.",
+        memberNotFound: "This account is not a member.",
+        lastMember: "The last member cannot be removed.",
+        invalidQuery: "Enter a shorter search query.",
+        invalidUserId: "The selected account is invalid. Search again.",
+        storage: "The change could not be saved. Please try again later.",
+        unauthorized: "Sign-in is required.",
+        unknown: "The change could not be completed. Please try again.",
+      },
+    },
   },
   repository: {
     meta: (organization, name) => ({
