@@ -49,6 +49,18 @@ export async function listRepositories(
   );
 }
 
+/**
+ * Resolve one public repository through its organization listing until the
+ * dedicated record endpoint (`GET /v1/repos/:organization/:name`) exists.
+ */
+export async function findRepository(
+  organization: string,
+  name: string,
+): Promise<RepositorySummary | null> {
+  const repositories = await listRepositories(organization);
+  return repositories.find((repository) => repository.name === name) ?? null;
+}
+
 /** Create the repository; the endpoint is idempotent per address. */
 export async function createRepository(
   input: CreateRepositoryRequest,

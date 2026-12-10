@@ -214,6 +214,7 @@ export interface Dictionary {
     existingBody: string;
     createAnother: string;
     viewAccount: string;
+    viewRepository: string;
     loading: string;
     signInFirst: string;
     errors: {
@@ -280,6 +281,30 @@ export interface Dictionary {
     noMembers: string;
     noDescription: string;
     member: string;
+  };
+  repository: {
+    meta: (
+      organization: string,
+      name: string,
+    ) => { title: string; description: string };
+    eyebrow: string;
+    loading: string;
+    notFoundLabel: string;
+    notFoundTitle: string;
+    notFoundBody: (organization: string, name: string) => string;
+    backHome: string;
+    errorLabel: string;
+    errorTitle: string;
+    errorBody: string;
+    retry: string;
+    breadcrumb: string;
+    summary: string;
+    about: string;
+    noDescription: string;
+    details: string;
+    organization: string;
+    address: string;
+    viewOrganization: string;
   };
 }
 

@@ -129,16 +129,24 @@ watch(requestedName, () => void load(), { immediate: true });
                 :key="repo.name"
                 class="repo-row"
               >
-                <span class="repo-mark" aria-hidden="true"></span>
-                <div class="repo-body">
-                  <p class="repo-name">{{ repo.name }}</p>
-                  <p
-                    class="repo-description"
-                    :class="{ 'repo-description--empty': !repo.description }"
-                  >
-                    {{ repo.description || t.organization.noDescription }}
-                  </p>
-                </div>
+                <RouterLink
+                  class="repo-link"
+                  :to="{
+                    name: 'repository',
+                    params: { org: name, repo: repo.name },
+                  }"
+                >
+                  <span class="repo-mark" aria-hidden="true"></span>
+                  <div class="repo-body">
+                    <p class="repo-name">{{ repo.name }}</p>
+                    <p
+                      class="repo-description"
+                      :class="{ 'repo-description--empty': !repo.description }"
+                    >
+                      {{ repo.description || t.organization.noDescription }}
+                    </p>
+                  </div>
+                </RouterLink>
               </li>
             </ul>
           </section>
@@ -303,18 +311,39 @@ watch(requestedName, () => void load(), { immediate: true });
   text-align: center;
 }
 
-.repo-row,
-.member-row {
+.repo-row {
+  border-block-end: 1px solid var(--line);
+}
+
+.repo-link {
   display: flex;
   align-items: flex-start;
   gap: 0.85rem;
   padding: 0.95rem clamp(1rem, 2vw, 1.35rem);
-  border-block-end: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
+  transition: background-color 160ms ease;
+}
+
+.repo-link:hover {
+  background: var(--paper-3);
+}
+
+.repo-link:hover .repo-name {
+  color: var(--accent);
 }
 
 .repo-row:last-child,
 .member-row:last-child {
   border-block-end: 0;
+}
+
+.member-row {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem clamp(1rem, 2vw, 1.35rem);
+  border-block-end: 1px solid var(--line);
 }
 
 .repo-mark {
@@ -363,12 +392,6 @@ watch(requestedName, () => void load(), { immediate: true });
 
 .repo-description--empty {
   color: var(--ink-faint);
-}
-
-.member-row {
-  align-items: center;
-  gap: 0.7rem;
-  padding-block: 0.7rem;
 }
 
 .member-avatar {
