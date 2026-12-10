@@ -55,3 +55,24 @@ pub(crate) async fn seed_organization(pool: &SqlitePool, id: &Uuid, name: &str) 
         .await
         .unwrap();
 }
+
+pub(crate) async fn seed_identity(
+    pool: &SqlitePool,
+    user_id: &Uuid,
+    provider: &str,
+    username: &str,
+) {
+    sqlx::query(
+        "INSERT INTO identities
+         (id, user_id, provider, provider_user_id, username, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, 1)",
+    )
+    .bind(Uuid::now_v7().as_bytes().to_vec())
+    .bind(user_id.as_bytes().to_vec())
+    .bind(provider)
+    .bind(format!("{provider}-{username}"))
+    .bind(username)
+    .execute(pool)
+    .await
+    .unwrap();
+}

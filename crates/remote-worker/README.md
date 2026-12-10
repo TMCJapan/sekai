@@ -20,7 +20,8 @@ and adds the signed-in user as a member in one batch, and
 `GET /v1/organizations` lists only the organizations that user belongs to.
 The public organization page reads `GET /v1/organizations/:name` for
 existence and `GET /v1/organizations/:name/members` for member profiles;
-neither requires a session.
+neither requires a session. Members can read the settings member list and
+search, add, or remove accounts; the last member cannot be removed.
 Every organization carries an immutable UUID v7 `id` (stored as a 16-byte
 BLOB); its unique name is what the wire uses. The repository registry keys
 `organization` on that id, so `POST /v1/repos` resolves the address name to
@@ -48,8 +49,9 @@ against the same `DB` database (`migrations/0002_auth.sql`):
 | GET    | `/api/auth/:provider/start`    | Begin sign-in; `?mode=link` links instead |
 | GET    | `/api/auth/:provider/callback` | OAuth callback                            |
 
-Organizations and repositories use the signed-in session cookie for writes
-and private listings; the organization detail and member reads are public:
+Organization and repository writes use the signed-in session cookie, and so
+do the settings reads; the organization detail and public member listing are
+anonymous:
 
 | Method | Path                  | Purpose                                             |
 | ------ | --------------------- | --------------------------------------------------- |
@@ -57,6 +59,10 @@ and private listings; the organization detail and member reads are public:
 | POST   | `/v1/organizations`   | Create an organization and its creator membership   |
 | GET    | `/v1/organizations/:name` | Public organization detail                       |
 | GET    | `/v1/organizations/:name/members` | Public member profiles                  |
+| GET    | `/v1/organizations/:name/settings/members` | Members with account ids (members)  |
+| GET    | `/v1/organizations/:name/settings/members/search` | Non-member account search (members) |
+| POST   | `/v1/organizations/:name/members` | Add a member (members)                    |
+| DELETE | `/v1/organizations/:name/members/:userId` | Remove a member (members)         |
 | GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
 | POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
 
