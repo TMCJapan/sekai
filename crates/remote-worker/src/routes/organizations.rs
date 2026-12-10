@@ -4,7 +4,8 @@
 //! (`organization/name`). Its id is an immutable UUID v7 stored as a
 //! 16-byte BLOB; the unique name is the wire-facing identifier. Creating an
 //! organization also records the signed-in creator as a member, so the
-//! repository form can offer exactly the organizations the user belongs to.
+//! repository form can offer exactly the organizations the user belongs to
+//! and members can manage membership from the settings page.
 
 use sekai_util::RepoName;
 use serde::{Deserialize, Serialize};
@@ -28,7 +29,7 @@ RETURNING id";
 /// Add the creator as a member only for the organization this request
 /// inserted. A duplicate name leaves no row for the freshly generated id, so
 /// the statement is a no-op instead of joining someone else's organization.
-const INSERT_MEMBER: &str = "\
+const INSERT_CREATOR_MEMBER: &str = "\
 INSERT INTO organization_members (organization_id, user_id)
 SELECT ?1, ?2
 WHERE EXISTS (SELECT 1 FROM organizations WHERE id = ?1)";
@@ -45,7 +46,7 @@ ORDER BY o.name";
 const SELECT_ORGANIZATION: &str = "SELECT name FROM organizations WHERE name = ?1";
 
 /// Public member profiles of one organization: only the display name and
-/// avatar the site already presents, never account ids or provider details.
+/// avatar the public page presents, never account ids or provider details.
 const SELECT_MEMBERS: &str = "\
 SELECT u.display_name, u.avatar_url
 FROM organization_members m
@@ -53,6 +54,80 @@ JOIN users u ON u.id = m.user_id
 JOIN organizations o ON o.id = m.organization_id
 WHERE o.name = ?1
 ORDER BY u.display_name, u.id";
+
+/// The organization id plus whether the caller belongs to it. The
+/// organization is resolved first so a missing name and a non-member stay
+/// distinct answers.
+const SELECT_MEMBER_ACCESS: &str = "\
+SELECT o.id,
+       EXISTS (SELECT 1
+               FROM organization_members m
+               WHERE m.organization_id = o.id AND m.user_id = ?2) AS is_member
+FROM organizations o
+WHERE o.name = ?1";
+
+/// Members as the settings page sees them. Unlike the public listing, this
+/// carries the account id the remove button needs, so it requires a session
+/// and organization membership.
+const SELECT_SETTINGS_MEMBERS: &str = "\
+SELECT u.id AS user_id, u.display_name, u.avatar_url
+FROM organization_members m
+JOIN users u ON u.id = m.user_id
+WHERE m.organization_id = ?1
+ORDER BY u.display_name, u.id";
+
+/// Search accounts that are not members yet. Display names and provider
+/// usernames are both matchable; the provider username is only a hint for
+/// telling apart accounts with the same display name.
+const SEARCH_MEMBER_CANDIDATES: &str = "\
+SELECT u.id AS user_id, u.display_name, u.avatar_url,
+       (SELECT i.username
+        FROM identities i
+        WHERE i.user_id = u.id AND i.username IS NOT NULL
+        ORDER BY i.provider
+        LIMIT 1) AS username
+FROM users u
+WHERE (u.display_name LIKE ?2 ESCAPE '\\'
+       OR EXISTS (SELECT 1
+                  FROM identities i2
+                  WHERE i2.user_id = u.id
+                    AND i2.username LIKE ?2 ESCAPE '\\'))
+  AND NOT EXISTS (SELECT 1
+                  FROM organization_members m
+                  WHERE m.organization_id = ?1 AND m.user_id = u.id)
+ORDER BY u.display_name, u.id
+LIMIT 10";
+
+const SELECT_USER_PROFILE: &str = "\
+SELECT id AS user_id, display_name, avatar_url
+FROM users
+WHERE id = ?1";
+
+/// Insert the member unless the row already exists. `RETURNING` reports a row
+/// only when this call added the membership.
+const INSERT_MEMBER: &str = "\
+INSERT INTO organization_members (organization_id, user_id)
+VALUES (?1, ?2)
+ON CONFLICT (organization_id, user_id) DO NOTHING
+RETURNING user_id AS id";
+
+const SELECT_MEMBER: &str = "\
+SELECT user_id AS id
+FROM organization_members
+WHERE organization_id = ?1 AND user_id = ?2";
+
+/// Delete a member. The member-count guard keeps an organization from losing
+/// its last member, which would leave nobody able to manage it.
+const DELETE_MEMBER: &str = "\
+DELETE FROM organization_members
+WHERE organization_id = ?1 AND user_id = ?2
+  AND (SELECT COUNT(*)
+       FROM organization_members members
+       WHERE members.organization_id = ?1) > 1
+RETURNING user_id AS id";
+
+/// Longest accepted member search query, in bytes.
+const MAX_SEARCH_BYTES: usize = 64;
 
 /// `POST /v1/organizations` request body.
 #[derive(Deserialize)]
@@ -85,6 +160,66 @@ struct IdRow {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 struct MemberRow {
+    display_name: String,
+    avatar_url: Option<String>,
+}
+
+/// One member as the settings page sees them, including the account id the
+/// remove button needs. Account ids never enter the public member listing.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct SettingsMemberRow {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    user_id: Uuid,
+    display_name: String,
+    avatar_url: Option<String>,
+}
+
+/// One account offered by the member search.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct MemberCandidate {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    user_id: Uuid,
+    display_name: String,
+    avatar_url: Option<String>,
+    username: Option<String>,
+}
+
+/// `POST /v1/organizations/:name/members` request body.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddMember {
+    user_id: String,
+}
+
+/// Successful add and remove responses.
+#[derive(Serialize)]
+struct OkResponse {
+    ok: bool,
+}
+
+/// The caller's relationship to the organization named in the path.
+enum MemberAccess {
+    Member(Uuid),
+    NotMember,
+    Missing,
+}
+
+/// The organization id and membership flag, as read by
+/// [`SELECT_MEMBER_ACCESS`].
+#[derive(Deserialize)]
+struct MemberAccessRow {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    id: Uuid,
+    is_member: i64,
+}
+
+/// The target account's public profile, read before an add.
+#[derive(Deserialize)]
+struct UserProfileRow {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    user_id: Uuid,
     display_name: String,
     avatar_url: Option<String>,
 }
@@ -162,6 +297,182 @@ pub async fn members(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Res
     }
 }
 
+/// `GET /v1/organizations/:name/settings/members`: the members with their
+/// account ids. Requires a session and membership; every member can manage
+/// the list.
+pub async fn settings_members(
+    request: Request,
+    ctx: RouteContext<AllowedOrigin>,
+) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(user_id) = auth::current_user_id(&request, &ctx.env, &db).await? else {
+        return unauthorized().respond(401);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    console_log!("GET /v1/organizations/{name}/settings/members: user={user_id}");
+    let organization_id = match member_access(&db, &name, &user_id).await {
+        Ok(MemberAccess::Member(id)) => id,
+        Ok(MemberAccess::NotMember) => return not_organization_member(&name).respond(403),
+        Ok(MemberAccess::Missing) => return organization_not_found(&name).respond(404),
+        Err(err) => return err.respond(500),
+    };
+    match list_settings_members(&db, &organization_id).await {
+        Ok(members) => Response::from_json(&members),
+        Err(err) => err.respond(500),
+    }
+}
+
+/// `GET /v1/organizations/:name/settings/members/search?query=...`: accounts
+/// that can still be added. Members only.
+pub async fn search_members(
+    request: Request,
+    ctx: RouteContext<AllowedOrigin>,
+) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(user_id) = auth::current_user_id(&request, &ctx.env, &db).await? else {
+        return unauthorized().respond(401);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    let organization_id = match member_access(&db, &name, &user_id).await {
+        Ok(MemberAccess::Member(id)) => id,
+        Ok(MemberAccess::NotMember) => return not_organization_member(&name).respond(403),
+        Ok(MemberAccess::Missing) => return organization_not_found(&name).respond(404),
+        Err(err) => return err.respond(500),
+    };
+    let query = request
+        .url()?
+        .query_pairs()
+        .find_map(|(key, value)| (key == "query").then(|| value.into_owned()))
+        .unwrap_or_default();
+    let query = query.trim();
+    if query.len() > MAX_SEARCH_BYTES {
+        return invalid_query(MAX_SEARCH_BYTES).respond(422);
+    }
+    if query.is_empty() {
+        return Response::from_json(&Vec::<MemberCandidate>::new());
+    }
+    console_log!("GET /v1/organizations/{name}/settings/members/search: user={user_id}");
+
+    let pattern = search_pattern(query);
+    match search_candidates(&db, &organization_id, &pattern).await {
+        Ok(candidates) => Response::from_json(&candidates),
+        Err(err) => err.respond(500),
+    }
+}
+
+/// `POST /v1/organizations/:name/members`: add an account to the
+/// organization. The caller and the target must already have accounts.
+pub async fn add_member(
+    mut request: Request,
+    ctx: RouteContext<AllowedOrigin>,
+) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(user_id) = auth::current_user_id(&request, &ctx.env, &db).await? else {
+        return unauthorized().respond(401);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    let organization_id = match member_access(&db, &name, &user_id).await {
+        Ok(MemberAccess::Member(id)) => id,
+        Ok(MemberAccess::NotMember) => return not_organization_member(&name).respond(403),
+        Ok(MemberAccess::Missing) => return organization_not_found(&name).respond(404),
+        Err(err) => return err.respond(500),
+    };
+    let body: AddMember = match request.json().await {
+        Ok(body) => body,
+        Err(err) => {
+            return ApiError {
+                code: "bad_request",
+                message: format!("invalid JSON body: {err}"),
+            }
+            .respond(400);
+        }
+    };
+    let Ok(target) = Uuid::parse_str(body.user_id.trim()) else {
+        return invalid_user_id().respond(400);
+    };
+    console_log!("POST /v1/organizations/{name}/members: user={user_id} target={target}");
+
+    let profile = match find_user_profile(&db, &target).await {
+        Ok(Some(profile)) => profile,
+        Ok(None) => return user_not_found().respond(404),
+        Err(err) => return err.respond(500),
+    };
+
+    let inserted = match insert_member(&db, &organization_id, &target).await {
+        Ok(inserted) => inserted,
+        Err(err) => return err.respond(500),
+    };
+    if inserted.is_empty() {
+        return already_member().respond(409);
+    }
+
+    Ok(Response::from_json(&SettingsMemberRow {
+        user_id: profile.user_id,
+        display_name: profile.display_name,
+        avatar_url: profile.avatar_url,
+    })?
+    .with_status(201))
+}
+
+/// `DELETE /v1/organizations/:name/members/:user_id`: remove a member. The
+/// last member cannot be removed, which keeps every organization manageable.
+pub async fn remove_member(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(user_id) = auth::current_user_id(&request, &ctx.env, &db).await? else {
+        return unauthorized().respond(401);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    let organization_id = match member_access(&db, &name, &user_id).await {
+        Ok(MemberAccess::Member(id)) => id,
+        Ok(MemberAccess::NotMember) => return not_organization_member(&name).respond(403),
+        Ok(MemberAccess::Missing) => return organization_not_found(&name).respond(404),
+        Err(err) => return err.respond(500),
+    };
+    let Some(target) = ctx.param("user_id").cloned() else {
+        return member_not_found().respond(404);
+    };
+    let Ok(target) = Uuid::parse_str(target.trim()) else {
+        return invalid_user_id().respond(400);
+    };
+    console_log!("DELETE /v1/organizations/{name}/members/{target}: user={user_id}");
+
+    match find_member(&db, &organization_id, &target).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return member_not_found().respond(404),
+        Err(err) => return err.respond(500),
+    }
+
+    let removed = match delete_member(&db, &organization_id, &target).await {
+        Ok(removed) => removed,
+        Err(err) => return err.respond(500),
+    };
+    if removed.is_empty() {
+        return last_member().respond(409);
+    }
+
+    Response::from_json(&OkResponse { ok: true })
+}
+
 async fn find_organization(
     db: &worker::D1Database,
     name: &str,
@@ -186,6 +497,136 @@ async fn list_members(
         .map_err(storage_error)?
         .results::<MemberRow>()
         .map_err(storage_error)
+}
+
+async fn list_settings_members(
+    db: &worker::D1Database,
+    organization_id: &Uuid,
+) -> std::result::Result<Vec<SettingsMemberRow>, ApiError> {
+    db.prepare(SELECT_SETTINGS_MEMBERS)
+        .bind_refs(&[D1Type::Blob(organization_id.as_bytes())])
+        .map_err(storage_error)?
+        .all()
+        .await
+        .map_err(storage_error)?
+        .results::<SettingsMemberRow>()
+        .map_err(storage_error)
+}
+
+async fn search_candidates(
+    db: &worker::D1Database,
+    organization_id: &Uuid,
+    pattern: &str,
+) -> std::result::Result<Vec<MemberCandidate>, ApiError> {
+    db.prepare(SEARCH_MEMBER_CANDIDATES)
+        .bind_refs(&[
+            D1Type::Blob(organization_id.as_bytes()),
+            D1Type::Text(pattern),
+        ])
+        .map_err(storage_error)?
+        .all()
+        .await
+        .map_err(storage_error)?
+        .results::<MemberCandidate>()
+        .map_err(storage_error)
+}
+
+async fn find_user_profile(
+    db: &worker::D1Database,
+    user_id: &Uuid,
+) -> std::result::Result<Option<UserProfileRow>, ApiError> {
+    db.prepare(SELECT_USER_PROFILE)
+        .bind_refs(&[D1Type::Blob(user_id.as_bytes())])
+        .map_err(storage_error)?
+        .first(None)
+        .await
+        .map_err(storage_error)
+}
+
+async fn insert_member(
+    db: &worker::D1Database,
+    organization_id: &Uuid,
+    user_id: &Uuid,
+) -> std::result::Result<Vec<IdRow>, ApiError> {
+    db.prepare(INSERT_MEMBER)
+        .bind_refs(&[
+            D1Type::Blob(organization_id.as_bytes()),
+            D1Type::Blob(user_id.as_bytes()),
+        ])
+        .map_err(storage_error)?
+        .all()
+        .await
+        .map_err(storage_error)?
+        .results::<IdRow>()
+        .map_err(storage_error)
+}
+
+async fn find_member(
+    db: &worker::D1Database,
+    organization_id: &Uuid,
+    user_id: &Uuid,
+) -> std::result::Result<Option<IdRow>, ApiError> {
+    db.prepare(SELECT_MEMBER)
+        .bind_refs(&[
+            D1Type::Blob(organization_id.as_bytes()),
+            D1Type::Blob(user_id.as_bytes()),
+        ])
+        .map_err(storage_error)?
+        .first(None)
+        .await
+        .map_err(storage_error)
+}
+
+async fn delete_member(
+    db: &worker::D1Database,
+    organization_id: &Uuid,
+    user_id: &Uuid,
+) -> std::result::Result<Vec<IdRow>, ApiError> {
+    db.prepare(DELETE_MEMBER)
+        .bind_refs(&[
+            D1Type::Blob(organization_id.as_bytes()),
+            D1Type::Blob(user_id.as_bytes()),
+        ])
+        .map_err(storage_error)?
+        .all()
+        .await
+        .map_err(storage_error)?
+        .results::<IdRow>()
+        .map_err(storage_error)
+}
+
+async fn member_access(
+    db: &worker::D1Database,
+    name: &str,
+    user_id: &Uuid,
+) -> std::result::Result<MemberAccess, ApiError> {
+    let row: Option<MemberAccessRow> = db
+        .prepare(SELECT_MEMBER_ACCESS)
+        .bind_refs(&[D1Type::Text(name), D1Type::Blob(user_id.as_bytes())])
+        .map_err(storage_error)?
+        .first(None)
+        .await
+        .map_err(storage_error)?;
+    Ok(match row {
+        None => MemberAccess::Missing,
+        Some(row) if row.is_member != 0 => MemberAccess::Member(row.id),
+        Some(_) => MemberAccess::NotMember,
+    })
+}
+
+/// Escape SQL LIKE metacharacters so a search for `100%` matches the literal
+/// text instead of every display name starting with `100`.
+fn search_pattern(query: &str) -> String {
+    let mut pattern = String::with_capacity(query.len() + 2);
+    pattern.push('%');
+    for ch in query.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
 }
 
 /// Create an organization for the signed-in user. The insert and the
@@ -255,7 +696,7 @@ async fn insert_organization(
         .bind_refs(&[D1Type::Blob(id.as_bytes()), D1Type::Text(name.as_str())])
         .map_err(storage_error)?;
     let member = db
-        .prepare(INSERT_MEMBER)
+        .prepare(INSERT_CREATOR_MEMBER)
         .bind_refs(&[
             D1Type::Blob(id.as_bytes()),
             D1Type::Blob(user_id.as_bytes()),
@@ -286,6 +727,55 @@ fn organization_not_found(name: &str) -> ApiError {
     ApiError {
         code: "organization_not_found",
         message: format!("organization {name:?} does not exist"),
+    }
+}
+
+fn not_organization_member(name: &str) -> ApiError {
+    ApiError {
+        code: "not_organization_member",
+        message: format!("you are not a member of organization {name:?}"),
+    }
+}
+
+fn user_not_found() -> ApiError {
+    ApiError {
+        code: "user_not_found",
+        message: "the account does not exist".to_owned(),
+    }
+}
+
+fn already_member() -> ApiError {
+    ApiError {
+        code: "already_member",
+        message: "the account already belongs to this organization".to_owned(),
+    }
+}
+
+fn member_not_found() -> ApiError {
+    ApiError {
+        code: "member_not_found",
+        message: "the account is not a member of this organization".to_owned(),
+    }
+}
+
+fn last_member() -> ApiError {
+    ApiError {
+        code: "last_member",
+        message: "the last member cannot be removed".to_owned(),
+    }
+}
+
+fn invalid_user_id() -> ApiError {
+    ApiError {
+        code: "invalid_user_id",
+        message: "the account id is not a UUID".to_owned(),
+    }
+}
+
+fn invalid_query(max_bytes: usize) -> ApiError {
+    ApiError {
+        code: "invalid_query",
+        message: format!("the search query must be at most {max_bytes} bytes"),
     }
 }
 
@@ -358,6 +848,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reads_add_member_body_and_renders_settings_profiles() {
+        let body: AddMember =
+            serde_json::from_str(r#"{"userId":"0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}"#).unwrap();
+        assert_eq!(body.user_id, "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b");
+        assert!(serde_json::from_str::<AddMember>(r#"{"user_id":"x"}"#).is_err());
+
+        let member = SettingsMemberRow {
+            user_id: Uuid::from_u128(1),
+            display_name: "topi".to_owned(),
+            avatar_url: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&member).unwrap(),
+            r#"{"userId":"00000000-0000-0000-0000-000000000001","displayName":"topi","avatarUrl":null}"#
+        );
+    }
+
+    #[test]
+    fn renders_member_candidates() {
+        let candidate = MemberCandidate {
+            user_id: Uuid::from_u128(2),
+            display_name: "alice".to_owned(),
+            avatar_url: None,
+            username: Some("alice".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&candidate).unwrap(),
+            r#"{"userId":"00000000-0000-0000-0000-000000000002","displayName":"alice","avatarUrl":null,"username":"alice"}"#
+        );
+    }
+
+    #[test]
+    fn escapes_like_metacharacters_in_search_patterns() {
+        assert_eq!(search_pattern("100%"), r"%100\%%");
+        assert_eq!(search_pattern("a_b"), r"%a\_b%");
+        assert_eq!(search_pattern(r"c:\temp"), r"%c:\\temp%");
+    }
+
     #[tokio::test]
     async fn creates_the_organization_and_creator_membership_together() {
         let pool = test_support::pool().await;
@@ -371,7 +900,7 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
-        sqlx::query(INSERT_MEMBER)
+        sqlx::query(INSERT_CREATOR_MEMBER)
             .bind(organization_id.as_bytes().to_vec())
             .bind(user.as_bytes().to_vec())
             .execute(&pool)
@@ -406,7 +935,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query(INSERT_MEMBER)
+        sqlx::query(INSERT_CREATOR_MEMBER)
             .bind(organization_id.as_bytes().to_vec())
             .bind(creator.as_bytes().to_vec())
             .execute(&pool)
@@ -422,7 +951,7 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
-        sqlx::query(INSERT_MEMBER)
+        sqlx::query(INSERT_CREATOR_MEMBER)
             .bind(duplicate_id.as_bytes().to_vec())
             .bind(other.as_bytes().to_vec())
             .execute(&pool)
@@ -498,6 +1027,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolves_organization_membership() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let member = Uuid::now_v7();
+        let outsider = Uuid::now_v7();
+        test_support::seed_user(&pool, &member, "member").await;
+        test_support::seed_user(&pool, &outsider, "outsider").await;
+        sqlx::query(
+            "INSERT INTO organization_members (organization_id, user_id)
+             VALUES (?, ?)",
+        )
+        .bind(organization_id.as_bytes().to_vec())
+        .bind(member.as_bytes().to_vec())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let rows = sqlx::query(SELECT_MEMBER_ACCESS)
+            .bind("my-org")
+            .bind(member.as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].try_get::<Vec<u8>, _>("id").unwrap(),
+            organization_id.as_bytes().to_vec()
+        );
+        assert_eq!(rows[0].try_get::<i64, _>("is_member").unwrap(), 1);
+
+        let rows = sqlx::query(SELECT_MEMBER_ACCESS)
+            .bind("my-org")
+            .bind(outsider.as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].try_get::<i64, _>("is_member").unwrap(), 0);
+
+        let rows = sqlx::query(SELECT_MEMBER_ACCESS)
+            .bind("other")
+            .bind(member.as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(rows.is_empty());
+    }
+
+    #[tokio::test]
     async fn lists_members_of_one_organization_in_name_order() {
         let pool = test_support::pool().await;
         let organization_id = Uuid::now_v7();
@@ -513,8 +1092,8 @@ mod tests {
         test_support::seed_user(&pool, &outsider, "outsider").await;
 
         for (organization, user) in [
-            (&organization_id, &topi),
             (&organization_id, &alice),
+            (&organization_id, &topi),
             (&other_organization_id, &outsider),
         ] {
             sqlx::query(
@@ -533,10 +1112,156 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
-        let names: Vec<String> = rows
+        let members: Vec<String> = rows
             .iter()
             .map(|row| row.try_get::<String, _>("display_name").unwrap())
             .collect();
-        assert_eq!(names, ["alice", "topi"]);
+        assert_eq!(members, ["alice", "topi"]);
+    }
+
+    #[tokio::test]
+    async fn settings_listing_includes_account_ids() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+
+        let alpha = Uuid::now_v7();
+        let beta = Uuid::now_v7();
+        test_support::seed_user(&pool, &beta, "beta").await;
+        test_support::seed_user(&pool, &alpha, "alpha").await;
+        for user in [&beta, &alpha] {
+            sqlx::query(
+                "INSERT INTO organization_members (organization_id, user_id)
+                 VALUES (?, ?)",
+            )
+            .bind(organization_id.as_bytes().to_vec())
+            .bind(user.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let rows = sqlx::query(SELECT_SETTINGS_MEMBERS)
+            .bind(organization_id.as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let ids: Vec<Vec<u8>> = rows
+            .iter()
+            .map(|row| row.try_get::<Vec<u8>, _>("user_id").unwrap())
+            .collect();
+        assert_eq!(ids, [alpha.as_bytes().to_vec(), beta.as_bytes().to_vec()]);
+    }
+
+    #[tokio::test]
+    async fn member_search_matches_display_names_and_usernames() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+
+        let alice = Uuid::now_v7();
+        let bob = Uuid::now_v7();
+        let member = Uuid::now_v7();
+        test_support::seed_user(&pool, &alice, "Alice").await;
+        test_support::seed_user(&pool, &bob, "bob").await;
+        test_support::seed_user(&pool, &member, "alice-fan").await;
+        test_support::seed_identity(&pool, &alice, "github", "alice-dev").await;
+        test_support::seed_identity(&pool, &bob, "discord", "builder").await;
+        sqlx::query(
+            "INSERT INTO organization_members (organization_id, user_id)
+             VALUES (?, ?)",
+        )
+        .bind(organization_id.as_bytes().to_vec())
+        .bind(member.as_bytes().to_vec())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let by_name = sqlx::query(SEARCH_MEMBER_CANDIDATES)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("%alice%")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let names: Vec<String> = by_name
+            .iter()
+            .map(|row| row.try_get::<String, _>("display_name").unwrap())
+            .collect();
+        assert_eq!(names, ["Alice"]);
+
+        let by_username = sqlx::query(SEARCH_MEMBER_CANDIDATES)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("%builder%")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let usernames: Vec<String> = by_username
+            .iter()
+            .map(|row| row.try_get::<String, _>("username").unwrap())
+            .collect();
+        assert_eq!(usernames, ["builder"]);
+    }
+
+    #[tokio::test]
+    async fn adding_a_member_returns_one_row_and_rejects_duplicates() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let member = Uuid::now_v7();
+        test_support::seed_user(&pool, &member, "member").await;
+
+        let inserted = sqlx::query(INSERT_MEMBER)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind(member.as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(inserted.len(), 1);
+
+        let duplicate = sqlx::query(INSERT_MEMBER)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind(member.as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(duplicate.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_last_member_cannot_be_removed() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let first = Uuid::now_v7();
+        let second = Uuid::now_v7();
+        test_support::seed_user(&pool, &first, "first").await;
+        test_support::seed_user(&pool, &second, "second").await;
+        for user in [&first, &second] {
+            sqlx::query(
+                "INSERT INTO organization_members (organization_id, user_id)
+                 VALUES (?, ?)",
+            )
+            .bind(organization_id.as_bytes().to_vec())
+            .bind(user.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let removed_first = sqlx::query(DELETE_MEMBER)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind(first.as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(removed_first.len(), 1);
+
+        let removed_last = sqlx::query(DELETE_MEMBER)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind(second.as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(removed_last.is_empty());
     }
 }

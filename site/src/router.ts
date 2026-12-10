@@ -6,6 +6,9 @@ import NewRepoPage from "./routes/new/index.vue";
 import NewOrganizationPage from "./routes/new-organization/index.vue";
 import DevicePage from "./routes/device/index.vue";
 import OrganizationPage from "./routes/organization/index.vue";
+import OrganizationSettingsPage from "./routes/organization-settings/index.vue";
+import OrganizationSettingsGeneral from "./routes/organization-settings/general.vue";
+import OrganizationSettingsMembers from "./routes/organization-settings/members.vue";
 import RepositoryPage from "./routes/repository/index.vue";
 
 export const router = createRouter({
@@ -21,6 +24,22 @@ export const router = createRouter({
       component: NewOrganizationPage,
     },
     { path: "/device", name: "device", component: DevicePage },
+    {
+      path: "/organizations/:org/settings",
+      component: OrganizationSettingsPage,
+      children: [
+        {
+          path: "",
+          name: "organization-settings",
+          component: OrganizationSettingsGeneral,
+        },
+        {
+          path: "members",
+          name: "organization-settings-members",
+          component: OrganizationSettingsMembers,
+        },
+      ],
+    },
     { path: "/:org", name: "organization", component: OrganizationPage },
     {
       path: "/:org/:repo",

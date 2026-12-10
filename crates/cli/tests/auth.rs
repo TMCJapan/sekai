@@ -32,6 +32,8 @@ fn mock_remote(responses: Vec<(u16, &'static str)>) -> (String, std::thread::Joi
                     Err(err) => panic!("accept failed: {err}"),
                 }
             };
+            // Accepted sockets inherit the listener's nonblocking mode on some platforms.
+            stream.set_nonblocking(false).unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut request_line = String::new();
             reader.read_line(&mut request_line).unwrap();

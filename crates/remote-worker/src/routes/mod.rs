@@ -49,7 +49,20 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         .get("/health", health::get)
         .get_async("/v1/organizations", organizations::list)
         .post_async("/v1/organizations", organizations::create)
+        .get_async(
+            "/v1/organizations/:name/settings/members/search",
+            organizations::search_members,
+        )
+        .get_async(
+            "/v1/organizations/:name/settings/members",
+            organizations::settings_members,
+        )
         .get_async("/v1/organizations/:name/members", organizations::members)
+        .post_async("/v1/organizations/:name/members", organizations::add_member)
+        .delete_async(
+            "/v1/organizations/:name/members/:user_id",
+            organizations::remove_member,
+        )
         .get_async("/v1/organizations/:name", organizations::detail)
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
