@@ -454,8 +454,7 @@ export const copy: Dictionary = {
         `${count.toLocaleString("en-US")} ${
           count === 1 ? "member" : "members"
         }`,
-      manageNote:
-        "Any member can add and remove members from the Members tab.",
+      manageNote: "Any member can add and remove members from the Members tab.",
     },
     members: {
       title: "Members",
