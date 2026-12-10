@@ -307,6 +307,7 @@ export const copy: Dictionary = {
       "同じアドレスのリポジトリが登録済みです。既存の記録は変更されていません。",
     createAnother: "続けて作成",
     viewAccount: "アカウントに戻る",
+    viewRepository: "リポジトリを開く",
     loading: "読み込み中…",
     signInFirst:
       "リポジトリを作成するにはログインが必要です。ログインページに移動します。",
@@ -410,6 +411,32 @@ export const copy: Dictionary = {
     noMembers: "メンバーはまだいません。",
     noDescription: "説明はありません。",
     member: "メンバー",
+  },
+  repository: {
+    meta: (organization, name) => ({
+      title: `${organization}/${name} — sekai`,
+      description: `${organization}/${name} のリポジトリ情報。`,
+    }),
+    eyebrow: "repository",
+    loading: "リポジトリを読み込み中…",
+    notFoundLabel: "404 / repository",
+    notFoundTitle: "リポジトリが見つかりません",
+    notFoundBody: (organization, name) =>
+      `「${organization}/${name}」というリポジトリは、このホストに存在しません。`,
+    backHome: "ホームに戻る",
+    errorLabel: "repository",
+    errorTitle: "リポジトリを読み込めませんでした",
+    errorBody:
+      "リポジトリの情報を取得できませんでした。時間をおいて、もう一度お試しください。",
+    retry: "再読み込み",
+    breadcrumb: "パンくずリスト",
+    summary: "ホストされているリポジトリ",
+    about: "概要",
+    noDescription: "説明はありません。",
+    details: "詳細",
+    organization: "organization",
+    address: "アドレス",
+    viewOrganization: "organization を開く",
   },
 };
 

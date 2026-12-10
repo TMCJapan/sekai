@@ -309,6 +309,7 @@ export const copy: Dictionary = {
       "A repository with this address is already registered. The stored record was left unchanged.",
     createAnother: "Create another",
     viewAccount: "Back to account",
+    viewRepository: "Open repository",
     loading: "Loading…",
     signInFirst:
       "Sign in before creating a repository. Redirecting to the sign-in page.",
@@ -412,6 +413,32 @@ export const copy: Dictionary = {
     noMembers: "No members yet.",
     noDescription: "No description.",
     member: "member",
+  },
+  repository: {
+    meta: (organization, name) => ({
+      title: `${organization}/${name} — sekai`,
+      description: `Repository details for ${organization}/${name} on sekai.`,
+    }),
+    eyebrow: "repository",
+    loading: "Loading repository…",
+    notFoundLabel: "404 / repository",
+    notFoundTitle: "Repository not found",
+    notFoundBody: (organization, name) =>
+      `No repository named "${organization}/${name}" exists on this host.`,
+    backHome: "Back to home",
+    errorLabel: "repository",
+    errorTitle: "Could not load this repository",
+    errorBody:
+      "The server did not return the repository. Please try again later.",
+    retry: "Try again",
+    breadcrumb: "Breadcrumb",
+    summary: "Hosted repository",
+    about: "About",
+    noDescription: "No description.",
+    details: "Details",
+    organization: "Organization",
+    address: "Address",
+    viewOrganization: "Open organization",
   },
 };
 

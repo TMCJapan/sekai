@@ -221,16 +221,25 @@ async function submit(): Promise<void> {
           <p v-if="result.description" class="repo-result-description">
             {{ result.description }}
           </p>
-          <RouterLink class="btn btn--ghost auth-action" to="/account">
-            {{ t.newRepo.viewAccount }}
+          <RouterLink
+            class="btn btn--solid auth-action"
+            :to="{
+              name: 'repository',
+              params: { org: result.organization, repo: result.name },
+            }"
+          >
+            {{ t.newRepo.viewRepository }}
           </RouterLink>
           <button
-            class="btn btn--solid auth-action"
+            class="btn btn--ghost auth-action"
             type="button"
             @click="reset"
           >
             {{ t.newRepo.createAnother }}
           </button>
+          <RouterLink class="btn btn--ghost auth-action" to="/account">
+            {{ t.newRepo.viewAccount }}
+          </RouterLink>
         </div>
 
         <div v-else-if="!user" class="auth-card">

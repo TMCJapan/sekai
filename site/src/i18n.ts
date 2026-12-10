@@ -19,6 +19,7 @@ const pages = [
   "new-organization",
   "device",
   "organization",
+  "repository",
 ] as const;
 
 type Page = (typeof pages)[number];
@@ -42,26 +43,40 @@ function storedLocale(): Locale | null {
   }
 }
 
+function pageMeta(
+  locale: Locale,
+  page: Page,
+  organization: string,
+  repository: string,
+): { title: string; description: string } {
+  const dict = copy[locale];
+  switch (page) {
+    case "login":
+      return dict.auth.meta.login;
+    case "account":
+      return dict.auth.meta.account;
+    case "device":
+      return dict.auth.meta.device;
+    case "new-repo":
+      return dict.newRepo.meta;
+    case "new-organization":
+      return dict.newOrg.meta;
+    case "organization":
+      return dict.organization.meta(organization);
+    case "repository":
+      return dict.repository.meta(organization, repository);
+    default:
+      return siteMeta[locale];
+  }
+}
+
 function applyDocumentLocale(
   locale: Locale,
   page: Page,
   organization: string,
+  repository: string,
 ): void {
-  const dict = copy[locale];
-  const meta =
-    page === "login"
-      ? dict.auth.meta.login
-      : page === "account"
-        ? dict.auth.meta.account
-        : page === "device"
-          ? dict.auth.meta.device
-          : page === "new-repo"
-            ? dict.newRepo.meta
-            : page === "new-organization"
-              ? dict.newOrg.meta
-              : page === "organization"
-                ? dict.organization.meta(organization)
-                : siteMeta[locale];
+  const meta = pageMeta(locale, page, organization, repository);
   document.documentElement.lang = locale;
   document.title = meta.title;
   document
@@ -84,7 +99,8 @@ export function createI18n(): I18n {
       name === "new-repo" ||
       name === "new-organization" ||
       name === "device" ||
-      name === "organization"
+      name === "organization" ||
+      name === "repository"
       ? name
       : "home";
   });
@@ -92,14 +108,23 @@ export function createI18n(): I18n {
     const value = route.params.org;
     return typeof value === "string" ? value : "";
   });
+  const repository = computed(() => {
+    const value = route.params.repo;
+    return typeof value === "string" ? value : "";
+  });
   const initial = storedLocale() ?? "ja";
   const locale = ref<Locale>(initial);
   const t = computed<Dictionary>(() => copy[locale.value]);
 
   watch(
-    [locale, page, organization],
-    ([nextLocale, nextPage, nextOrganization]) =>
-      applyDocumentLocale(nextLocale, nextPage, nextOrganization),
+    [locale, page, organization, repository],
+    ([nextLocale, nextPage, nextOrganization, nextRepository]) =>
+      applyDocumentLocale(
+        nextLocale,
+        nextPage,
+        nextOrganization,
+        nextRepository,
+      ),
     { immediate: true },
   );
 

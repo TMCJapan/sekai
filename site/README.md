@@ -1,10 +1,12 @@
 # sekai site
 
 The site for sekai: a landing page plus `/login`, `/account`, `/new`,
-`/organizations/new`, and the public organization page at
-`/<organization-name>`, built as a Vue 3 single-page app with
-[Vue Router](https://router.vuejs.org) and compiled by [Vize](https://vizejs.dev)
-through [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
+`/organizations/new`, the public organization page at
+`/<organization-name>`, and the public repository page at
+`/<organization-name>/<repository-name>`, built as a Vue 3 single-page app
+with [Vue Router](https://router.vuejs.org) and compiled by
+[Vize](https://vizejs.dev) through
+[`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
 
 ## Requirements
 
@@ -56,6 +58,12 @@ organization's repository list from `GET /v1/repos?organization=<name>`,
 its member list from `GET /v1/organizations/<name>/members`, and confirms
 the organization exists through `GET /v1/organizations/<name>`. An unknown
 name shows a not-found state instead of the empty sections.
+
+`/<organization-name>/<repository-name>` is public too. It resolves the
+repository through the same organization-scoped listing and shows its
+description, address, and a link back to the organization. Each entry in the
+organization's repository list links to this page. A dedicated repository
+record endpoint is still future work, so the page reads the listing today.
 
 The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
 browser only receives an opaque session cookie; the database stores its SHA-256
@@ -116,7 +124,7 @@ run with `bunx -b`.
 ## Layout
 
 - `src/main.ts` — creates the app and installs the router
-- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, and `/<organization-name>`
+- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, and `/<organization-name>/<repository-name>`
 - `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
   components used only by that page live beside it
   - `home/index.vue` — `/` (the landing page and its sections)
@@ -125,6 +133,7 @@ run with `bunx -b`.
   - `new/index.vue` — `/new`
   - `new-organization/index.vue` — `/organizations/new`
   - `organization/index.vue` — `/<organization-name>`
+  - `repository/index.vue` — `/<organization-name>/<repository-name>`
 - `src/App.vue` — app shell around the router view
 - `src/components/` — shared header, footer, and provider marks
 - `src/content.ts` — Japanese and English copy
@@ -132,8 +141,8 @@ run with `bunx -b`.
 - `src/auth.ts` — session state and the authenticated account operations
 - `src/organizations.ts` — organization listing, public detail and members,
   and creation
-- `src/repos.ts` — repository listing, creation, and client-side address
-  validation
+- `src/repos.ts` — repository listing and resolution, creation, and client-side
+  address validation
 - `src/api.ts` — API base URL, shared request helper, and OAuth start links
 - `src/api-types.ts` — wire types mirroring the Rust DTOs
 - `src/styles.css` — design tokens and shared primitives
