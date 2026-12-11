@@ -306,7 +306,7 @@ Write [Conventional Commits](https://www.conventionalcommits.org/):
 
 - Format: `<type>(<scope>): <summary>` (e.g., `feat(storage): count carried chunks via effective-rows query`).
 - Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`.
-- Scope is the crate or area (`core`, `anvil`, `world`, `world-local`, `app`, `storage`, `cli`, `docs`, `ci`).
+- Scope is the crate or area (`util`, `core`, `anvil`, `world`, `world-local`, `app`, `storage`, `storage-local`, `platform`, `remote-worker`, `cli`, `docs`, `book`, `site`, `ci`).
 - Summaries are imperative, lowercase, without a trailing period.
 
 ### Storage Schema Changes
