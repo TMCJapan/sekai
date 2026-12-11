@@ -18,9 +18,9 @@
 //! it hands out: [`WorldHandle`](crate::instance::WorldHandle) for read-only
 //! work (`status`, `diff_world_*`) and
 //! [`WorldHandleMut`](crate::instance::WorldHandleMut) for runs that write
-//! the store or the world (`commit`, `checkout`, `update_cache`).
-//! [`SekaiInstance::restore`] composes a source resolution with a scoped
-//! checkout under git-restore defaults.
+//! the store or the world (`commit`, `checkout`, `restore`, `update_cache`).
+//! Checkout and restore are entries over one rebuild engine; restore adds
+//! a source resolution and git-restore defaults.
 //!
 //! A world is any [`WorldTree`](sekai_world::WorldTree): the operations reach
 //! its region files through [`RegionFile`](sekai_world::RegionFile) handles,
@@ -32,6 +32,7 @@
 extern crate alloc;
 
 mod cache;
+mod checkout;
 mod commit;
 mod diff;
 mod error;

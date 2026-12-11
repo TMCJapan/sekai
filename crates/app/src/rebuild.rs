@@ -1,5 +1,5 @@
 //! World rebuilds: resolve a commit's restore set, then rebuild world
-//! files from it.
+//! files from it. Checkout and restore are entries over this one engine.
 //!
 //! Rationale: [`plan_checkout`] resolves the restore set (which blobs each
 //! region file needs) straight from the store traits; what only this layer
@@ -22,7 +22,7 @@ use sekai_platform::thread::{JobSet as _, ThreadRunner};
 use sekai_platform::time::{Clock, Timer as _};
 use sekai_storage::{MetaStore, SekaiStore, StorageError};
 use sekai_util::{ChunkHash, CommitId, RegionKey, Scope, chunk_coord::ChunkCoord};
-use sekai_world::{Region, RegionFile, WorldTree, lock::WorldLockMode};
+use sekai_world::{Region, RegionFile, WorldTree};
 
 use crate::error::{AppError, image_error, world_error};
 use crate::instance::{WorldGuard, WorldHandleMut};
@@ -157,30 +157,19 @@ impl<W: WorldTree, S: SekaiStore, T: ThreadRunner, B: Clock> WorldHandleMut<'_, 
 where
     W::Error: Send + Sync + 'static,
 {
-    /// Rebuild the bound world from `commit`, returning execution report
-    /// and per-phase timings.
-    ///
-    /// Only `scope` is rebuilt: region files outside the scope are never
-    /// written, deleted, or otherwise touched. `progress_builder` counts the
-    /// files to write or delete, stepping on the async side as each one
-    /// finishes, never on the runner's threads.
-    ///
-    /// What each file needs is decided before any is touched, so refusing a
-    /// missing file ([`MissingFilePolicy::Error`]) leaves the world as it
-    /// was. A later failure or a cancelled checkout leaves it partly
-    /// rebuilt, with every file either rebuilt or untouched, never partial;
-    /// the world stays locked until every write already running has ended.
-    ///
-    /// Rebuilding writes (and may delete) region files, so it goes through
-    /// `&mut self`: only one write session per world can exist at a time.
-    pub async fn checkout(
-        &mut self,
+    /// Rebuild the bound world from `commit` under a world lock the caller
+    /// already holds, so the caller can go on writing the store before
+    /// anything else touches the world. See
+    /// [`WorldHandleMut::checkout`](crate::instance::WorldHandleMut::checkout)
+    /// for what is rebuilt and the failure guarantees.
+    pub(crate) async fn rebuild(
+        &self,
+        guard: &Arc<WorldGuard<W::Lock>>,
         commit: CommitId,
         options: CheckoutOptions,
         scope: Scope,
         progress_builder: &impl BuildProgress,
     ) -> Result<(CheckoutReport, CheckoutTimings), AppError> {
-        let guard = WorldGuard::acquire(self.world, WorldLockMode::Exclusive)?;
         let runner = &self.instance.runner;
         let time = &self.instance.time;
         let store = &self.instance.store;
@@ -205,7 +194,7 @@ where
         // its own share of the world lock, like every file write.
         let discover_started = time.timer();
         let world_handle = world.clone();
-        let discover_guard = Arc::clone(&guard);
+        let discover_guard = Arc::clone(guard);
         let mut discovered = runner
             .call(move || {
                 let _guard = discover_guard;
@@ -224,7 +213,7 @@ where
             runner,
             options,
             timestamp,
-            &guard,
+            guard,
             progress_builder,
         )
         .await?;

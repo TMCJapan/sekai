@@ -7,7 +7,7 @@
 //! backend additionally gets the convenience `open`/`init` entry points.
 //! Operations that touch a world hang off borrowed handles: [`WorldHandle`]
 //! for read-only work, [`WorldHandleMut`] for runs that write (commit,
-//! checkout), so write exclusivity shows in the type.
+//! checkout, restore), so write exclusivity shows in the type.
 //!
 //! Exclusion is per world, not per operation: blobs are append-only and
 //! metadata writes are transactional, so store operations never lock.

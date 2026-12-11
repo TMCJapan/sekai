@@ -86,13 +86,8 @@ async fn restore_defaults_to_head_and_moves_nothing() {
     // Diverge, then restore with no source: HEAD is the default.
     write_region(&region, &[(0, 0, chunk_nbt("marker-9"))]);
     let (report, _) = instance
-        .restore(
-            &mut world,
-            None,
-            region_scope(0, 0),
-            RestoreOptions::default(),
-            &(),
-        )
+        .world_mut(&mut world)
+        .restore(None, region_scope(0, 0), RestoreOptions::default(), &())
         .await
         .unwrap();
     assert_eq!(report.files_written, 1);
@@ -131,13 +126,8 @@ async fn restore_only_touches_the_selection() {
     let outside_before = std::fs::read(&outside).unwrap();
 
     let (report, _) = instance
-        .restore(
-            &mut world,
-            None,
-            region_scope(0, 0),
-            RestoreOptions::default(),
-            &(),
-        )
+        .world_mut(&mut world)
+        .restore(None, region_scope(0, 0), RestoreOptions::default(), &())
         .await
         .unwrap();
     assert_eq!(report.files_written, 1);
@@ -172,8 +162,8 @@ async fn no_overlay_deletes_source_unknown_files_and_overlay_keeps_them() {
     // deletes it to match the source exactly.
     write_region(&added, &[(32, 0, chunk_nbt("marker-2"))]);
     let (report, _) = instance
+        .world_mut(&mut world)
         .restore(
-            &mut world,
             Some(&source),
             Scope::dimension(Dimension::OVERWORLD),
             RestoreOptions::default(),
@@ -191,8 +181,8 @@ async fn no_overlay_deletes_source_unknown_files_and_overlay_keeps_them() {
         ..RestoreOptions::default()
     };
     let (report, _) = instance
+        .world_mut(&mut world)
         .restore(
-            &mut world,
             Some(&source),
             Scope::dimension(Dimension::OVERWORLD),
             overlay,
@@ -231,7 +221,8 @@ async fn restore_replaces_file_content_wholesale_even_in_overlay() {
         ..RestoreOptions::default()
     };
     let (report, _) = instance
-        .restore(&mut world, None, region_scope(0, 0), overlay, &())
+        .world_mut(&mut world)
+        .restore(None, region_scope(0, 0), overlay, &())
         .await
         .unwrap();
     assert_eq!(report.chunks_restored, 1);
@@ -267,8 +258,8 @@ async fn restore_from_an_explicit_source_leaves_head_alone() {
     // `HEAD~1` names the older commit; HEAD stays on the newer.
     let older = Revision::parse("HEAD~1").unwrap();
     instance
+        .world_mut(&mut world)
         .restore(
-            &mut world,
             Some(&older),
             region_scope(0, 0),
             RestoreOptions::default(),
@@ -288,8 +279,8 @@ async fn restore_from_an_explicit_source_leaves_head_alone() {
     // A commit ID spelling works the same way.
     let newer = Revision::parse(&commits[1].id.to_string()).unwrap();
     instance
+        .world_mut(&mut world)
         .restore(
-            &mut world,
             Some(&newer),
             region_scope(0, 0),
             RestoreOptions::default(),
@@ -322,13 +313,8 @@ async fn restore_recreates_a_deleted_file() {
 
     std::fs::remove_file(&region).unwrap();
     let (report, _) = instance
-        .restore(
-            &mut world,
-            None,
-            region_scope(0, 0),
-            RestoreOptions::default(),
-            &(),
-        )
+        .world_mut(&mut world)
+        .restore(None, region_scope(0, 0), RestoreOptions::default(), &())
         .await
         .unwrap();
     assert_eq!(report.files_written, 1);
@@ -352,13 +338,8 @@ async fn restore_fails_without_a_source_commit() {
     let mut instance = fixtures::init(&store).await.unwrap();
     // Unborn HEAD: no default source exists.
     let err = instance
-        .restore(
-            &mut world,
-            None,
-            region_scope(0, 0),
-            RestoreOptions::default(),
-            &(),
-        )
+        .world_mut(&mut world)
+        .restore(None, region_scope(0, 0), RestoreOptions::default(), &())
         .await
         .expect_err("an unborn head has nothing to restore from");
     assert!(matches!(err, AppError::NoCommits));
@@ -367,8 +348,8 @@ async fn restore_fails_without_a_source_commit() {
     let unknown = Revision::parse(&"ab".repeat(32)).unwrap();
     assert!(
         instance
+            .world_mut(&mut world)
             .restore(
-                &mut world,
                 Some(&unknown),
                 region_scope(0, 0),
                 RestoreOptions::default(),

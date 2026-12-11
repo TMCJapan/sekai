@@ -8,8 +8,8 @@ use sekai_app::{RestoreOptions, Revision};
 use sekai_storage_local::LocalStore;
 use sekai_world_local::HostWorldTree;
 
-use super::checkout::{checkout_payload, print_checkout_timing_table};
 use super::progress::Bars;
+use super::rebuild::{checkout_payload, print_checkout_timing_table};
 use super::{ReportOut, resolve_selection};
 use crate::cli::{OnMissingBlob, OnMissingFile, RestoreArgs};
 use crate::envelope::envelope_ok;
@@ -60,7 +60,8 @@ pub async fn run(store: &str, args: &RestoreArgs, style: Styler) -> anyhow::Resu
     }
     let bars = Bars::new(out.progress);
     let (report, timings) = instance
-        .restore(&mut world, args.source.as_ref(), scope, options, &bars)
+        .world_mut(&mut world)
+        .restore(args.source.as_ref(), scope, options, &bars)
         .await
         .with_context(|| format!("restore of {} from {source} failed", args.world.display()))?;
     if out.json {
