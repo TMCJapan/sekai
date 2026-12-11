@@ -95,6 +95,8 @@ pub enum Lookup {
     Tag,
     /// A named scope.
     Scope,
+    /// A branch to switch to.
+    SwitchTarget,
 }
 
 /// What a refused ref operation would have done to the current branch.
@@ -213,6 +215,7 @@ pub enum AppError {
         Lookup::Branch => format!("branch '{name}' not found"),
         Lookup::Tag => format!("tag '{name}' not found"),
         Lookup::Scope => format!("no scope named '{name}'"),
+        Lookup::SwitchTarget => format!("invalid reference: {name}"),
     })]
     NotFound {
         /// What the command looked for.
@@ -220,8 +223,8 @@ pub enum AppError {
         /// The name.
         name: String,
     },
-    /// The branch is the opened worktree's HEAD, which only a commit or a
-    /// checkout moves (deviation: Git also creates the unborn branch a HEAD
+    /// The branch is the opened worktree's HEAD, which only a commit
+    /// moves (deviation: Git also creates the unborn branch a HEAD
     /// names). Another worktree's HEAD is refused by the store, as
     /// [`StorageError::BranchCheckedOut`](sekai_storage::StorageError::BranchCheckedOut).
     #[error("cannot {op} the current branch '{name}'")]
@@ -241,6 +244,18 @@ pub enum AppError {
     NotMerged {
         /// The branch.
         name: String,
+    },
+    /// A switch rebuilt the world from the branch, then the store refused
+    /// to move HEAD onto it: another write moved HEAD, moved or removed
+    /// the branch, or checked it out in another worktree in between. The world holds
+    /// the branch's commit while HEAD stays where it was.
+    #[error("the world was rebuilt from branch '{branch}', but HEAD was not switched to it")]
+    SwitchIncomplete {
+        /// The branch switched to.
+        branch: String,
+        /// Why the store refused.
+        #[source]
+        source: sekai_storage::StorageError,
     },
     /// Scope would select nothing.
     #[error(transparent)]
