@@ -16,12 +16,12 @@ use sekai_storage::SekaiStore;
 use sekai_util::{Revision, Scope};
 use sekai_world::WorldTree;
 
-use crate::checkout::{
-    CheckoutOptions, CheckoutReport, CheckoutTimings, MissingBlobPolicy, MissingFilePolicy,
-};
 use crate::error::AppError;
 use crate::instance::SekaiInstance;
 use crate::progress::BuildProgress;
+use crate::rebuild::{
+    CheckoutOptions, CheckoutReport, CheckoutTimings, MissingBlobPolicy, MissingFilePolicy,
+};
 
 /// Restore policy.
 ///
