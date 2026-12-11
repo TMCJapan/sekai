@@ -14,7 +14,8 @@ for wasm, so the wire codec and verification rules can be shared with
 the native `remote` crate.
 
 `GET /health`, `/v1/organizations`, `GET /v1/repos`, `POST /v1/repos`,
-repository detail, and repository stars are implemented so far. An
+repository detail, repository stars, and the public stargazer listing are
+implemented so far. An
 organization owns a namespace and records its members:
 `POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
@@ -41,7 +42,9 @@ the public star count and, for a signed-in viewer, whether they starred
 it; `POST`/`DELETE .../star` toggles one star per account and repository,
 idempotently and with the database primary key as the uniqueness rule
 ([ADR-0048](../../docs/adr/0048-repository-stars.md),
-`migrations/0005_repository_stars.sql`).
+`migrations/0005_repository_stars.sql`). The public stargazer listing
+reads the display names and avatars behind those stars, in display-name
+order ([ADR-0049](../../docs/adr/0049-repository-stargazers.md)).
 
 `/api/auth` backs the static site's sign-in, account, and session pages
 against the same `DB` database (`migrations/0002_auth.sql`):
@@ -72,6 +75,7 @@ anonymous:
 | GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
 | POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
 | GET    | `/v1/repos/:organization/:name` | Public detail plus the viewer's star state |
+| GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles |
 | POST   | `/v1/repos/:organization/:name/star` | Star the repository (signed in, idempotent) |
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
 
@@ -190,6 +194,8 @@ curl 'http://localhost:8787/v1/repos?organization=my-org'
 # 200 [{"organization":"my-org","name":"my-project","description":"My new repository"}]
 curl http://localhost:8787/v1/repos/my-org/my-project
 # 200 {"organization":"my-org","name":"my-project","description":"My new repository","starCount":0,"starred":false}
+curl http://localhost:8787/v1/repos/my-org/my-project/stargazers
+# 200 []
 curl -b cookies.txt -X POST http://localhost:8787/v1/repos/my-org/my-project/star \
   -H 'Origin: http://localhost:8787'
 # 200 {"starred":true,"starCount":1}

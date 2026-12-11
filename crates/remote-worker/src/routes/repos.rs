@@ -11,7 +11,8 @@
 //! `created: false`; listing reads the registry in address order. The
 //! repository detail also carries its star count and whether the caller
 //! starred it, and a signed-in user can toggle one star per repository
-//! (`POST`/`DELETE /star`).
+//! (`POST`/`DELETE /star`). The public stargazer listing exposes the
+//! display names and avatars of the accounts behind those stars.
 
 use sekai_util::RepoName;
 use serde::{Deserialize, Serialize};
@@ -91,6 +92,18 @@ WHERE user_id = ?3
                        FROM repositories r
                        JOIN organizations o ON o.id = r.organization
                        WHERE o.name = ?1 AND r.name = ?2)";
+
+/// Public profiles of the accounts that starred the repository addressed by
+/// (?1, ?2), in display-name order like the public organization member
+/// listing. Account ids and provider details stay off the wire.
+const SELECT_STARGAZERS: &str = "\
+SELECT u.display_name, u.avatar_url
+FROM repository_stars s
+JOIN users u ON u.id = s.user_id
+JOIN repositories r ON r.id = s.repository_id
+JOIN organizations o ON o.id = r.organization
+WHERE o.name = ?1 AND r.name = ?2
+ORDER BY u.display_name, u.id";
 
 /// Resolve an organization the user belongs to by its wire name.
 const SELECT_MEMBER_ORGANIZATION: &str = "\
@@ -188,6 +201,14 @@ struct StarState {
     star_count: i64,
 }
 
+/// One public stargazer profile, as shown on the stargazers page.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct StargazerRow {
+    display_name: String,
+    avatar_url: Option<String>,
+}
+
 /// Whether the signed-in user may create repositories in an organization.
 enum OrganizationAccess {
     Member(Uuid),
@@ -274,6 +295,51 @@ async fn find_repository(
         .map_err(storage_error)?
         .first(None)
         .await
+        .map_err(storage_error)
+}
+
+/// `GET /v1/repos/:organization/:name/stargazers`: public profiles of the
+/// accounts that starred the repository, in display-name order. The
+/// repository is resolved first so an empty list stays a valid answer only
+/// for an existing repository.
+pub async fn stargazers(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(organization) = ctx.param("organization").cloned() else {
+        return repository_not_found("", "").respond(404);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return repository_not_found("", "").respond(404);
+    };
+    console_log!("GET /v1/repos/{organization}/{name}/stargazers");
+    match find_repository(&db, &organization, &name, None).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return repository_not_found(&organization, &name).respond(404),
+        Err(err) => return err.respond(500),
+    }
+    match list_stargazers(&db, &organization, &name).await {
+        Ok(stargazers) => Response::from_json(&stargazers),
+        Err(err) => err.respond(500),
+    }
+}
+
+/// Read the public stargazer profiles by repository address. The existence
+/// check in [`stargazers`] keeps a missing repository and one without stars
+/// apart.
+async fn list_stargazers(
+    db: &D1Database,
+    organization: &str,
+    name: &str,
+) -> std::result::Result<Vec<StargazerRow>, ApiError> {
+    db.prepare(SELECT_STARGAZERS)
+        .bind_refs(&[D1Type::Text(organization), D1Type::Text(name)])
+        .map_err(storage_error)?
+        .all()
+        .await
+        .map_err(storage_error)?
+        .results::<StargazerRow>()
         .map_err(storage_error)
 }
 
@@ -715,6 +781,26 @@ mod tests {
     }
 
     #[test]
+    fn reads_and_renders_stargazer_rows() {
+        let row: StargazerRow =
+            serde_json::from_str(r#"{"display_name":"topi","avatar_url":null}"#).unwrap();
+        assert_eq!(row.display_name, "topi");
+        assert_eq!(row.avatar_url, None);
+
+        let rows = vec![
+            row,
+            StargazerRow {
+                display_name: "other".to_owned(),
+                avatar_url: Some("https://example.com/avatar.png".to_owned()),
+            },
+        ];
+        assert_eq!(
+            serde_json::to_string(&rows).unwrap(),
+            r#"[{"displayName":"topi","avatarUrl":null},{"displayName":"other","avatarUrl":"https://example.com/avatar.png"}]"#
+        );
+    }
+
+    #[test]
     fn validates_both_address_components() {
         let (organization, name) = validate_names("my-org", "my-project").unwrap();
         assert_eq!(organization.as_str(), "my-org");
@@ -867,6 +953,75 @@ mod tests {
             .await
             .unwrap();
         assert!(missing.is_none());
+    }
+
+    #[tokio::test]
+    async fn lists_stargazers_of_one_repository_in_name_order() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let repository_id = Uuid::now_v7();
+        let other_repository_id = Uuid::now_v7();
+        seed_repository(&pool, &organization_id, &repository_id, "my-project").await;
+        seed_repository(
+            &pool,
+            &organization_id,
+            &other_repository_id,
+            "other-project",
+        )
+        .await;
+
+        let topi = Uuid::now_v7();
+        let alice = Uuid::now_v7();
+        let outsider = Uuid::now_v7();
+        test_support::seed_user(&pool, &topi, "topi").await;
+        test_support::seed_user(&pool, &alice, "alice").await;
+        test_support::seed_user(&pool, &outsider, "outsider").await;
+        sqlx::query("UPDATE users SET avatar_url = ? WHERE id = ?")
+            .bind("https://example.com/topi.png")
+            .bind(topi.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        for (repository, user) in [
+            (&repository_id, &topi),
+            (&repository_id, &alice),
+            (&other_repository_id, &outsider),
+        ] {
+            sqlx::query("INSERT INTO repository_stars (repository_id, user_id) VALUES (?, ?)")
+                .bind(repository.as_bytes().to_vec())
+                .bind(user.as_bytes().to_vec())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let rows = sqlx::query(SELECT_STARGAZERS)
+            .bind("my-org")
+            .bind("my-project")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let stargazers: Vec<String> = rows
+            .iter()
+            .map(|row| row.try_get::<String, _>("display_name").unwrap())
+            .collect();
+        assert_eq!(stargazers, ["alice", "topi"]);
+        assert_eq!(
+            rows[1].try_get::<Option<String>, _>("avatar_url").unwrap(),
+            Some("https://example.com/topi.png".to_owned())
+        );
+
+        // A repository without stars exists but answers with an empty list;
+        // the handler's existence read, not this query, is the 404.
+        let rows = sqlx::query(SELECT_STARGAZERS)
+            .bind("my-org")
+            .bind("missing")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(rows.is_empty());
     }
 
     #[tokio::test]

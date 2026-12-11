@@ -67,6 +67,10 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
         .get_async("/v1/repos/:organization/:name", repos::detail)
+        .get_async(
+            "/v1/repos/:organization/:name/stargazers",
+            repos::stargazers,
+        )
         .post_async("/v1/repos/:organization/:name/star", repos::star)
         .delete_async("/v1/repos/:organization/:name/star", repos::unstar)
         .get_async("/api/auth/session", auth::session)
