@@ -523,6 +523,13 @@ export const copy: Dictionary = {
     organization: "Organization",
     address: "Address",
     viewOrganization: "Open organization",
+    star: "Star",
+    starred: "Starred",
+    starLabel: (starred, count) =>
+      `${starred ? "Starred" : "Not starred"}, ${count} ${
+        count === 1 ? "star" : "stars"
+      }. ${starred ? "Click to unstar." : "Click to star."}`,
+    starError: "Could not update the star. Please try again.",
   },
 };
 

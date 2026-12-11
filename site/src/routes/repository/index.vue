@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RouterLink, useRoute } from "vue-router";
+import { RouterLink, useRoute, useRouter } from "vue-router";
 import { ApiError } from "../../api";
 import { useI18n } from "../../i18n";
-import { findRepository } from "../../repos";
+import { getRepository, setRepositoryStar } from "../../repos";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
 
 const { t } = useI18n();
 const route = useRoute();
+const router = useRouter();
 
 function param(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -19,6 +20,10 @@ const requestedName = computed(() => param(route.params.repo));
 const organization = ref("");
 const name = ref("");
 const description = ref<string | null>(null);
+const starCount = ref(0);
+const starred = ref(false);
+const starPending = ref(false);
+const starError = ref<string | null>(null);
 const state = ref<PageState>("loading");
 
 let generation = 0;
@@ -30,6 +35,10 @@ async function load(): Promise<void> {
   organization.value = requestedOrg;
   name.value = requestedRepo;
   description.value = null;
+  starCount.value = 0;
+  starred.value = false;
+  starPending.value = false;
+  starError.value = null;
 
   if (!requestedOrg || !requestedRepo) {
     state.value = "not-found";
@@ -38,17 +47,15 @@ async function load(): Promise<void> {
 
   state.value = "loading";
   try {
-    const repository = await findRepository(requestedOrg, requestedRepo);
+    const repository = await getRepository(requestedOrg, requestedRepo);
     if (current !== generation) {
-      return;
-    }
-    if (!repository) {
-      state.value = "not-found";
       return;
     }
     organization.value = repository.organization;
     name.value = repository.name;
     description.value = repository.description;
+    starCount.value = repository.starCount;
+    starred.value = repository.starred;
     state.value = "ready";
   } catch (error) {
     if (current !== generation) {
@@ -56,6 +63,45 @@ async function load(): Promise<void> {
     }
     state.value =
       error instanceof ApiError && error.status === 404 ? "not-found" : "error";
+  }
+}
+
+async function toggleStar(): Promise<void> {
+  if (starPending.value) {
+    return;
+  }
+  const current = generation;
+  const returnPath = route.fullPath;
+  starPending.value = true;
+  starError.value = null;
+  const target = !starred.value;
+  try {
+    const next = await setRepositoryStar(
+      organization.value,
+      name.value,
+      target,
+    );
+    if (current !== generation) {
+      return;
+    }
+    starred.value = next.starred;
+    starCount.value = next.starCount;
+  } catch (error) {
+    if (current !== generation) {
+      return;
+    }
+    if (error instanceof ApiError && error.status === 401) {
+      void router.push({
+        name: "login",
+        query: { next: returnPath },
+      });
+      return;
+    }
+    starError.value = t.value.repository.starError;
+  } finally {
+    if (current === generation) {
+      starPending.value = false;
+    }
   }
 }
 
@@ -112,7 +158,29 @@ watch([requestedOrganization, requestedName], () => void load(), {
             <h1 class="repo-title">{{ name }}</h1>
             <p class="repo-summary">{{ t.repository.summary }}</p>
           </div>
+          <button
+            class="repo-star"
+            :class="{ 'repo-star--on': starred }"
+            type="button"
+            :aria-pressed="starred"
+            :aria-label="t.repository.starLabel(starred, starCount)"
+            :disabled="starPending"
+            @click="toggleStar"
+          >
+            <svg class="repo-star-icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                d="M8 1.6l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.4l-3.8 2 .7-4.3-3.1-3 4.3-.6z"
+              />
+            </svg>
+            <span>{{
+              starred ? t.repository.starred : t.repository.star
+            }}</span>
+            <span class="repo-star-count">{{ starCount }}</span>
+          </button>
         </header>
+        <p v-if="starError" class="repo-star-error" role="alert">
+          {{ starError }}
+        </p>
 
         <div class="repo-grid">
           <section class="repo-panel" aria-labelledby="repo-about-title">
@@ -209,8 +277,91 @@ watch([requestedOrganization, requestedName], () => void load(), {
 }
 
 .repo-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: clamp(1rem, 3vw, 2rem);
   padding-block-end: clamp(1.4rem, 3vw, 2.2rem);
   border-block-end: 1px solid var(--line-strong);
+}
+
+.repo-heading {
+  min-width: 0;
+}
+
+.repo-star {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 42px;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  font-family: var(--font-data);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.repo-star:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+.repo-star:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.repo-star--on {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.repo-star--on:hover:not(:disabled) {
+  border-color: #333333;
+  background: #333333;
+}
+
+.repo-star-icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.4;
+}
+
+.repo-star--on .repo-star-icon {
+  fill: currentColor;
+}
+
+.repo-star-count {
+  min-width: 1.5rem;
+  padding-inline-start: 0.45rem;
+  border-inline-start: 1px solid var(--line-strong);
+  color: var(--ink-faint);
+  text-align: end;
+}
+
+.repo-star--on .repo-star-count {
+  border-inline-start-color: currentColor;
+  color: inherit;
+}
+
+.repo-star-error {
+  margin-block-start: 0.7rem;
+  color: var(--accent-pink);
+  font-size: 0.74rem;
+  line-height: 1.7;
 }
 
 .repo-title {
@@ -340,6 +491,13 @@ watch([requestedOrganization, requestedName], () => void load(), {
 @media (max-width: 860px) {
   .repo-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 620px) {
+  .repo-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
   }
 }
 </style>

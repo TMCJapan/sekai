@@ -516,6 +516,13 @@ export const copy: Dictionary = {
     organization: "organization",
     address: "アドレス",
     viewOrganization: "organization を開く",
+    star: "スター",
+    starred: "スター済み",
+    starLabel: (starred, count) =>
+      `${starred ? "スター済み" : "未スター"}、${count} 件。${
+        starred ? "クリックでスターを解除。" : "クリックでスターを付ける。"
+      }`,
+    starError: "スターを更新できませんでした。もう一度お試しください。",
   },
 };
 

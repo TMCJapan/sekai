@@ -373,6 +373,10 @@ export interface Dictionary {
     organization: string;
     address: string;
     viewOrganization: string;
+    star: string;
+    starred: string;
+    starLabel: (starred: boolean, count: number) => string;
+    starError: string;
   };
 }
 
