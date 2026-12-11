@@ -19,6 +19,7 @@ mod repo;
 mod restore;
 mod scopes;
 mod status;
+mod switch;
 mod tag;
 mod worktree;
 
@@ -144,6 +145,21 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
                     on_missing_file: *on_missing_file,
                     jobs: *jobs,
                 },
+                ReportOut::of(*output, style),
+            )
+            .await
+        }
+        Command::Switch {
+            world,
+            branch,
+            output,
+            jobs,
+        } => {
+            switch::run(
+                &cli.store,
+                world,
+                branch,
+                *jobs,
                 ReportOut::of(*output, style),
             )
             .await
