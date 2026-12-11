@@ -3,7 +3,9 @@
  * implemented by `crates/remote-worker`.
  *
  * The public organization detail and member listing live under
- * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`.
+ * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`;
+ * the public stargazer listing lives under
+ * `GET /v1/repos/:organization/:name/stargazers`.
  *
  * Keep these in sync with the Rust DTOs in
  * `crates/remote-worker/src/routes/auth/dto.rs`,
@@ -136,6 +138,12 @@ export interface RepositoryDetail extends RepositorySummary {
 export interface RepositoryStarState {
   starred: boolean;
   starCount: number;
+}
+
+/** One public stargazer shown on the repository stargazers page. */
+export interface RepositoryStargazer {
+  displayName: string;
+  avatarUrl: string | null;
 }
 
 export const ORGANIZATION_ERROR = {

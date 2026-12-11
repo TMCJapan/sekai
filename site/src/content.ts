@@ -377,6 +377,29 @@ export interface Dictionary {
     starred: string;
     starLabel: (starred: boolean, count: number) => string;
     starError: string;
+    stargazers: string;
+  };
+  repositoryStargazers: {
+    meta: (
+      organization: string,
+      name: string,
+    ) => { title: string; description: string };
+    eyebrow: string;
+    loading: string;
+    notFoundLabel: string;
+    notFoundTitle: string;
+    notFoundBody: (organization: string, name: string) => string;
+    backHome: string;
+    errorLabel: string;
+    errorTitle: string;
+    errorBody: string;
+    retry: string;
+    breadcrumb: string;
+    heading: string;
+    summary: (count: number) => string;
+    listTitle: string;
+    empty: string;
+    viewRepository: string;
   };
 }
 

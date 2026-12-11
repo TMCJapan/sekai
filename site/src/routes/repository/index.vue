@@ -221,6 +221,19 @@ watch([requestedOrganization, requestedName], () => void load(), {
                 <dt>{{ t.repository.address }}</dt>
                 <dd><code>{{ organization }}/{{ name }}</code></dd>
               </div>
+              <div>
+                <dt>{{ t.repository.stargazers }}</dt>
+                <dd>
+                  <RouterLink
+                    :to="{
+                      name: 'repository-stargazers',
+                      params: { org: organization, repo: name },
+                    }"
+                  >
+                    {{ starCount }}
+                  </RouterLink>
+                </dd>
+              </div>
             </dl>
           </aside>
         </div>

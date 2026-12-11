@@ -4,6 +4,7 @@ import type {
   RepositoryDetail,
   RepositoryRecord,
   RepositoryStarState,
+  RepositoryStargazer,
   RepositorySummary,
 } from "./api-types";
 
@@ -58,6 +59,16 @@ export async function getRepository(
 ): Promise<RepositoryDetail> {
   return apiRequest<RepositoryDetail>(
     `/v1/repos/${encodeURIComponent(organization)}/${encodeURIComponent(name)}`,
+  );
+}
+
+/** List the public stargazers of a repository, in display-name order. */
+export async function listRepositoryStargazers(
+  organization: string,
+  name: string,
+): Promise<RepositoryStargazer[]> {
+  return apiRequest<RepositoryStargazer[]>(
+    `/v1/repos/${encodeURIComponent(organization)}/${encodeURIComponent(name)}/stargazers`,
   );
 }
 
