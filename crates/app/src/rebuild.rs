@@ -1,5 +1,5 @@
 //! World rebuilds: resolve a commit's restore set, then rebuild world
-//! files from it.
+//! files from it. Checkout and restore are entries over this one engine.
 //!
 //! Rationale: [`plan_checkout`] resolves the restore set (which blobs each
 //! region file needs) straight from the store traits; what only this layer
@@ -181,6 +181,23 @@ where
         progress_builder: &impl BuildProgress,
     ) -> Result<(CheckoutReport, CheckoutTimings), AppError> {
         let guard = WorldGuard::acquire(self.world, WorldLockMode::Exclusive)?;
+        self.rebuild(&guard, commit, options, scope, progress_builder)
+            .await
+    }
+
+    /// Rebuild the bound world from `commit` under a world lock the caller
+    /// already holds, so the caller can go on writing the store before
+    /// anything else touches the world. See
+    /// [`checkout`](Self::checkout) for what is rebuilt and the failure
+    /// guarantees.
+    pub(crate) async fn rebuild(
+        &self,
+        guard: &Arc<WorldGuard<W::Lock>>,
+        commit: CommitId,
+        options: CheckoutOptions,
+        scope: Scope,
+        progress_builder: &impl BuildProgress,
+    ) -> Result<(CheckoutReport, CheckoutTimings), AppError> {
         let runner = &self.instance.runner;
         let time = &self.instance.time;
         let store = &self.instance.store;
@@ -205,7 +222,7 @@ where
         // its own share of the world lock, like every file write.
         let discover_started = time.timer();
         let world_handle = world.clone();
-        let discover_guard = Arc::clone(&guard);
+        let discover_guard = Arc::clone(guard);
         let mut discovered = runner
             .call(move || {
                 let _guard = discover_guard;
@@ -224,7 +241,7 @@ where
             runner,
             options,
             timestamp,
-            &guard,
+            guard,
             progress_builder,
         )
         .await?;

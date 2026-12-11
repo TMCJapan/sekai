@@ -11,6 +11,7 @@ mod diff_render;
 mod init;
 mod log;
 mod progress;
+mod rebuild;
 mod remote;
 mod repo;
 mod restore;
