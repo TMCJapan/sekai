@@ -8,7 +8,10 @@
 //! its immutable id, while the wire keeps its name: the signed-in user must
 //! belong to the organization before a repository can be created in it.
 //! Re-creating an existing repository is idempotent and reports
-//! `created: false`; listing reads the registry in address order.
+//! `created: false`; listing reads the registry in address order. The
+//! repository detail also carries its star count and whether the caller
+//! starred it, and a signed-in user can toggle one star per repository
+//! (`POST`/`DELETE /star`).
 
 use sekai_util::RepoName;
 use serde::{Deserialize, Serialize};
@@ -20,7 +23,7 @@ use worker::{
 use super::DB_BINDING;
 use super::auth;
 use crate::error::ApiError;
-use crate::origin::AllowedOrigin;
+use crate::origin::{self, AllowedOrigin};
 
 /// A returned row means this call inserted the repository; a conflict
 /// returns none, which keeps the stored record - and its internal id -
@@ -49,6 +52,45 @@ FROM repositories r
 JOIN organizations o ON o.id = r.organization
 WHERE o.name = ?1
 ORDER BY o.name, r.name";
+
+/// One repository with its star count and whether `?3` (the caller, or NULL
+/// when anonymous) starred it. One prepared statement serves both the public
+/// detail and the toggle, and `EXISTS` against a NULL user id is simply false.
+const SELECT_REPO_DETAIL: &str = "\
+SELECT o.name AS organization, r.name, r.description,
+       (SELECT COUNT(*)
+        FROM repository_stars s
+        WHERE s.repository_id = r.id) AS star_count,
+       EXISTS (SELECT 1
+               FROM repository_stars s
+               WHERE s.repository_id = r.id AND s.user_id = ?3) AS starred
+FROM repositories r
+JOIN organizations o ON o.id = r.organization
+WHERE o.name = ?1 AND r.name = ?2";
+
+/// Star the repository addressed by (?1, ?2) for user ?3. The id is resolved
+/// by address inside the statement, so a missing repository inserts nothing
+/// and the paired detail read answers 404. The (repository, user) primary key
+/// makes a repeat call idempotent: the conflict leaves the original row - and
+/// its timestamp - intact.
+const INSERT_STAR: &str = "\
+INSERT INTO repository_stars (repository_id, user_id)
+SELECT r.id, ?3
+FROM repositories r
+JOIN organizations o ON o.id = r.organization
+WHERE o.name = ?1 AND r.name = ?2
+ON CONFLICT (repository_id, user_id) DO NOTHING";
+
+/// Remove user ?3's star from the repository addressed by (?1, ?2). A missing
+/// repository or an absent star deletes nothing, so either way the call is a
+/// successful no-op.
+const DELETE_STAR: &str = "\
+DELETE FROM repository_stars
+WHERE user_id = ?3
+  AND repository_id = (SELECT r.id
+                       FROM repositories r
+                       JOIN organizations o ON o.id = r.organization
+                       WHERE o.name = ?1 AND r.name = ?2)";
 
 /// Resolve an organization the user belongs to by its wire name.
 const SELECT_MEMBER_ORGANIZATION: &str = "\
@@ -100,6 +142,52 @@ struct IdRow {
     id: Uuid,
 }
 
+/// One repository with the viewer's star state, as read by
+/// [`SELECT_REPO_DETAIL`]. D1 reports `starred` as 0/1, so the row keeps the
+/// integer and the wire type converts it. The internal id stays off the wire
+/// and is resolved by address inside the star writes, so the row omits it.
+#[derive(Deserialize)]
+struct RepoDetailRow {
+    organization: String,
+    name: String,
+    description: Option<String>,
+    star_count: i64,
+    starred: i64,
+}
+
+/// `GET /v1/repos/:organization/:name`; the internal id stays off the wire.
+#[derive(Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct RepoDetail {
+    organization: String,
+    name: String,
+    description: Option<String>,
+    star_count: i64,
+    starred: bool,
+}
+
+impl From<RepoDetailRow> for RepoDetail {
+    fn from(row: RepoDetailRow) -> Self {
+        Self {
+            organization: row.organization,
+            name: row.name,
+            description: row.description,
+            star_count: row.star_count,
+            starred: row.starred != 0,
+        }
+    }
+}
+
+/// The state a star toggle reports back, so the button updates its count
+/// without a second read. Both fields come from the post-write detail read,
+/// so they are authoritative even under concurrent toggles.
+#[derive(Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct StarState {
+    starred: bool,
+    star_count: i64,
+}
+
 /// Whether the signed-in user may create repositories in an organization.
 enum OrganizationAccess {
     Member(Uuid),
@@ -146,11 +234,139 @@ async fn list_repos(
         .map_err(storage_error)
 }
 
+/// `GET /v1/repos/:organization/:name`: public repository detail. A
+/// signed-in viewer also learns whether they starred it, so the page renders
+/// the toggle from this one response.
+pub async fn detail(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(organization) = ctx.param("organization").cloned() else {
+        return repository_not_found("", "").respond(404);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return repository_not_found("", "").respond(404);
+    };
+    let user_id = auth::current_user_id(&request, &ctx.env, &db).await?;
+    console_log!("GET /v1/repos/{organization}/{name}: user={user_id:?}");
+    match find_repository(&db, &organization, &name, user_id.as_ref()).await {
+        Ok(Some(repository)) => Response::from_json(&RepoDetail::from(repository)),
+        Ok(None) => repository_not_found(&organization, &name).respond(404),
+        Err(err) => err.respond(500),
+    }
+}
+
+/// Read one repository by address. `user_id` only selects the `starred`
+/// flag; the row itself is public either way.
+async fn find_repository(
+    db: &D1Database,
+    organization: &str,
+    name: &str,
+    user_id: Option<&Uuid>,
+) -> std::result::Result<Option<RepoDetailRow>, ApiError> {
+    db.prepare(SELECT_REPO_DETAIL)
+        .bind_refs(&[
+            D1Type::Text(organization),
+            D1Type::Text(name),
+            user_id.map_or(D1Type::Null, |id| D1Type::Blob(id.as_bytes())),
+        ])
+        .map_err(storage_error)?
+        .first(None)
+        .await
+        .map_err(storage_error)
+}
+
+/// `POST /v1/repos/:organization/:name/star`: star the repository. The
+/// database primary key makes a repeat call idempotent.
+pub async fn star(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    set_star(request, ctx, true).await
+}
+
+/// `DELETE /v1/repos/:organization/:name/star`: remove the caller's star.
+/// Removing an absent star is a successful no-op.
+pub async fn unstar(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    set_star(request, ctx, false).await
+}
+
+async fn set_star(
+    request: Request,
+    ctx: RouteContext<AllowedOrigin>,
+    starred: bool,
+) -> Result<Response> {
+    if !origin::csrf_allows(&request, &ctx.data)? {
+        return ApiError::invalid_origin().respond(403);
+    }
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(user_id) = auth::current_user_id(&request, &ctx.env, &db).await? else {
+        return unauthorized().respond(401);
+    };
+    let Some(organization) = ctx.param("organization").cloned() else {
+        return repository_not_found("", "").respond(404);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return repository_not_found("", "").respond(404);
+    };
+    console_log!("star {organization}/{name}: user={user_id} starred={starred}");
+
+    match toggle_star(&db, &organization, &name, &user_id, starred).await {
+        Ok(Some(state)) => Response::from_json(&state),
+        Ok(None) => repository_not_found(&organization, &name).respond(404),
+        Err(err) => err.respond(500),
+    }
+}
+
+/// Run the star write and the authoritative detail read in one D1 batch (an
+/// implicit write transaction), so the response reports the post-write state
+/// and a failed read can never leave a committed write behind a 500. Both
+/// statements bind the same address plus the caller; the write resolves the
+/// repository id by address, so a missing repository writes nothing and the
+/// empty detail read yields `None` (the handler's 404).
+async fn toggle_star(
+    db: &D1Database,
+    organization: &str,
+    name: &str,
+    user_id: &Uuid,
+    starred: bool,
+) -> std::result::Result<Option<StarState>, ApiError> {
+    let binds = [
+        D1Type::Text(organization),
+        D1Type::Text(name),
+        D1Type::Blob(user_id.as_bytes()),
+    ];
+    let write = db
+        .prepare(if starred { INSERT_STAR } else { DELETE_STAR })
+        .bind_refs(&binds)
+        .map_err(storage_error)?;
+    let select = db
+        .prepare(SELECT_REPO_DETAIL)
+        .bind_refs(&binds)
+        .map_err(storage_error)?;
+    let results = db.batch(vec![write, select]).await.map_err(storage_error)?;
+    let [_written, selected] =
+        <[worker::D1Result; 2]>::try_from(results).map_err(|_| storage_failure())?;
+    let row = selected
+        .results::<RepoDetailRow>()
+        .map_err(storage_error)?
+        .into_iter()
+        .next();
+    Ok(row.map(|row| StarState {
+        starred: row.starred != 0,
+        star_count: row.star_count,
+    }))
+}
+
 /// Create a repository. The explicit init is idempotent (ADR-0026): a
 /// second request leaves the stored record intact and reports
 /// `created: false`. The caller must be signed in and belong to the
 /// organization that owns the address.
 pub async fn create(mut req: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    if !origin::csrf_allows(&req, &ctx.data)? {
+        return ApiError::invalid_origin().respond(403);
+    }
     let db = match ctx.d1(DB_BINDING) {
         Ok(db) => db,
         Err(err) => return storage_error(err).respond(500),
@@ -315,6 +531,13 @@ fn unauthorized() -> ApiError {
     }
 }
 
+fn repository_not_found(organization: &str, name: &str) -> ApiError {
+    ApiError {
+        code: "repository_not_found",
+        message: format!("repository {organization}/{name} does not exist"),
+    }
+}
+
 fn storage_error(err: impl std::fmt::Display) -> ApiError {
     console_error!("repository storage failed: {err}");
     ApiError {
@@ -364,6 +587,30 @@ mod tests {
     use super::*;
     use crate::routes::test_support;
     use sqlx::Row;
+    use sqlx::sqlite::SqlitePool;
+
+    async fn seed_repository(
+        pool: &SqlitePool,
+        organization_id: &Uuid,
+        repository_id: &Uuid,
+        name: &str,
+    ) {
+        sqlx::query(INSERT_REPO)
+            .bind(repository_id.as_bytes().to_vec())
+            .bind(organization_id.as_bytes().to_vec())
+            .bind(name)
+            .bind(Option::<String>::None)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn star_rows(pool: &SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM repository_stars")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
 
     #[test]
     fn reads_create_repo_body() {
@@ -440,6 +687,30 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&row).unwrap(),
             r#"{"organization":"my-org","name":"my-project","description":"My new repository"}"#
+        );
+    }
+
+    #[test]
+    fn renders_repo_detail_and_star_state() {
+        let detail = RepoDetail {
+            organization: "my-org".to_owned(),
+            name: "my-project".to_owned(),
+            description: None,
+            star_count: 3,
+            starred: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&detail).unwrap(),
+            r#"{"organization":"my-org","name":"my-project","description":null,"starCount":3,"starred":true}"#
+        );
+
+        let state = StarState {
+            starred: false,
+            star_count: 2,
+        };
+        assert_eq!(
+            serde_json::to_string(&state).unwrap(),
+            r#"{"starred":false,"starCount":2}"#
         );
     }
 
@@ -531,6 +802,138 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(description, None);
+    }
+
+    #[tokio::test]
+    async fn stars_are_unique_per_user_and_reported_on_the_detail() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let repository_id = Uuid::now_v7();
+        seed_repository(&pool, &organization_id, &repository_id, "my-project").await;
+        let viewer = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        test_support::seed_user(&pool, &viewer, "viewer").await;
+        test_support::seed_user(&pool, &other, "other").await;
+
+        // The viewer stars twice; the primary key keeps one row. The write
+        // resolves the id by address, so it binds the wire address plus user.
+        for user in [&viewer, &other, &viewer] {
+            sqlx::query(INSERT_STAR)
+                .bind("my-org")
+                .bind("my-project")
+                .bind(user.as_bytes().to_vec())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(star_rows(&pool).await, 2);
+
+        // A missing address inserts nothing; the paired detail read is the 404.
+        sqlx::query(INSERT_STAR)
+            .bind("my-org")
+            .bind("missing")
+            .bind(viewer.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(star_rows(&pool).await, 2);
+
+        let anonymous = sqlx::query(SELECT_REPO_DETAIL)
+            .bind("my-org")
+            .bind("my-project")
+            .bind(Option::<Vec<u8>>::None)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(anonymous.try_get::<i64, _>("star_count").unwrap(), 2);
+        assert_eq!(anonymous.try_get::<i64, _>("starred").unwrap(), 0);
+
+        let signed_in = sqlx::query(SELECT_REPO_DETAIL)
+            .bind("my-org")
+            .bind("my-project")
+            .bind(viewer.as_bytes().to_vec())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(signed_in.try_get::<i64, _>("star_count").unwrap(), 2);
+        assert_eq!(signed_in.try_get::<i64, _>("starred").unwrap(), 1);
+
+        let missing = sqlx::query(SELECT_REPO_DETAIL)
+            .bind("my-org")
+            .bind("missing")
+            .bind(Option::<Vec<u8>>::None)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+    }
+
+    #[tokio::test]
+    async fn unstarring_and_deleting_reclaim_star_rows() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let repository_id = Uuid::now_v7();
+        seed_repository(&pool, &organization_id, &repository_id, "my-project").await;
+        let user = Uuid::now_v7();
+        test_support::seed_user(&pool, &user, "topi").await;
+
+        sqlx::query(INSERT_STAR)
+            .bind("my-org")
+            .bind("my-project")
+            .bind(user.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Unstarring is idempotent too, and a missing address deletes nothing.
+        for _ in 0..2 {
+            sqlx::query(DELETE_STAR)
+                .bind("my-org")
+                .bind("my-project")
+                .bind(user.as_bytes().to_vec())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query(DELETE_STAR)
+            .bind("my-org")
+            .bind("missing")
+            .bind(user.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(star_rows(&pool).await, 0);
+
+        sqlx::query(INSERT_STAR)
+            .bind("my-org")
+            .bind("my-project")
+            .bind(user.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM repositories WHERE id = ?")
+            .bind(repository_id.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(star_rows(&pool).await, 0, "repository deletes cascade");
+
+        let repository_id = Uuid::now_v7();
+        seed_repository(&pool, &organization_id, &repository_id, "again").await;
+        sqlx::query(INSERT_STAR)
+            .bind("my-org")
+            .bind("again")
+            .bind(user.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = ?")
+            .bind(user.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(star_rows(&pool).await, 0, "account deletes cascade");
     }
 
     #[tokio::test]

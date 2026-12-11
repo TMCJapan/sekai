@@ -15,7 +15,7 @@ use worker::{D1Type, Request, Response, Result, RouteContext, console_error, con
 use super::DB_BINDING;
 use super::auth;
 use crate::error::ApiError;
-use crate::origin::AllowedOrigin;
+use crate::origin::{self, AllowedOrigin};
 
 /// Insert the organization unless the name is taken. `RETURNING id` reports
 /// a row only for the caller that performed the insert, which keeps a
@@ -376,6 +376,9 @@ pub async fn add_member(
     mut request: Request,
     ctx: RouteContext<AllowedOrigin>,
 ) -> Result<Response> {
+    if !origin::csrf_allows(&request, &ctx.data)? {
+        return ApiError::invalid_origin().respond(403);
+    }
     let db = match ctx.d1(DB_BINDING) {
         Ok(db) => db,
         Err(err) => return storage_error(err).respond(500),
@@ -432,6 +435,9 @@ pub async fn add_member(
 /// `DELETE /v1/organizations/:name/members/:user_id`: remove a member. The
 /// last member cannot be removed, which keeps every organization manageable.
 pub async fn remove_member(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    if !origin::csrf_allows(&request, &ctx.data)? {
+        return ApiError::invalid_origin().respond(403);
+    }
     let db = match ctx.d1(DB_BINDING) {
         Ok(db) => db,
         Err(err) => return storage_error(err).respond(500),
@@ -633,6 +639,9 @@ fn search_pattern(query: &str) -> String {
 /// member row run in one D1 batch, so a crash cannot leave an organization
 /// without its creator.
 pub async fn create(mut request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    if !origin::csrf_allows(&request, &ctx.data)? {
+        return ApiError::invalid_origin().respond(403);
+    }
     let db = match ctx.d1(DB_BINDING) {
         Ok(db) => db,
         Err(err) => return storage_error(err).respond(500),

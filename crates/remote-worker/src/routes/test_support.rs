@@ -10,6 +10,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0001_repositories.sql"),
     include_str!("../../migrations/0002_auth.sql"),
     include_str!("../../migrations/0003_organization_members.sql"),
+    include_str!("../../migrations/0004_device_auth.sql"),
+    include_str!("../../migrations/0005_repository_stars.sql"),
 ];
 
 pub(crate) async fn empty_pool() -> SqlitePool {
