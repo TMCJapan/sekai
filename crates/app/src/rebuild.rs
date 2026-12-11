@@ -1,5 +1,5 @@
-//! Checkout planning and execution: resolve a commit's restore set, then
-//! rebuild world files from it.
+//! World rebuilds: resolve a commit's restore set, then rebuild world
+//! files from it.
 //!
 //! Rationale: [`plan_checkout`] resolves the restore set (which blobs each
 //! region file needs) straight from the store traits; what only this layer

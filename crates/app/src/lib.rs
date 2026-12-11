@@ -32,12 +32,12 @@
 extern crate alloc;
 
 mod cache;
-mod checkout;
 mod commit;
 mod diff;
 mod error;
 pub mod instance;
 mod progress;
+mod rebuild;
 mod refs;
 mod regions;
 mod restore;
@@ -46,10 +46,6 @@ mod time;
 mod workers;
 
 pub use cache::{CacheUpdateOptions, CacheUpdateReport, CacheUpdateTimings};
-pub use checkout::{
-    CheckoutError, CheckoutOptions, CheckoutReport, CheckoutTimings, MissingBlobPolicy,
-    MissingFilePolicy,
-};
 pub use commit::{
     CommitOptions, CommitReport, CommitTimings, RegionTiming, StatusOptions, StatusReport,
     StatusTimings,
@@ -58,6 +54,10 @@ pub use diff::{ChunkDiff, DiffTimings, world_chunk_coords};
 pub use error::{AppError, Lookup, NameKind, RefOperation};
 pub use instance::SekaiInstance;
 pub use progress::{BuildProgress, Progress};
+pub use rebuild::{
+    CheckoutError, CheckoutOptions, CheckoutReport, CheckoutTimings, MissingBlobPolicy,
+    MissingFilePolicy,
+};
 pub use refs::{ListedBranch, RenamedBranch};
 pub use restore::RestoreOptions;
 pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener};
