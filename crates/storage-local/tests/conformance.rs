@@ -49,6 +49,24 @@ async fn sqlite_fresh_stats() {
 }
 
 #[tokio::test]
+async fn sqlite_switch_flow() {
+    let (dir, _guard) = tempdir("switch");
+    let mut store = init(dir.join("store")).await;
+    let root = store
+        .meta_mut()
+        .apply_commit(1_000, &[], &[])
+        .await
+        .unwrap();
+    let held = sekai_util::Ref::branch(RefName::parse("held").unwrap());
+    store.meta_mut().create_ref(&held, root).await.unwrap();
+    store
+        .add_worktree(dir.join("held.sekai"), on_branch("held"))
+        .await
+        .unwrap();
+    common::switch_flow(store.meta_mut(), root).await;
+}
+
+#[tokio::test]
 async fn sqlite_tree_bulk_reads() {
     let (dir, _guard) = tempdir("bulk-reads");
     let mut store = init(&dir).await;

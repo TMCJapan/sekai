@@ -8,8 +8,8 @@
 use alloc::vec::Vec;
 use core::future::Future;
 use sekai_util::{
-    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, NamedScope, Ref, RegionHash,
-    RootHash, ScopeName, chunk_coord::ChunkCoord, hash_bytes, worktree::Head,
+    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, NamedScope, Ref, RefName,
+    RegionHash, RootHash, ScopeName, chunk_coord::ChunkCoord, hash_bytes, worktree::Head,
 };
 
 use crate::{DimNode, RegionNode, RootNode, TreeNodes};
@@ -161,7 +161,7 @@ pub trait MetaStore {
     /// Fails when `commit` does not exist, then when `name` already
     /// exists, then when `name` is a branch any worktree's HEAD names:
     /// creating the unborn branch a HEAD names would move that HEAD, and
-    /// only a commit or a checkout moves HEAD.
+    /// only a commit or a switch moves HEAD.
     fn create_ref(
         &mut self,
         name: &Ref,
@@ -228,6 +228,23 @@ pub trait MetaStore {
     /// sees no locations. Fails when the store was opened from a location
     /// no worktree is registered at.
     fn head(&self) -> impl Future<Output = Result<Head, Self::Error>> + Send;
+
+    /// Point the HEAD of the worktree this store was opened from at the
+    /// existing branch `branch`, provided that HEAD is still `from`.
+    ///
+    /// A compare-and-set: the caller rebuilds the world from the branch
+    /// before calling, and `from` is the HEAD it read when it started.
+    /// Fails when the store was opened from no worktree, then when HEAD
+    /// is no longer `from`. A `from` that already names `branch` then
+    /// changes nothing, born or unborn. Otherwise it fails when `branch`
+    /// does not exist, then when another worktree's HEAD names it; nothing
+    /// changes on a failure. An unborn branch HEAD leaves has no ref, so
+    /// nothing of it remains, as in Git.
+    fn switch_head(
+        &mut self,
+        from: &Head,
+        branch: &RefName,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Store `scope`, replacing every area of an existing scope of the same
     /// name in one atomic step.
