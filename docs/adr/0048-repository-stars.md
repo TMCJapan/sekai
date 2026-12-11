@@ -82,10 +82,9 @@ its pending state.
 
 ## Consequences
 
-- Star counts are public, like repository records; who starred what is
-  not exposed. There is no stargazer listing, activity feed, pagination,
-  or "starred repositories" page yet; the reverse index and detail DTO
-  leave room for them.
+- Star counts are public, like repository records. ADR-0049 adds the
+  public stargazer listing; there is still no activity feed, pagination,
+  or "starred repositories" page.
 - The detail endpoint also replaces the repository page's workaround of
   scanning the organization listing, and it gives future repository
   pages a place to grow without widening `GET /v1/repos`.
