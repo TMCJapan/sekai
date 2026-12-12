@@ -118,7 +118,7 @@ export const copy: Dictionary = {
       { label: "GitHub", href: repo },
       { label: "Releases", href: `${repo}/releases` },
       {
-        label: "ライセンス (MIT)",
+        label: "ライセンス (Apache-2.0)",
         href: `${repo}/blob/main/LICENSE`,
       },
     ],

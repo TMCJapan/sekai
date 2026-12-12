@@ -124,7 +124,7 @@ export const copy: Dictionary = {
     project: [
       { label: "GitHub", href: repo },
       { label: "Releases", href: `${repo}/releases` },
-      { label: "License (MIT)", href: `${repo}/blob/main/LICENSE` },
+      { label: "License (Apache-2.0)", href: `${repo}/blob/main/LICENSE` },
     ],
     built: "Built with Vue 3 and Vize",
     copyright: "© 2026 sekai contributors",
