@@ -8,8 +8,8 @@ use sekai_app::{RestoreOptions, Revision};
 use sekai_storage_local::LocalStore;
 use sekai_world_local::HostWorldTree;
 
-use super::checkout::{checkout_payload, print_checkout_timing_table};
 use super::progress::Bars;
+use super::rebuild::{print_rebuild_timing_table, rebuild_payload};
 use super::{ReportOut, resolve_selection};
 use crate::cli::{OnMissingBlob, OnMissingFile, RestoreArgs};
 use crate::envelope::envelope_ok;
@@ -60,13 +60,14 @@ pub async fn run(store: &str, args: &RestoreArgs, style: Styler) -> anyhow::Resu
     }
     let bars = Bars::new(out.progress);
     let (report, timings) = instance
-        .restore(&mut world, args.source.as_ref(), scope, options, &bars)
+        .world_mut(&mut world)
+        .restore(args.source.as_ref(), scope, options, &bars)
         .await
         .with_context(|| format!("restore of {} from {source} failed", args.world.display()))?;
     if out.json {
         println!(
             "{}",
-            envelope_ok("restore", &checkout_payload(&report, &timings, out.timing))?
+            envelope_ok("restore", &rebuild_payload(&report, &timings, out.timing))?
         );
         return Ok(());
     }
@@ -78,7 +79,7 @@ pub async fn run(store: &str, args: &RestoreArgs, style: Styler) -> anyhow::Resu
         report.chunks_restored
     );
     if out.timing {
-        print_checkout_timing_table(&timings, style);
+        print_rebuild_timing_table(&timings, style);
     }
     Ok(())
 }

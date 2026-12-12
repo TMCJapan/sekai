@@ -16,12 +16,12 @@ use sekai_storage::SekaiStore;
 use sekai_util::{Revision, Scope};
 use sekai_world::WorldTree;
 
-use crate::checkout::{
+use crate::error::AppError;
+use crate::instance::WorldHandleMut;
+use crate::progress::BuildProgress;
+use crate::rebuild::{
     CheckoutOptions, CheckoutReport, CheckoutTimings, MissingBlobPolicy, MissingFilePolicy,
 };
-use crate::error::AppError;
-use crate::instance::SekaiInstance;
-use crate::progress::BuildProgress;
 
 /// Restore policy.
 ///
@@ -41,8 +41,11 @@ pub struct RestoreOptions {
     pub on_missing_file: MissingFilePolicy,
 }
 
-impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
-    /// Restore the selected portion of `world` from a source commit,
+impl<W: WorldTree, S: SekaiStore, T: ThreadRunner, B: Clock> WorldHandleMut<'_, W, S, T, B>
+where
+    W::Error: Send + Sync + 'static,
+{
+    /// Restore the selected portion of the bound world from a source commit,
     /// returning the checkout report and per-phase timings of the run.
     ///
     /// `source` defaults to HEAD's commit when `None` - git restore
@@ -58,20 +61,20 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     /// world lock like checkout; see
     /// [`WorldHandleMut::checkout`](crate::instance::WorldHandleMut::checkout) for
     /// the failure and cancellation guarantees, which carry over whole.
-    pub async fn restore<W: WorldTree>(
+    pub async fn restore(
         &mut self,
-        world: &mut W,
         source: Option<&Revision>,
         scope: Scope,
         options: RestoreOptions,
         progress_builder: &impl BuildProgress,
-    ) -> Result<(CheckoutReport, CheckoutTimings), AppError>
-    where
-        W::Error: Send + Sync + 'static,
-    {
+    ) -> Result<(CheckoutReport, CheckoutTimings), AppError> {
         let commit = match source {
-            Some(revision) => self.resolve_revision(revision).await?,
-            None => self.current_commit_id().await?.ok_or(AppError::NoCommits)?,
+            Some(revision) => self.instance.resolve_revision(revision).await?,
+            None => self
+                .instance
+                .current_commit_id()
+                .await?
+                .ok_or(AppError::NoCommits)?,
         };
         let checkout = CheckoutOptions {
             keep_post_commit_files: options.overlay,
@@ -80,8 +83,7 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             on_missing_blob: options.on_missing_blob,
             on_missing_file: options.on_missing_file,
         };
-        self.world_mut(world)
-            .checkout(commit, checkout, scope, progress_builder)
+        self.checkout(commit, checkout, scope, progress_builder)
             .await
     }
 }

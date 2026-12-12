@@ -137,7 +137,7 @@ pub enum AppError {
     },
     /// Checkout plan could not be resolved.
     #[error("{0}")]
-    Checkout(crate::checkout::CheckoutError<sekai_storage::StorageError>),
+    Checkout(crate::rebuild::CheckoutError<sekai_storage::StorageError>),
     /// A commit-known region file is missing on disk and the checkout
     /// policy refuses to guess where to rebuild it.
     #[error("region file r.{region_x}.{region_z}.mca of dim {dim_code}, kind {kind_code} is missing and the checkout policy refuses to derive its location", dim_code = key.dim.raw(), kind_code = key.kind.raw(), region_x = key.rx, region_z = key.rz)]
