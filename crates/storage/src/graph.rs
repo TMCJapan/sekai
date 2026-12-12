@@ -143,8 +143,11 @@ pub async fn commit_history<M: MetaStore>(
     commit: CommitId,
 ) -> Result<Vec<Commit>, CommitError<M::Error>> {
     let mut reached: BTreeSet<CommitId> = BTreeSet::from([commit]);
-    // Held in the order the walk reached them. A history runs only a
-    // few lines side by side, so a scan for the newest tip beats a heap.
+    // Held in the order the walk reached them. Nothing records a merge
+    // yet, so a real history holds at most one tip and a scan for the
+    // newest costs nothing.
+    // TODO: switch to a priority queue once merges are recorded, keeping
+    // tips of one creation time in walk order.
     let mut tips = Vec::from([lookup_record(meta, commit).await?]);
     let mut out = Vec::new();
     while let Some(newest) = tips
