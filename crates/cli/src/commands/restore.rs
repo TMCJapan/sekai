@@ -9,7 +9,7 @@ use sekai_storage_local::LocalStore;
 use sekai_world_local::HostWorldTree;
 
 use super::progress::Bars;
-use super::rebuild::{checkout_payload, print_checkout_timing_table};
+use super::rebuild::{print_rebuild_timing_table, rebuild_payload};
 use super::{ReportOut, resolve_selection};
 use crate::cli::{OnMissingBlob, OnMissingFile, RestoreArgs};
 use crate::envelope::envelope_ok;
@@ -67,7 +67,7 @@ pub async fn run(store: &str, args: &RestoreArgs, style: Styler) -> anyhow::Resu
     if out.json {
         println!(
             "{}",
-            envelope_ok("restore", &checkout_payload(&report, &timings, out.timing))?
+            envelope_ok("restore", &rebuild_payload(&report, &timings, out.timing))?
         );
         return Ok(());
     }
@@ -79,7 +79,7 @@ pub async fn run(store: &str, args: &RestoreArgs, style: Styler) -> anyhow::Resu
         report.chunks_restored
     );
     if out.timing {
-        print_checkout_timing_table(&timings, style);
+        print_rebuild_timing_table(&timings, style);
     }
     Ok(())
 }
