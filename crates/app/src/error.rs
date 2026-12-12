@@ -238,8 +238,8 @@ pub enum AppError {
         name: String,
     },
     /// A switch rebuilt the world from the branch, then the store refused
-    /// to move HEAD onto it: another write moved HEAD, removed the branch,
-    /// or checked it out in another worktree in between. The world holds
+    /// to move HEAD onto it: another write moved HEAD, moved or removed
+    /// the branch, or checked it out in another worktree in between. The world holds
     /// the branch's commit while HEAD stays where it was.
     #[error("the world was rebuilt from branch '{branch}', but HEAD was not switched to it")]
     SwitchIncomplete {

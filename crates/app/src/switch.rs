@@ -10,7 +10,8 @@
 //! The checks run before the world is touched: a branch that does not
 //! exist, or that another worktree's HEAD names, is refused here first,
 //! and the store repeats both checks, plus that HEAD is still the one read
-//! here, in the transaction that moves HEAD.
+//! here and the branch still names the commit rebuilt from, in the
+//! transaction that moves HEAD.
 
 use alloc::borrow::ToOwned;
 
@@ -99,7 +100,7 @@ where
         self.instance
             .store
             .meta_mut()
-            .switch_head(&head, &target.name)
+            .switch_head(&head, &target.name, commit)
             .await
             .map_err(|source| AppError::SwitchIncomplete {
                 branch: target.name.as_str().to_owned(),

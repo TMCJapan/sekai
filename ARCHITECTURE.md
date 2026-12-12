@@ -448,8 +448,9 @@ whole world from the branch's commit under the world lock, and only then
 moves HEAD, still under that lock: moving HEAD first would leave it on
 the new branch over the old world if the rebuild failed, and the next
 commit would record that world on the new branch. The store moves HEAD
-as a compare-and-set against the HEAD `app` read, and repeats the
-branch checks, in one transaction. A HEAD that leaves an unborn branch
+as a compare-and-set against the HEAD `app` read and the commit it
+rebuilt from, which the branch must still name, and repeats the branch
+checks, in one transaction. A HEAD that leaves an unborn branch
 leaves nothing of it, since an unborn branch has no ref.
 
 Refs point at commit hashes. Like Git, identity is derived from content;
