@@ -164,8 +164,8 @@ watch([requestedOrganization, requestedName], () => void load(), {
           </p>
           <ul v-else class="stargazers-list">
             <li
-              v-for="(stargazer, index) in stargazers"
-              :key="`${stargazer.displayName}-${index}`"
+              v-for="stargazer in stargazers"
+              :key="stargazer.userId"
               class="stargazers-row"
             >
               <img
@@ -185,7 +185,12 @@ watch([requestedOrganization, requestedName], () => void load(), {
               >
                 {{ stargazerInitial(stargazer) }}
               </span>
-              <span class="stargazers-name">{{ stargazer.displayName }}</span>
+              <RouterLink
+                class="stargazers-name stargazers-name-link"
+                :to="{ name: 'user', params: { id: stargazer.userId } }"
+              >
+                {{ stargazer.displayName }}
+              </RouterLink>
             </li>
           </ul>
         </section>
@@ -363,6 +368,15 @@ watch([requestedOrganization, requestedName], () => void load(), {
   font-weight: 600;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.stargazers-name-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.stargazers-name-link:hover {
+  color: var(--accent);
 }
 
 .stargazers-empty {

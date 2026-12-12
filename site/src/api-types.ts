@@ -1,16 +1,18 @@
 /**
- * Wire types for `/api/auth`, `/v1/organizations`, and `/v1/repos`,
- * implemented by `crates/remote-worker`.
+ * Wire types for `/api/auth`, `/v1/organizations`, `/v1/repos`, and
+ * `/v1/users`, implemented by `crates/remote-worker`.
  *
  * The public organization detail and member listing live under
  * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`;
  * the public stargazer listing lives under
- * `GET /v1/repos/:organization/:name/stargazers`.
+ * `GET /v1/repos/:organization/:name/stargazers`, and the public profile
+ * under `GET /v1/users/:id`.
  *
  * Keep these in sync with the Rust DTOs in
  * `crates/remote-worker/src/routes/auth/dto.rs`,
- * `crates/remote-worker/src/routes/organizations.rs`, and
- * `crates/remote-worker/src/routes/repos.rs`.
+ * `crates/remote-worker/src/routes/organizations.rs`,
+ * `crates/remote-worker/src/routes/repos.rs`, and
+ * `crates/remote-worker/src/routes/users.rs`.
  */
 
 export const AUTH_ERROR = {
@@ -86,14 +88,14 @@ export interface OrganizationDetail {
 
 /** One public member shown on an organization page. */
 export interface OrganizationMember {
+  /** Account id, used as the public profile address. */
+  userId: string;
   displayName: string;
   avatarUrl: string | null;
 }
 
 /** One member as the settings page sees them, including the account id. */
-export interface OrganizationSettingsMember extends OrganizationMember {
-  userId: string;
-}
+export type OrganizationSettingsMember = OrganizationMember;
 
 /** An account the member search offers for adding. */
 export interface OrganizationMemberCandidate {
@@ -121,6 +123,19 @@ export interface RepositorySummary {
 }
 
 /**
+ * `GET /v1/users/:id`; public. The profile carries the public collections
+ * the user page renders, so one request fills the whole page.
+ */
+export interface UserProfile {
+  id: string;
+  displayName: string;
+  avatarUrl: string | null;
+  createdAt: string;
+  organizations: OrganizationSummary[];
+  starredRepositories: RepositorySummary[];
+}
+
+/**
  * `POST /v1/repos` returns the stored record. `created` is false when the
  * address already existed and the original record was left untouched.
  */
@@ -142,6 +157,8 @@ export interface RepositoryStarState {
 
 /** One public stargazer shown on the repository stargazers page. */
 export interface RepositoryStargazer {
+  /** Account id, used as the public profile address. */
+  userId: string;
   displayName: string;
   avatarUrl: string | null;
 }

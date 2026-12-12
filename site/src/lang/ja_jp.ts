@@ -252,6 +252,7 @@ export const copy: Dictionary = {
     refresh: "再読み込み",
     createRepo: "リポジトリを作成",
     createOrganization: "organization を作成",
+    viewPublicProfile: "公開プロフィールを見る",
   },
   newRepo: {
     meta: {
@@ -548,6 +549,34 @@ export const copy: Dictionary = {
     listTitle: "スターした人",
     empty: "このリポジトリにはまだスターがありません。",
     viewRepository: "リポジトリを開く",
+  },
+  user: {
+    meta: {
+      title: "ユーザープロフィール — sekai",
+      description:
+        "sekai アカウントの公開プロフィールと、所属 organization、スターを付けたリポジトリ。",
+    },
+    eyebrow: "user",
+    loading: "プロフィールを読み込み中…",
+    notFoundLabel: "404 / user",
+    notFoundTitle: "ユーザーが見つかりません",
+    notFoundBody: (id) =>
+      `「${id}」という ID のアカウントは、このホストに存在しません。`,
+    backHome: "ホームに戻る",
+    errorLabel: "user",
+    errorTitle: "プロフィールを読み込めませんでした",
+    errorBody:
+      "プロフィールを取得できませんでした。時間をおいて、もう一度お試しください。",
+    retry: "再読み込み",
+    memberSince: (date) => `${date} から利用`,
+    accountId: "アカウント ID",
+    accountSettings: "アカウント設定",
+    organizations: "所属 organization",
+    noOrganizations: "このアカウントはまだ organization に所属していません。",
+    starredRepositories: "スターを付けたリポジトリ",
+    noStarredRepositories:
+      "このアカウントはまだリポジトリにスターを付けていません。",
+    noDescription: "説明はありません。",
   },
 };
 

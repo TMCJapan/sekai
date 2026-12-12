@@ -254,6 +254,7 @@ export const copy: Dictionary = {
     refresh: "Reload",
     createRepo: "Create repository",
     createOrganization: "Create organization",
+    viewPublicProfile: "View public profile",
   },
   newRepo: {
     meta: {
@@ -556,6 +557,31 @@ export const copy: Dictionary = {
     listTitle: "People who starred",
     empty: "No one has starred this repository yet.",
     viewRepository: "Open repository",
+  },
+  user: {
+    meta: {
+      title: "User profile — sekai",
+      description:
+        "A public sekai account profile with its organizations and starred repositories.",
+    },
+    eyebrow: "user",
+    loading: "Loading profile…",
+    notFoundLabel: "404 / user",
+    notFoundTitle: "User not found",
+    notFoundBody: (id) => `No account with the id "${id}" exists on this host.`,
+    backHome: "Back to home",
+    errorLabel: "user",
+    errorTitle: "Could not load this profile",
+    errorBody: "The server did not return the profile. Please try again later.",
+    retry: "Try again",
+    memberSince: (date) => `Member since ${date}`,
+    accountId: "Account ID",
+    accountSettings: "Account settings",
+    organizations: "Organizations",
+    noOrganizations: "This account does not belong to any organization yet.",
+    starredRepositories: "Starred repositories",
+    noStarredRepositories: "This account has not starred any repositories yet.",
+    noDescription: "No description.",
   },
 };
 

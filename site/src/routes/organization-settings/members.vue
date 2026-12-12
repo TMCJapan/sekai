@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { RouterLink } from "vue-router";
 import { ApiError } from "../../api";
 import {
   ORGANIZATION_ERROR,
@@ -304,7 +305,12 @@ async function remove(member: OrganizationSettingsMember): Promise<void> {
         </span>
         <div class="member-body">
           <p class="member-name">
-            {{ member.displayName }}
+            <RouterLink
+              class="member-name-link"
+              :to="{ name: 'user', params: { id: member.userId } }"
+            >
+              {{ member.displayName }}
+            </RouterLink>
             <span v-if="member.userId === currentUserId" class="member-you">
               {{ t.organizationSettings.members.you }}
             </span>
@@ -500,6 +506,15 @@ async function remove(member: OrganizationSettingsMember): Promise<void> {
   font-weight: 600;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.member-name-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.member-name-link:hover {
+  color: var(--accent);
 }
 
 .member-you {

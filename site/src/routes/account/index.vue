@@ -243,6 +243,13 @@ async function signOut(): Promise<void> {
               {{ t.account.createOrganization }}
             </RouterLink>
 
+            <RouterLink
+              class="btn btn--ghost auth-action"
+              :to="{ name: 'user', params: { id: user.id } }"
+            >
+              {{ t.account.viewPublicProfile }}
+            </RouterLink>
+
             <button
               class="btn btn--ghost auth-action"
               type="button"
