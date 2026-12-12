@@ -1,6 +1,7 @@
 # ADR-0046: Public organization page and member listing
 
-- Status: Accepted
+- Status: Accepted; the public member listing now includes account ids
+  ([ADR-0050](0050-user-profile-page.md))
 - Date: 2026-12-09
 
 ## Context
@@ -24,9 +25,10 @@ Add two public read endpoints beside the existing organization surface:
   answers an empty array.
 
 Members are public profiles only: display name and avatar, the same fields
-the account page already presents. Account ids, provider identities, and
-emails never appear on the wire. Membership has no roles yet, so the page
-labels every listed user as a member.
+the account page already presents. Provider identities and emails never
+appear on the wire; ADR-0050 adds the account id as the public profile
+address. Membership has no roles yet, so the page labels every listed user
+as a member.
 
 The site adds the history-mode route `/:org` before its catch-all redirect.
 It loads the three resources in parallel and shows a not-found state when

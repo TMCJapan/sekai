@@ -1,6 +1,7 @@
 # ADR-0049: Public repository stargazer listing
 
-- Status: Accepted
+- Status: Accepted; the public stargazer listing now includes account ids
+  ([ADR-0050](0050-user-profile-page.md))
 - Date: 2026-12-11
 
 ## Context
@@ -16,8 +17,8 @@ is required.
 
 - `GET /v1/repos/:organization/:name/stargazers` answers a public JSON
   array of `{displayName, avatarUrl}`, ordered by display name and then
-  account id. It mirrors the public organization member listing; account
-  ids and provider details stay off the wire.
+  account id. It mirrors the public organization member listing; provider
+  details stay off the wire. (ADR-0050 later adds the public `userId`.)
 - The handler resolves the repository by address first, so a missing
   repository is `404 repository_not_found` while an existing repository
   without stars is `200 []`.
