@@ -6,40 +6,40 @@ use serde::Serialize;
 use crate::style::Styler;
 
 #[derive(Serialize)]
-pub(crate) struct CheckoutPayload {
+pub(crate) struct RebuildPayload {
     files_written: usize,
     files_deleted: usize,
     chunks_restored: usize,
     #[serde(flatten)]
-    timing: Option<CheckoutTiming>,
+    timing: Option<RebuildTiming>,
 }
 
 #[derive(Serialize)]
-struct CheckoutTiming {
+struct RebuildTiming {
     total_ms: u128,
-    phases: CheckoutPhases,
+    phases: RebuildPhases,
 }
 
 #[allow(clippy::struct_field_names)]
 #[derive(Serialize)]
-struct CheckoutPhases {
+struct RebuildPhases {
     plan_ms: u128,
     discover_ms: u128,
     checkout_files_ms: u128,
 }
 
-pub(crate) fn checkout_payload(
+pub(crate) fn rebuild_payload(
     report: &CheckoutReport,
     timings: &CheckoutTimings,
     timing: bool,
-) -> CheckoutPayload {
-    CheckoutPayload {
+) -> RebuildPayload {
+    RebuildPayload {
         files_written: report.files_written,
         files_deleted: report.files_deleted,
         chunks_restored: report.chunks_restored,
-        timing: timing.then_some(CheckoutTiming {
+        timing: timing.then_some(RebuildTiming {
             total_ms: timings.total.as_millis(),
-            phases: CheckoutPhases {
+            phases: RebuildPhases {
                 plan_ms: timings.plan.as_millis(),
                 discover_ms: timings.discover.as_millis(),
                 checkout_files_ms: timings.checkout_files.as_millis(),
@@ -48,7 +48,7 @@ pub(crate) fn checkout_payload(
     }
 }
 
-pub(crate) fn print_checkout_timing_table(timings: &CheckoutTimings, style: Styler) {
+pub(crate) fn print_rebuild_timing_table(timings: &CheckoutTimings, style: Styler) {
     println!(
         "{}",
         style.dim(&format!(
@@ -67,7 +67,7 @@ mod tests {
     use core::time::Duration;
 
     #[test]
-    fn renders_checkout_payload() {
+    fn renders_rebuild_payload() {
         let report = CheckoutReport {
             files_written: 2,
             files_deleted: 1,
@@ -79,12 +79,12 @@ mod tests {
             discover: Duration::from_millis(8),
             checkout_files: Duration::from_millis(70),
         };
-        let payload = checkout_payload(&report, &timings, false);
+        let payload = rebuild_payload(&report, &timings, false);
         assert_eq!(
             serde_json::to_string(&payload).unwrap(),
             r#"{"files_written":2,"files_deleted":1,"chunks_restored":40}"#
         );
-        let payload_timed = checkout_payload(&report, &timings, true);
+        let payload_timed = rebuild_payload(&report, &timings, true);
         assert_eq!(
             serde_json::to_string(&payload_timed).unwrap(),
             r#"{"files_written":2,"files_deleted":1,"chunks_restored":40,"total_ms":90,"phases":{"plan_ms":9,"discover_ms":8,"checkout_files_ms":70}}"#
