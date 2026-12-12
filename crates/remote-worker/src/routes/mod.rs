@@ -2,18 +2,20 @@
 //!
 //! One module per resource: a handler lives next to its wire types, and
 //! new endpoints register here. `auth` serves the static site's account
-//! pages, `organizations` owns the namespace and membership, and `repos`
-//! owns the repository registry, detail, and stars; the sync push/pull
-//! surface grows as ADR-0041 lands.
+//! pages, `organizations` owns the namespace and membership, `repos` owns
+//! the repository registry, detail, and stars, and `users` owns the public
+//! profile pages; the sync push/pull surface grows as ADR-0041 lands.
 
 mod auth;
 mod health;
 mod organizations;
 mod repos;
+mod users;
 
 #[cfg(test)]
 pub(crate) mod test_support;
 
+use serde::Serializer;
 use worker::Router;
 
 use crate::origin::AllowedOrigin;
@@ -38,6 +40,16 @@ pub(crate) fn serves_method(method: &str) -> bool {
     API_METHODS
         .iter()
         .any(|allowed| allowed.eq_ignore_ascii_case(method))
+}
+
+/// Render Unix millis as the RFC 3339 UTC string the site's `Date` parses.
+/// jiff formats in pure Rust, so the wire shape is testable off-worker.
+// serde's `serialize_with` contract passes the field by reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(crate) fn serialize_iso<S: Serializer>(millis: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+    let timestamp =
+        jiff::Timestamp::from_millisecond(*millis).map_err(serde::ser::Error::custom)?;
+    serializer.serialize_str(&timestamp.to_string())
 }
 
 /// The whole API surface. Handlers are plain functions, so the map stays
@@ -73,6 +85,7 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         )
         .post_async("/v1/repos/:organization/:name/star", repos::star)
         .delete_async("/v1/repos/:organization/:name/star", repos::unstar)
+        .get_async("/v1/users/:id", users::detail)
         .get_async("/api/auth/session", auth::session)
         .post_async("/api/auth/logout", auth::logout)
         .get_async("/api/auth/sessions", auth::sessions)

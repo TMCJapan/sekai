@@ -95,9 +95,10 @@ WHERE user_id = ?3
 
 /// Public profiles of the accounts that starred the repository addressed by
 /// (?1, ?2), in display-name order like the public organization member
-/// listing. Account ids and provider details stay off the wire.
+/// listing. The account id is the public profile address; provider details
+/// stay private.
 const SELECT_STARGAZERS: &str = "\
-SELECT u.display_name, u.avatar_url
+SELECT u.id AS user_id, u.display_name, u.avatar_url
 FROM repository_stars s
 JOIN users u ON u.id = s.user_id
 JOIN repositories r ON r.id = s.repository_id
@@ -201,10 +202,13 @@ struct StarState {
     star_count: i64,
 }
 
-/// One public stargazer profile, as shown on the stargazers page.
+/// One public stargazer profile, as shown on the stargazers page. `user_id`
+/// is the account's public profile address.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 struct StargazerRow {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    user_id: Uuid,
     display_name: String,
     avatar_url: Option<String>,
 }
@@ -782,21 +786,28 @@ mod tests {
 
     #[test]
     fn reads_and_renders_stargazer_rows() {
-        let row: StargazerRow =
-            serde_json::from_str(r#"{"display_name":"topi","avatar_url":null}"#).unwrap();
+        let row: StargazerRow = serde_json::from_str(
+            r#"{"user_id":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16],"display_name":"topi","avatar_url":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            row.user_id,
+            Uuid::from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+        );
         assert_eq!(row.display_name, "topi");
         assert_eq!(row.avatar_url, None);
 
         let rows = vec![
             row,
             StargazerRow {
+                user_id: Uuid::from_u128(2),
                 display_name: "other".to_owned(),
                 avatar_url: Some("https://example.com/avatar.png".to_owned()),
             },
         ];
         assert_eq!(
             serde_json::to_string(&rows).unwrap(),
-            r#"[{"displayName":"topi","avatarUrl":null},{"displayName":"other","avatarUrl":"https://example.com/avatar.png"}]"#
+            r#"[{"userId":"01020304-0506-0708-090a-0b0c0d0e0f10","displayName":"topi","avatarUrl":null},{"userId":"00000000-0000-0000-0000-000000000002","displayName":"other","avatarUrl":"https://example.com/avatar.png"}]"#
         );
     }
 

@@ -14,8 +14,8 @@ for wasm, so the wire codec and verification rules can be shared with
 the native `remote` crate.
 
 `GET /health`, `/v1/organizations`, `GET /v1/repos`, `POST /v1/repos`,
-repository detail, repository stars, and the public stargazer listing are
-implemented so far. An
+repository detail, repository stars, the public stargazer listing, and the
+public user profile are implemented so far. An
 organization owns a namespace and records its members:
 `POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
@@ -43,8 +43,13 @@ it; `POST`/`DELETE .../star` toggles one star per account and repository,
 idempotently and with the database primary key as the uniqueness rule
 ([ADR-0048](../../docs/adr/0048-repository-stars.md),
 `migrations/0005_repository_stars.sql`). The public stargazer listing
-reads the display names and avatars behind those stars, in display-name
-order ([ADR-0049](../../docs/adr/0049-repository-stargazers.md)).
+reads the account ids, display names, and avatars behind those stars, in
+display-name order ([ADR-0049](../../docs/adr/0049-repository-stargazers.md)).
+The public organization member listing carries the same public account id,
+which is the profile address.
+`GET /v1/users/:id` answers the account's display name, avatar, join date,
+organization memberships, and starred repositories in one response
+([ADR-0050](../../docs/adr/0050-user-profile-page.md)).
 
 `/api/auth` backs the static site's sign-in, account, and session pages
 against the same `DB` database (`migrations/0002_auth.sql`):
@@ -67,7 +72,7 @@ anonymous:
 | GET    | `/v1/organizations`   | Organizations the signed-in user belongs to         |
 | POST   | `/v1/organizations`   | Create an organization and its creator membership   |
 | GET    | `/v1/organizations/:name` | Public organization detail                       |
-| GET    | `/v1/organizations/:name/members` | Public member profiles                  |
+| GET    | `/v1/organizations/:name/members` | Public member profiles with account ids |
 | GET    | `/v1/organizations/:name/settings/members` | Members with account ids (members)  |
 | GET    | `/v1/organizations/:name/settings/members/search` | Non-member account search (members) |
 | POST   | `/v1/organizations/:name/members` | Add a member (members)                    |
@@ -75,9 +80,10 @@ anonymous:
 | GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
 | POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
 | GET    | `/v1/repos/:organization/:name` | Public detail plus the viewer's star state |
-| GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles |
+| GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles with account ids |
 | POST   | `/v1/repos/:organization/:name/star` | Star the repository (signed in, idempotent) |
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
+| GET    | `/v1/users/:id`       | Public profile, organizations, and starred repositories |
 
 `GET /api/auth/session` refreshes the cookie so its lifetime slides with
 the stored 30-day expiry.
