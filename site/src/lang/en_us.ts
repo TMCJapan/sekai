@@ -523,6 +523,39 @@ export const copy: Dictionary = {
     organization: "Organization",
     address: "Address",
     viewOrganization: "Open organization",
+    star: "Star",
+    starred: "Starred",
+    starLabel: (starred, count) =>
+      `${starred ? "Starred" : "Not starred"}, ${count} ${
+        count === 1 ? "star" : "stars"
+      }. ${starred ? "Click to unstar." : "Click to star."}`,
+    starError: "Could not update the star. Please try again.",
+    stargazers: "Stargazers",
+  },
+  repositoryStargazers: {
+    meta: (organization, name) => ({
+      title: `Stargazers of ${organization}/${name} — sekai`,
+      description: `People who starred ${organization}/${name} on sekai.`,
+    }),
+    eyebrow: "stargazers",
+    loading: "Loading stargazers…",
+    notFoundLabel: "404 / stargazers",
+    notFoundTitle: "Repository not found",
+    notFoundBody: (organization, name) =>
+      `No repository named "${organization}/${name}" exists on this host.`,
+    backHome: "Back to home",
+    errorLabel: "stargazers",
+    errorTitle: "Could not load stargazers",
+    errorBody:
+      "The server did not return the stargazer list. Please try again later.",
+    retry: "Try again",
+    breadcrumb: "Breadcrumb",
+    heading: "Stargazers",
+    summary: (count) =>
+      `${count.toLocaleString("en-US")} ${count === 1 ? "star" : "stars"}`,
+    listTitle: "People who starred",
+    empty: "No one has starred this repository yet.",
+    viewRepository: "Open repository",
   },
 };
 

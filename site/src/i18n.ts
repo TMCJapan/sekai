@@ -20,6 +20,7 @@ const pages = [
   "device",
   "organization",
   "repository",
+  "repository-stargazers",
   "organization-settings",
 ] as const;
 
@@ -66,6 +67,8 @@ function pageMeta(
       return dict.organization.meta(organization);
     case "repository":
       return dict.repository.meta(organization, repository);
+    case "repository-stargazers":
+      return dict.repositoryStargazers.meta(organization, repository);
     case "organization-settings":
       return dict.organizationSettings.meta(organization);
     default:
@@ -109,7 +112,8 @@ export function createI18n(): I18n {
       name === "new-organization" ||
       name === "device" ||
       name === "organization" ||
-      name === "repository"
+      name === "repository" ||
+      name === "repository-stargazers"
       ? name
       : "home";
   });

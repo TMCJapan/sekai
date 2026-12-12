@@ -2,9 +2,9 @@
 //!
 //! One module per resource: a handler lives next to its wire types, and
 //! new endpoints register here. `auth` serves the static site's account
-//! pages, `organizations` owns the namespace and membership, and the
-//! repository surface (`repos`) grows into read, delete, and sync
-//! push/pull as ADR-0041 lands.
+//! pages, `organizations` owns the namespace and membership, and `repos`
+//! owns the repository registry, detail, and stars; the sync push/pull
+//! surface grows as ADR-0041 lands.
 
 mod auth;
 mod health;
@@ -66,6 +66,13 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         .get_async("/v1/organizations/:name", organizations::detail)
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
+        .get_async("/v1/repos/:organization/:name", repos::detail)
+        .get_async(
+            "/v1/repos/:organization/:name/stargazers",
+            repos::stargazers,
+        )
+        .post_async("/v1/repos/:organization/:name/star", repos::star)
+        .delete_async("/v1/repos/:organization/:name/star", repos::unstar)
         .get_async("/api/auth/session", auth::session)
         .post_async("/api/auth/logout", auth::logout)
         .get_async("/api/auth/sessions", auth::sessions)

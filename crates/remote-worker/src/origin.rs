@@ -75,6 +75,24 @@ impl Origins {
     }
 }
 
+/// Whether a state-changing request passes the CSRF check.
+///
+/// The session cookie is an ambient credential: a cross-site form or fetch
+/// sends it automatically, so a cookie-authenticated write must carry an
+/// origin the boundary allowed (`Some`). An explicit `Authorization` header
+/// is not ambient - a cross-site form cannot set it, and a cross-site fetch
+/// that does triggers a preflight the boundary already gates - so bearer
+/// clients (the CLI) pass without an `Origin`.
+pub(crate) fn csrf_allows(request: &Request, allowed: &AllowedOrigin) -> Result<bool> {
+    let has_authorization = request.headers().get("authorization")?.is_some();
+    Ok(csrf_decision(has_authorization, allowed))
+}
+
+/// The pure CSRF decision, split out so it is testable off-worker.
+const fn csrf_decision(has_authorization: bool, allowed: &AllowedOrigin) -> bool {
+    has_authorization || allowed.is_some()
+}
+
 /// Ensure a response varies on `Origin` without dropping a `Vary` a
 /// handler already produced. `Headers::get` combines every `Vary` line
 /// into one comma-separated value, so the split covers them all;
@@ -174,6 +192,17 @@ mod tests {
         let site_defaults_to_app =
             origins("https://worker.example", Some("https://app.example"), None);
         assert_eq!(site_defaults_to_app.site(), "https://app.example");
+    }
+
+    #[test]
+    fn csrf_requires_an_allowed_origin_for_cookie_writes() {
+        let allowed = Some("https://site.example".to_owned());
+        // A cookie-authenticated write (no Authorization) needs an allowed origin.
+        assert!(csrf_decision(false, &allowed));
+        assert!(!csrf_decision(false, &None));
+        // A bearer token is not an ambient credential, so it passes without one.
+        assert!(csrf_decision(true, &None));
+        assert!(csrf_decision(true, &allowed));
     }
 
     #[test]

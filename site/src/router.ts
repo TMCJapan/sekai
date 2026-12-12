@@ -10,6 +10,7 @@ import OrganizationSettingsPage from "./routes/organization-settings/index.vue";
 import OrganizationSettingsGeneral from "./routes/organization-settings/general.vue";
 import OrganizationSettingsMembers from "./routes/organization-settings/members.vue";
 import RepositoryPage from "./routes/repository/index.vue";
+import RepositoryStargazersPage from "./routes/repository-stargazers/index.vue";
 
 export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -45,6 +46,11 @@ export const router = createRouter({
       path: "/:org/:repo",
       name: "repository",
       component: RepositoryPage,
+    },
+    {
+      path: "/:org/:repo/stargazers",
+      name: "repository-stargazers",
+      component: RepositoryStargazersPage,
     },
     { path: "/:pathMatch(.*)*", redirect: { name: "home" } },
   ],

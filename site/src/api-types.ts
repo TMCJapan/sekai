@@ -3,7 +3,9 @@
  * implemented by `crates/remote-worker`.
  *
  * The public organization detail and member listing live under
- * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`.
+ * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`;
+ * the public stargazer listing lives under
+ * `GET /v1/repos/:organization/:name/stargazers`.
  *
  * Keep these in sync with the Rust DTOs in
  * `crates/remote-worker/src/routes/auth/dto.rs`,
@@ -126,6 +128,24 @@ export interface RepositoryRecord extends RepositorySummary {
   created: boolean;
 }
 
+/** `GET /v1/repos/:organization/:name`; `starred` reflects the viewer. */
+export interface RepositoryDetail extends RepositorySummary {
+  starCount: number;
+  starred: boolean;
+}
+
+/** `POST`/`DELETE /v1/repos/:organization/:name/star`; idempotent. */
+export interface RepositoryStarState {
+  starred: boolean;
+  starCount: number;
+}
+
+/** One public stargazer shown on the repository stargazers page. */
+export interface RepositoryStargazer {
+  displayName: string;
+  avatarUrl: string | null;
+}
+
 export const ORGANIZATION_ERROR = {
   badRequest: "bad_request",
   invalidName: "invalid_name",
@@ -137,6 +157,7 @@ export const ORGANIZATION_ERROR = {
   lastMember: "last_member",
   invalidUserId: "invalid_user_id",
   invalidQuery: "invalid_query",
+  invalidOrigin: "invalid_origin",
   storage: "storage_error",
   unauthorized: "unauthorized",
 } as const;
@@ -150,6 +171,9 @@ export const REPO_ERROR = {
   invalidDescription: "invalid_description",
   notOrganizationMember: "not_organization_member",
   organizationNotFound: "organization_not_found",
+  repositoryNotFound: "repository_not_found",
+  invalidOrigin: "invalid_origin",
+  unauthorized: "unauthorized",
   storage: "storage_error",
 } as const;
 

@@ -516,6 +516,38 @@ export const copy: Dictionary = {
     organization: "organization",
     address: "アドレス",
     viewOrganization: "organization を開く",
+    star: "スター",
+    starred: "スター済み",
+    starLabel: (starred, count) =>
+      `${starred ? "スター済み" : "未スター"}、${count} 件。${
+        starred ? "クリックでスターを解除。" : "クリックでスターを付ける。"
+      }`,
+    starError: "スターを更新できませんでした。もう一度お試しください。",
+    stargazers: "スターした人",
+  },
+  repositoryStargazers: {
+    meta: (organization, name) => ({
+      title: `${organization}/${name} のスター — sekai`,
+      description: `${organization}/${name} にスターを付けた人の一覧。`,
+    }),
+    eyebrow: "stargazers",
+    loading: "スターした人を読み込み中…",
+    notFoundLabel: "404 / stargazers",
+    notFoundTitle: "リポジトリが見つかりません",
+    notFoundBody: (organization, name) =>
+      `「${organization}/${name}」というリポジトリは、このホストに存在しません。`,
+    backHome: "ホームに戻る",
+    errorLabel: "stargazers",
+    errorTitle: "スターした人を読み込めませんでした",
+    errorBody:
+      "スターした人の一覧を取得できませんでした。時間をおいて、もう一度お試しください。",
+    retry: "再読み込み",
+    breadcrumb: "パンくずリスト",
+    heading: "スターした人",
+    summary: (count) => `${count.toLocaleString("en-US")} スター`,
+    listTitle: "スターした人",
+    empty: "このリポジトリにはまだスターがありません。",
+    viewRepository: "リポジトリを開く",
   },
 };
 

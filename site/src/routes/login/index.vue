@@ -12,8 +12,16 @@ const { t } = useI18n();
 const { user, identities, unavailable, logout } = useAuth();
 const route = useRoute();
 const router = useRouter();
-const discordStartUrl = authStartUrl("discord");
-const githubStartUrl = authStartUrl("github");
+const nextPath = computed(() => {
+  const value = route.query.next;
+  return typeof value === "string" ? value : undefined;
+});
+const discordStartUrl = computed(() =>
+  authStartUrl("discord", undefined, nextPath.value),
+);
+const githubStartUrl = computed(() =>
+  authStartUrl("github", undefined, nextPath.value),
+);
 
 const errorCode = ref<string | null>(null);
 const linked = ref(false);

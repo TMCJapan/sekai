@@ -1,7 +1,10 @@
 import { apiRequest } from "./api";
 import type {
   CreateRepositoryRequest,
+  RepositoryDetail,
   RepositoryRecord,
+  RepositoryStarState,
+  RepositoryStargazer,
   RepositorySummary,
 } from "./api-types";
 
@@ -49,16 +52,24 @@ export async function listRepositories(
   );
 }
 
-/**
- * Resolve one public repository through its organization listing until the
- * dedicated record endpoint (`GET /v1/repos/:organization/:name`) exists.
- */
-export async function findRepository(
+/** Resolve one public repository and the viewer's star state. */
+export async function getRepository(
   organization: string,
   name: string,
-): Promise<RepositorySummary | null> {
-  const repositories = await listRepositories(organization);
-  return repositories.find((repository) => repository.name === name) ?? null;
+): Promise<RepositoryDetail> {
+  return apiRequest<RepositoryDetail>(
+    `/v1/repos/${encodeURIComponent(organization)}/${encodeURIComponent(name)}`,
+  );
+}
+
+/** List the public stargazers of a repository, in display-name order. */
+export async function listRepositoryStargazers(
+  organization: string,
+  name: string,
+): Promise<RepositoryStargazer[]> {
+  return apiRequest<RepositoryStargazer[]>(
+    `/v1/repos/${encodeURIComponent(organization)}/${encodeURIComponent(name)}/stargazers`,
+  );
 }
 
 /** Create the repository; the endpoint is idempotent per address. */
@@ -70,4 +81,19 @@ export async function createRepository(
     headers: { "content-type": "application/json" },
     body: JSON.stringify(input),
   });
+}
+
+/**
+ * Star or unstar the repository. Both directions are idempotent, so a
+ * repeated toggle keeps the server and the button agreeing on the state.
+ */
+export async function setRepositoryStar(
+  organization: string,
+  name: string,
+  starred: boolean,
+): Promise<RepositoryStarState> {
+  return apiRequest<RepositoryStarState>(
+    `/v1/repos/${encodeURIComponent(organization)}/${encodeURIComponent(name)}/star`,
+    { method: starred ? "POST" : "DELETE" },
+  );
 }

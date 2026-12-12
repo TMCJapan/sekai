@@ -13,9 +13,11 @@ the pure crates (`util`, `anvil`, `core`, `storage`) already lint clean
 for wasm, so the wire codec and verification rules can be shared with
 the native `remote` crate.
 
-`GET /health`, `/v1/organizations`, `GET /v1/repos`, and
-`POST /v1/repos` are implemented so far. An organization owns a namespace
-and records its members: `POST /v1/organizations` creates an organization
+`GET /health`, `/v1/organizations`, `GET /v1/repos`, `POST /v1/repos`,
+repository detail, repository stars, and the public stargazer listing are
+implemented so far. An
+organization owns a namespace and records its members:
+`POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
 `GET /v1/organizations` lists only the organizations that user belongs to.
 The public organization page reads `GET /v1/organizations/:name` for
@@ -35,7 +37,14 @@ Every repository carries its own immutable UUID v7 `id` (stored as a
 move the address without changing its identity. Listing joins the
 organization name back in and reads the registry in address order,
 optionally filtered by `?organization=`
-([ADR-0043](../../docs/adr/0043-repo-list.md)).
+([ADR-0043](../../docs/adr/0043-repo-list.md)). Repository detail adds
+the public star count and, for a signed-in viewer, whether they starred
+it; `POST`/`DELETE .../star` toggles one star per account and repository,
+idempotently and with the database primary key as the uniqueness rule
+([ADR-0048](../../docs/adr/0048-repository-stars.md),
+`migrations/0005_repository_stars.sql`). The public stargazer listing
+reads the display names and avatars behind those stars, in display-name
+order ([ADR-0049](../../docs/adr/0049-repository-stargazers.md)).
 
 `/api/auth` backs the static site's sign-in, account, and session pages
 against the same `DB` database (`migrations/0002_auth.sql`):
@@ -65,6 +74,10 @@ anonymous:
 | DELETE | `/v1/organizations/:name/members/:userId` | Remove a member (members)         |
 | GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
 | POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
+| GET    | `/v1/repos/:organization/:name` | Public detail plus the viewer's star state |
+| GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles |
+| POST   | `/v1/repos/:organization/:name/star` | Star the repository (signed in, idempotent) |
+| DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
 
 `GET /api/auth/session` refreshes the cookie so its lifetime slides with
 the stored 30-day expiry.
@@ -134,8 +147,14 @@ The fetch entry point is the CORS boundary: it resolves one origin
 allow-list (the request origin plus `APP_ORIGIN` and `SITE_ORIGIN`),
 answers credentialed preflights, and passes the resolved origin to
 handlers as router data, so the state-changing endpoints enforce the
-same decision as a CSRF check. See `.dev.vars.example` for the
-split-deployment variables.
+same decision as a CSRF check. A cookie-authenticated write must carry
+an allowed `Origin` (`403 invalid_origin` otherwise); an explicit
+`Authorization: Bearer` header is exempt because it is not an ambient
+credential - a cross-site form cannot set it, and a cross-site fetch
+that does triggers a preflight the boundary already gates - so the CLI
+works without an `Origin`. The `/v1` writes (repository create/star and
+organization create/members) share this one check (`origin::csrf_allows`).
+See `.dev.vars.example` for the split-deployment variables.
 
 ## Develop
 
@@ -153,21 +172,36 @@ cp .dev.vars.example .dev.vars      # Discord/GitHub client id/secret
 wrangler dev    # builds the site + worker, serves on http://localhost:8787
 curl http://localhost:8787/health   # {"status":"ok"}
 # Sign in at http://localhost:8787/login, then export the session cookie as
-# cookies.txt; organization and repository creation both require it.
+# cookies.txt; organization and repository creation both require it. A
+# cookie-authenticated write also sends an allowed Origin (the CSRF check);
+# bearer clients are exempt.
 curl -b cookies.txt -X POST http://localhost:8787/v1/organizations \
   -H 'Content-Type: application/json' \
+  -H 'Origin: http://localhost:8787' \
   -d '{"name":"my-org"}'
 # 201 {"name":"my-org","created":true}
 curl -b cookies.txt -X POST http://localhost:8787/v1/repos \
   -H 'Content-Type: application/json' \
+  -H 'Origin: http://localhost:8787' \
   -d '{"organization":"my-org","name":"my-project","description":"My new repository"}'
 # 201 {"organization":"my-org","name":"my-project","description":"My new repository","created":true}
 curl -b cookies.txt -X POST http://localhost:8787/v1/repos \
   -H 'Content-Type: application/json' \
+  -H 'Origin: http://localhost:8787' \
   -d '{"organization":"my-org","name":"my-project"}'
 # 201 {"organization":"my-org","name":"my-project","description":"My new repository","created":false}
 curl 'http://localhost:8787/v1/repos?organization=my-org'
 # 200 [{"organization":"my-org","name":"my-project","description":"My new repository"}]
+curl http://localhost:8787/v1/repos/my-org/my-project
+# 200 {"organization":"my-org","name":"my-project","description":"My new repository","starCount":0,"starred":false}
+curl http://localhost:8787/v1/repos/my-org/my-project/stargazers
+# 200 []
+curl -b cookies.txt -X POST http://localhost:8787/v1/repos/my-org/my-project/star \
+  -H 'Origin: http://localhost:8787'
+# 200 {"starred":true,"starCount":1}
+curl -b cookies.txt -X DELETE http://localhost:8787/v1/repos/my-org/my-project/star \
+  -H 'Origin: http://localhost:8787'
+# 200 {"starred":false,"starCount":0}
 curl http://localhost:8787/v1/organizations/my-org
 # 200 {"name":"my-org"}
 curl http://localhost:8787/v1/organizations/my-org/members
