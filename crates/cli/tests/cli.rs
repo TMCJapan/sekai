@@ -687,9 +687,15 @@ fn parses_timing_and_json_flags() {
         cli.command,
         Command::Log {
             json: false,
-            stat: true
+            stat: true,
+            ..
         }
     ));
+
+    let cli = Cli::try_parse_from(["sekai", "log"]).expect("bare log parses");
+    assert!(matches!(&cli.command, Command::Log { revision, .. } if revision.as_str() == "HEAD"));
+    let cli = Cli::try_parse_from(["sekai", "log", "dev~2"]).expect("log <revision> parses");
+    assert!(matches!(&cli.command, Command::Log { revision, .. } if revision.as_str() == "dev~2"));
 
     let cli = Cli::try_parse_from([
         "sekai",

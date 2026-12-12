@@ -11,7 +11,7 @@ sekai commit ./world
 # Preview what a commit would record, without writing anything
 sekai status ./world
 
-# List commits
+# Show HEAD's history, newest first
 sekai log
 
 

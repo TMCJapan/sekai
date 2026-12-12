@@ -88,7 +88,7 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
         }
     }
 
-    /// List all commits in local record order (for `log` and pre-flight checks).
+    /// List all commits in local record order (for pre-flight checks).
     pub async fn list_commits(&self) -> Result<Vec<Commit>, AppError> {
         sekai_storage::graph::list_commits(self.store.meta())
             .await
@@ -121,6 +121,18 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
         sekai_storage::graph::resolve_revision(self.store.meta(), revision)
             .await
             .map_err(revision_error)
+    }
+
+    /// The history `git log <revision>` shows: the revision's commit,
+    /// then its ancestors, newest first.
+    ///
+    /// Fails as [`Self::resolve_revision`] does, so `HEAD` on an unborn
+    /// branch is an error rather than an empty history.
+    pub async fn commit_history(&self, revision: &Revision) -> Result<Vec<Commit>, AppError> {
+        let commit = self.resolve_revision(revision).await?;
+        sekai_storage::graph::commit_history(self.store.meta(), commit)
+            .await
+            .map_err(AppError::Commit)
     }
 
     /// Count fresh and effective rows for one commit.
