@@ -19,6 +19,7 @@ carries the bare result only.
 | `status` | preview (+timings with `--timing`) | table + JSON block | read-only: never writes to world or store |
 | `checkout` | report (+timings with `--timing`) | table + JSON block | |
 | `restore` | report (+timings with `--timing`) | table + JSON block | checkout's payload; selection required |
+| `switch` | report (+timings with `--timing`) | table + JSON block | checkout's counts plus the branch |
 | `log` | commit array (+stats with `--stat`) | n/a | no phases exist |
 | `scope` | record, deletion record, or scope array | n/a | no phases exist |
 | `cache` | clean record or update report (+timings with `--timing`) | table + JSON block (`update` only) | `clean` has no phases |
@@ -33,7 +34,7 @@ carries the bare result only.
 Without `--timing`, `--json` emits the bare result. With `--timing`,
 the report that would be a bare array (`diff`) is promoted to an object
 holding the array (`diffs`) plus the timing block; object reports
-(commit/status/checkout/restore/cache update) append the block in place.
+(commit/status/checkout/restore/switch/cache update) append the block in place.
 
 ## Envelope
 
@@ -46,7 +47,7 @@ Every invocation prints exactly one JSON object to stdout:
 {"command": "<name>", "status": "error", "error": "<full context chain>"}
 ```
 
-`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`.
+`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `switch`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`.
 The error string is the full anyhow context chain (outermost message
 first, then `Caused by:` lines), JSON-escaped.
 
@@ -59,6 +60,10 @@ first, then `Caused by:` lines), JSON-escaped.
 | 2 | Usage error (unknown flags, bad values). clap prints its own human-readable error to stderr. |
 
 ## Compatibility
+
+Change: the new `switch` command (`switch <world> <branch>`) rebuilds
+the whole world from an existing branch, then points HEAD at it, and
+`command` gains the value `switch`. See the `switch` payload below.
 
 Change: the new `auth` command adds `login` and `status`. `login` returns
 the account and expiry the remote granted; `status` returns the locally
@@ -281,6 +286,38 @@ git-restore defaults, so the counts and the `total_ms`/`phases` block
 (the latter only with `--timing`, phase names included) are identical.
 `--overlay`, `--on-missing-blob`, and `--on-missing-file` change what is
 written or deleted; the payload shape is unchanged.
+
+### `switch`
+
+```jsonc
+{
+  "branch": "refs/heads/dev",
+  "commit": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+  "switched": true,
+  "files_written": 2, "files_deleted": 1, "chunks_restored": 90,
+  "total_ms": 200,
+  "phases": {"plan_ms": 50, "discover_ms": 5, "checkout_files_ms": 140}
+}
+```
+
+`branch` is the full refname HEAD names after the run, and `commit` the
+commit the world now holds. The counts and the `total_ms`/`phases` block
+(the latter only with `--timing`) are checkout's: a switch is a strict
+whole-world checkout of the branch, and HEAD moves only once it has
+finished. Uncommitted world changes are overwritten, not checked for.
+
+A switch to HEAD's own branch touches nothing: `switched` is `false`,
+the counts are `0`, there is no timing block even with `--timing`, and
+`commit` is `null` while the branch is unborn. A branch that does not
+exist (`invalid reference: <branch>`), or that another worktree's HEAD
+names, is an `error` envelope, and neither the world nor HEAD changes.
+If the store refuses to move HEAD after the rebuild, because another
+write moved HEAD or the branch in between, the envelope says the world
+was rebuilt and HEAD was not switched.
+
+`<branch>` is a branch's short name, never a revision: `~<n>`, `HEAD`,
+and a commit ID are usage errors (exit 2), and `heads/main` names the
+branch `heads/main`, not `main`.
 
 ### `log`
 
