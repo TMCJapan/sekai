@@ -43,6 +43,7 @@ mod refs;
 mod regions;
 mod restore;
 mod scopes;
+mod switch;
 mod time;
 mod workers;
 
@@ -70,3 +71,4 @@ pub use sekai_util::{
     error::*,
     worktree::{Head, HeadState},
 };
+pub use switch::SwitchOutcome;

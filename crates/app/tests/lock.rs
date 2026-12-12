@@ -53,6 +53,9 @@ struct Fixture {
     scope: ScopeName,
 }
 
+/// The branch beside `main` that the switch row toggles to.
+const SIDE: &str = "side";
+
 fn lock_matrix_areas() -> Vec<(Dimension, Rect)> {
     vec![(Dimension::OVERWORLD, Rect::region(0, 0))]
 }
@@ -96,6 +99,10 @@ impl Fixture {
         let scope = ScopeName::parse("fixture").unwrap();
         instance
             .create_scope(&scope, lock_matrix_areas(), false)
+            .await
+            .unwrap();
+        instance
+            .create_branch(sekai_app::RefName::parse(SIDE).unwrap(), None, false)
             .await
             .unwrap();
         Self {
@@ -142,11 +149,12 @@ enum Op {
     Status,
     DiffWorld,
     Checkout,
+    Switch,
     WorldChunkCoords,
 }
 
 impl Op {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::ListCommits,
         Self::LatestCommit,
         Self::ResolveRef,
@@ -162,6 +170,7 @@ impl Op {
         Self::Status,
         Self::DiffWorld,
         Self::Checkout,
+        Self::Switch,
         Self::WorldChunkCoords,
     ];
 
@@ -170,7 +179,7 @@ impl Op {
             Self::Commit | Self::Status | Self::DiffWorld | Self::WorldChunkCoords => {
                 Some(WorldLockMode::Shared)
             }
-            Self::Checkout => Some(WorldLockMode::Exclusive),
+            Self::Checkout | Self::Switch => Some(WorldLockMode::Exclusive),
             Self::ListCommits
             | Self::LatestCommit
             | Self::ResolveRef
@@ -236,6 +245,21 @@ impl Op {
                 .checkout(id, CheckoutOptions::default(), Scope::World, &())
                 .await
                 .map(drop),
+            // Toggles between `main` and `side`: switching to HEAD's own
+            // branch would touch no world at all.
+            Self::Switch => {
+                let current = instance.head().await?.branch().cloned();
+                let target = [SIDE, sekai_app::DEFAULT_REF_NAME]
+                    .map(|raw| sekai_app::RefName::parse(raw).unwrap())
+                    .into_iter()
+                    .find(|name| Some(name) != current.as_ref())
+                    .unwrap();
+                instance
+                    .world_mut(&mut fx.world)
+                    .switch(target, &())
+                    .await
+                    .map(drop)
+            }
             Self::WorldChunkCoords => sekai_app::world_chunk_coords(&fx.world).map(drop),
         }
     }
