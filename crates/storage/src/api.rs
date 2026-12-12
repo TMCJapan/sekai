@@ -94,6 +94,8 @@ pub enum StorageError {
     /// The branch is a worktree's HEAD, so a ref operation may neither
     /// delete nor move it: only a commit moves the branch HEAD names, so
     /// that the branch always continues the history that worktree records.
+    /// A switch refuses another worktree's HEAD branch the same way: a
+    /// branch is the HEAD of at most one worktree.
     BranchCheckedOut {
         /// Branch that was asked for.
         name: Ref,
@@ -109,6 +111,16 @@ pub enum StorageError {
     NotContinuing {
         /// Target commit ID the new commit had to include as a parent.
         base: CommitId,
+    },
+    /// The opened worktree's HEAD is no longer the one a switch started
+    /// from: another write moved it in between.
+    HeadMoved,
+    /// The branch a switch rebuilt the world from no longer names the
+    /// commit the switch read: another write moved it in between, and
+    /// HEAD on it would sit over a world of another commit.
+    BranchMoved {
+        /// Branch that was asked for.
+        name: Ref,
     },
     /// Stored region-family code does not name a known kind.
     UnknownRegionKind {
@@ -175,6 +187,10 @@ impl fmt::Display for StorageError {
             }
             Self::NotContinuing { base } => {
                 write!(f, "new commit does not continue HEAD's commit {base}")
+            }
+            Self::HeadMoved => f.write_str("HEAD moved since the switch read it"),
+            Self::BranchMoved { name } => {
+                write!(f, "branch moved since the switch read it: {name}")
             }
             Self::UnknownRegionKind { kind } => write!(f, "stored region kind is unknown: {kind}"),
             Self::InvalidTimestamp(millis) => write!(f, "timestamp out of range: {millis}"),

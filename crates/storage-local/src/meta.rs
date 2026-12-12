@@ -1083,6 +1083,54 @@ impl sekai_storage::MetaStore for SqliteMeta {
         read_head(&self.pool, self.opened_key()?.as_deref()).await
     }
 
+    async fn switch_head(
+        &mut self,
+        from: &Head,
+        branch: &RefName,
+        commit: CommitId,
+    ) -> Result<(), StorageError> {
+        let worktree = self.opened_key()?;
+        let target = Ref::branch(branch.clone());
+        let full = target.full_name();
+        // IMMEDIATE takes the write lock before the first read, so a
+        // racing switch waits and then sees this one's HEAD, instead of
+        // failing to upgrade a stale snapshot.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(db_err)?;
+        if read_head(&mut *tx, worktree.as_deref()).await? != *from {
+            return Err(StorageError::HeadMoved);
+        }
+        if matches!(from, Head::Branch(current) if current == branch) {
+            return Ok(());
+        }
+        let stored: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT commit_id FROM refs WHERE name = ?")
+                .bind(&full)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let Some(stored) = stored else {
+            return Err(StorageError::UnknownRef { name: target });
+        };
+        if commit_id_from_blob(stored)? != commit {
+            return Err(StorageError::BranchMoved { name: target });
+        }
+        // HEAD is `from`, which names another branch, so only another
+        // worktree can hold this one.
+        ensure_not_checked_out(&mut *tx, &target).await?;
+        sqlx::query("UPDATE worktrees SET head_ref = ?, head_commit = NULL WHERE path IS ?")
+            .bind(&full)
+            .bind(worktree.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
     async fn set_scope(&mut self, scope: &NamedScope) -> Result<(), StorageError> {
         let created_at_ms = millis_param(scope.created_at_ms)?;
         let name = scope.name.as_str();
@@ -1945,6 +1993,128 @@ mod tests {
         let err = meta.move_ref(&branch("other"), loose).await.unwrap_err();
         assert!(
             matches!(err, StorageError::BranchCheckedOut { ref name } if *name == branch("other"))
+        );
+    }
+
+    /// The refusals name what failed, in order; the behavior itself is
+    /// the shared `switch_flow` conformance flow.
+    #[tokio::test]
+    async fn a_switch_names_why_it_was_refused() {
+        let mut meta = memory_meta().await;
+        let root = meta.create_commit(500, &[]).await.unwrap();
+        let other = meta.create_commit(600, &[root]).await.unwrap();
+        for name in ["dev", "held"] {
+            meta.create_ref(&branch(name), root).await.unwrap();
+        }
+        meta.add_worktree(&key("/worlds/held"), on_branch("held"))
+            .await
+            .unwrap();
+        let to = |raw| RefName::parse(raw).unwrap();
+
+        let err = meta
+            .switch_head(&on_branch("dev"), &to("dev"), root)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::HeadMoved), "{err}");
+        let err = meta
+            .switch_head(&on_branch("main"), &to("gone"), root)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::UnknownRef { ref name } if *name == branch("gone")));
+        let err = meta
+            .switch_head(&on_branch("main"), &to("dev"), other)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::BranchMoved { ref name } if *name == branch("dev")));
+        let err = meta
+            .switch_head(&on_branch("main"), &to("held"), root)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::BranchCheckedOut { ref name } if *name == branch("held"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_switch_attaches_an_unborn_or_detached_head() {
+        let mut meta = memory_meta().await;
+        let loose = meta.create_commit(500, &[]).await.unwrap();
+        meta.create_ref(&branch("dev"), loose).await.unwrap();
+        let dev = RefName::parse("dev").unwrap();
+
+        // HEAD's own unborn branch: nothing to check, nothing changes.
+        let main = RefName::parse(DEFAULT_REF_NAME).unwrap();
+        meta.switch_head(&on_branch("main"), &main, loose)
+            .await
+            .unwrap();
+        assert_eq!(meta.head().await.unwrap(), on_branch("main"));
+
+        // HEAD unborn on `main`: no ref of `main` is left behind.
+        meta.switch_head(&on_branch("main"), &dev, loose)
+            .await
+            .unwrap();
+        assert_eq!(meta.head().await.unwrap(), on_branch("dev"));
+        assert_eq!(target(&meta, &branch(DEFAULT_REF_NAME)).await, None);
+
+        sqlx::query("UPDATE worktrees SET head_ref = NULL, head_commit = ?")
+            .bind(commit_param(loose))
+            .execute(&meta.pool)
+            .await
+            .unwrap();
+        meta.switch_head(&Head::Detached(loose), &dev, loose)
+            .await
+            .unwrap();
+        assert_eq!(meta.head().await.unwrap(), on_branch("dev"));
+    }
+
+    #[tokio::test]
+    async fn a_store_opened_from_no_worktree_switches_nothing() {
+        let mut meta = bare_meta().await;
+        let loose = meta.create_commit(500, &[]).await.unwrap();
+        let err = meta
+            .switch_head(&on_branch("main"), &RefName::parse("dev").unwrap(), loose)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::UnknownWorktree { .. }), "{err}");
+    }
+
+    /// Two worktrees switching to one branch at once: one of them gets
+    /// it, the other sees it taken.
+    #[tokio::test]
+    async fn racing_switches_to_one_branch_let_one_through() {
+        let (dir, _guard) = tempdir("switch-race");
+        let db = dir.join("meta.sqlite");
+        let link = dir.join("linked.sekai");
+        let mut own = SqliteMeta::open(&db, None).await.unwrap();
+        own.init_worktree().await.unwrap();
+        let root = own.create_commit(500, &[]).await.unwrap();
+        own.create_ref(&branch("dev"), root).await.unwrap();
+        own.add_worktree(&key(&link), on_branch("side"))
+            .await
+            .unwrap();
+        let mut linked = SqliteMeta::open(&db, Some(link)).await.unwrap();
+        let dev = RefName::parse("dev").unwrap();
+        let (on_main, on_side) = (on_branch("main"), on_branch("side"));
+
+        let (from_own, from_linked) = tokio::join!(
+            own.switch_head(&on_main, &dev, root),
+            linked.switch_head(&on_side, &dev, root),
+        );
+        let refused = match (&from_own, &from_linked) {
+            (Ok(()), Err(err)) | (Err(err), Ok(())) => err,
+            other => panic!("exactly one switch must pass: {other:?}"),
+        };
+        assert!(
+            matches!(refused, StorageError::BranchCheckedOut { name } if *name == branch("dev")),
+            "{refused}"
+        );
+        let heads = [own.head().await.unwrap(), linked.head().await.unwrap()];
+        assert_eq!(
+            heads
+                .iter()
+                .filter(|head| **head == on_branch("dev"))
+                .count(),
+            1
         );
     }
 

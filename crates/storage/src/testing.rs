@@ -12,7 +12,7 @@ use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use sekai_util::{
     ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, NamedScope, Ref, RefKind,
-    RegionHash, RootHash, ScopeName, chunk_coord::ChunkCoord, worktree::Head,
+    RefName, RegionHash, RootHash, ScopeName, chunk_coord::ChunkCoord, worktree::Head,
 };
 
 use crate::meta::{MetaStore, commit_hash};
@@ -60,6 +60,13 @@ pub enum MemError {
     },
     /// The fake was given no HEAD for the worktree it stands for.
     UnknownWorktree,
+    /// HEAD is no longer the one a switch started from.
+    HeadMoved,
+    /// The branch no longer names the commit a switch started from.
+    BranchMoved {
+        /// Branch that was asked for.
+        name: Ref,
+    },
 }
 
 /// Drive an immediately-ready future without an executor.
@@ -195,6 +202,31 @@ impl MemMeta {
             }
         }
         Ok(commit)
+    }
+
+    /// [`MetaStore::switch_head`], mirroring the backend's order of checks.
+    fn switch(&mut self, from: &Head, branch: &RefName, commit: CommitId) -> Result<(), MemError> {
+        let head = self.head.as_ref().ok_or(MemError::UnknownWorktree)?;
+        if head != from {
+            return Err(MemError::HeadMoved);
+        }
+        if matches!(from, Head::Branch(current) if current == branch) {
+            return Ok(());
+        }
+        let target = Ref::branch(branch.clone());
+        let Some(record) = self.refs.get(&target) else {
+            return Err(MemError::UnknownRef { name: target });
+        };
+        if record.commit != commit {
+            return Err(MemError::BranchMoved { name: target });
+        }
+        // HEAD is `from`, which names another branch, so only another
+        // worktree can hold this one.
+        if self.is_checked_out(&target) {
+            return Err(MemError::BranchCheckedOut { name: target });
+        }
+        self.head = Some(Head::Branch(branch.clone()));
+        Ok(())
     }
 
     /// Whether `name` is the branch some worktree's HEAD names.
@@ -530,6 +562,15 @@ impl MetaStore for MemMeta {
         core::future::ready(self.head.clone().ok_or(MemError::UnknownWorktree))
     }
 
+    fn switch_head(
+        &mut self,
+        from: &Head,
+        branch: &RefName,
+        commit: CommitId,
+    ) -> impl Future<Output = Result<(), MemError>> + Send {
+        core::future::ready(self.switch(from, branch, commit))
+    }
+
     fn set_scope(
         &mut self,
         scope: &NamedScope,
@@ -786,6 +827,82 @@ mod tests {
             );
         }
         assert_eq!(block_on(meta.lookup_ref(&branch("main"))).unwrap(), None);
+    }
+
+    #[test]
+    fn switch_head_moves_only_an_unchanged_head_onto_a_free_branch() {
+        let mut meta = store_with_ref();
+        let root = block_on(meta.apply_commit_incremental(1_000, &[], &[]))
+            .unwrap()
+            .id;
+        let next = block_on(meta.apply_commit_incremental(2_000, &[root], &[]))
+            .unwrap()
+            .id;
+        for name in ["dev", "held"] {
+            block_on(meta.create_ref(&branch(name), root)).unwrap();
+        }
+        meta.with_worktree(Head::Branch(RefName::parse("held").unwrap()));
+        let on = |raw| Head::Branch(RefName::parse(raw).unwrap());
+        let dev = RefName::parse("dev").unwrap();
+
+        // Refusals in the backend's order, each leaving HEAD on `main`.
+        let refusals = [
+            (on("dev"), "dev", root, MemError::HeadMoved),
+            (
+                on("main"),
+                "gone",
+                root,
+                MemError::UnknownRef {
+                    name: branch("gone"),
+                },
+            ),
+            (
+                on("main"),
+                "dev",
+                next,
+                MemError::BranchMoved {
+                    name: branch("dev"),
+                },
+            ),
+            (
+                on("main"),
+                "held",
+                root,
+                MemError::BranchCheckedOut {
+                    name: branch("held"),
+                },
+            ),
+        ];
+        for (from, to, commit, expected) in refusals {
+            let to = RefName::parse(to).unwrap();
+            assert_eq!(
+                block_on(meta.switch_head(&from, &to, commit)),
+                Err(expected)
+            );
+            assert_eq!(block_on(meta.head()), Ok(on("main")));
+        }
+
+        block_on(meta.switch_head(&on("main"), &dev, root)).unwrap();
+        assert_eq!(block_on(meta.head()), Ok(on("dev")));
+        // Switching to the branch HEAD names changes nothing, whatever
+        // the commit.
+        block_on(meta.switch_head(&on("dev"), &dev, next)).unwrap();
+        assert_eq!(block_on(meta.head()), Ok(on("dev")));
+
+        // An unborn HEAD switches too, and no ref of it is left behind;
+        // switching to its own unborn branch changes nothing.
+        meta.with_head(on("fresh"));
+        block_on(meta.switch_head(&on("fresh"), &RefName::parse("fresh").unwrap(), root)).unwrap();
+        assert_eq!(block_on(meta.head()), Ok(on("fresh")));
+        block_on(meta.switch_head(&on("fresh"), &dev, root)).unwrap();
+        assert_eq!(block_on(meta.head()), Ok(on("dev")));
+        assert_eq!(block_on(meta.lookup_ref(&branch("fresh"))), Ok(None));
+
+        let mut nowhere = MemMeta::default();
+        assert_eq!(
+            block_on(nowhere.switch_head(&on("main"), &dev, root)),
+            Err(MemError::UnknownWorktree)
+        );
     }
 
     #[test]
