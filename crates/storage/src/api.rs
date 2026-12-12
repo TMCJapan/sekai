@@ -115,6 +115,13 @@ pub enum StorageError {
     /// The opened worktree's HEAD is no longer the one a switch started
     /// from: another write moved it in between.
     HeadMoved,
+    /// The branch a switch rebuilt the world from no longer names the
+    /// commit the switch read: another write moved it in between, and
+    /// HEAD on it would sit over a world of another commit.
+    BranchMoved {
+        /// Branch that was asked for.
+        name: Ref,
+    },
     /// Stored region-family code does not name a known kind.
     UnknownRegionKind {
         /// Code read from the `kind` column or a dim-tree node entry.
@@ -182,6 +189,9 @@ impl fmt::Display for StorageError {
                 write!(f, "new commit does not continue HEAD's commit {base}")
             }
             Self::HeadMoved => f.write_str("HEAD moved since the switch read it"),
+            Self::BranchMoved { name } => {
+                write!(f, "branch moved since the switch read it: {name}")
+            }
             Self::UnknownRegionKind { kind } => write!(f, "stored region kind is unknown: {kind}"),
             Self::InvalidTimestamp(millis) => write!(f, "timestamp out of range: {millis}"),
             Self::InvalidSize(size) => write!(f, "region size out of range: {size}"),

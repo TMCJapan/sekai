@@ -1083,7 +1083,12 @@ impl sekai_storage::MetaStore for SqliteMeta {
         read_head(&self.pool, self.opened_key()?.as_deref()).await
     }
 
-    async fn switch_head(&mut self, from: &Head, branch: &RefName) -> Result<(), StorageError> {
+    async fn switch_head(
+        &mut self,
+        from: &Head,
+        branch: &RefName,
+        commit: CommitId,
+    ) -> Result<(), StorageError> {
         let worktree = self.opened_key()?;
         let target = Ref::branch(branch.clone());
         let full = target.full_name();
@@ -1101,13 +1106,17 @@ impl sekai_storage::MetaStore for SqliteMeta {
         if matches!(from, Head::Branch(current) if current == branch) {
             return Ok(());
         }
-        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM refs WHERE name = ?")
-            .bind(&full)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        if exists.is_none() {
+        let stored: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT commit_id FROM refs WHERE name = ?")
+                .bind(&full)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let Some(stored) = stored else {
             return Err(StorageError::UnknownRef { name: target });
+        };
+        if commit_id_from_blob(stored)? != commit {
+            return Err(StorageError::BranchMoved { name: target });
         }
         // HEAD is `from`, which names another branch, so only another
         // worktree can hold this one.
@@ -1993,6 +2002,7 @@ mod tests {
     async fn a_switch_names_why_it_was_refused() {
         let mut meta = memory_meta().await;
         let root = meta.create_commit(500, &[]).await.unwrap();
+        let other = meta.create_commit(600, &[root]).await.unwrap();
         for name in ["dev", "held"] {
             meta.create_ref(&branch(name), root).await.unwrap();
         }
@@ -2002,17 +2012,22 @@ mod tests {
         let to = |raw| RefName::parse(raw).unwrap();
 
         let err = meta
-            .switch_head(&on_branch("dev"), &to("dev"))
+            .switch_head(&on_branch("dev"), &to("dev"), root)
             .await
             .unwrap_err();
         assert!(matches!(err, StorageError::HeadMoved), "{err}");
         let err = meta
-            .switch_head(&on_branch("main"), &to("gone"))
+            .switch_head(&on_branch("main"), &to("gone"), root)
             .await
             .unwrap_err();
         assert!(matches!(err, StorageError::UnknownRef { ref name } if *name == branch("gone")));
         let err = meta
-            .switch_head(&on_branch("main"), &to("held"))
+            .switch_head(&on_branch("main"), &to("dev"), other)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::BranchMoved { ref name } if *name == branch("dev")));
+        let err = meta
+            .switch_head(&on_branch("main"), &to("held"), root)
             .await
             .unwrap_err();
         assert!(
@@ -2029,11 +2044,15 @@ mod tests {
 
         // HEAD's own unborn branch: nothing to check, nothing changes.
         let main = RefName::parse(DEFAULT_REF_NAME).unwrap();
-        meta.switch_head(&on_branch("main"), &main).await.unwrap();
+        meta.switch_head(&on_branch("main"), &main, loose)
+            .await
+            .unwrap();
         assert_eq!(meta.head().await.unwrap(), on_branch("main"));
 
         // HEAD unborn on `main`: no ref of `main` is left behind.
-        meta.switch_head(&on_branch("main"), &dev).await.unwrap();
+        meta.switch_head(&on_branch("main"), &dev, loose)
+            .await
+            .unwrap();
         assert_eq!(meta.head().await.unwrap(), on_branch("dev"));
         assert_eq!(target(&meta, &branch(DEFAULT_REF_NAME)).await, None);
 
@@ -2042,7 +2061,7 @@ mod tests {
             .execute(&meta.pool)
             .await
             .unwrap();
-        meta.switch_head(&Head::Detached(loose), &dev)
+        meta.switch_head(&Head::Detached(loose), &dev, loose)
             .await
             .unwrap();
         assert_eq!(meta.head().await.unwrap(), on_branch("dev"));
@@ -2051,8 +2070,9 @@ mod tests {
     #[tokio::test]
     async fn a_store_opened_from_no_worktree_switches_nothing() {
         let mut meta = bare_meta().await;
+        let loose = meta.create_commit(500, &[]).await.unwrap();
         let err = meta
-            .switch_head(&on_branch("main"), &RefName::parse("dev").unwrap())
+            .switch_head(&on_branch("main"), &RefName::parse("dev").unwrap(), loose)
             .await
             .unwrap_err();
         assert!(matches!(err, StorageError::UnknownWorktree { .. }), "{err}");
@@ -2077,8 +2097,8 @@ mod tests {
         let (on_main, on_side) = (on_branch("main"), on_branch("side"));
 
         let (from_own, from_linked) = tokio::join!(
-            own.switch_head(&on_main, &dev),
-            linked.switch_head(&on_side, &dev),
+            own.switch_head(&on_main, &dev, root),
+            linked.switch_head(&on_side, &dev, root),
         );
         let refused = match (&from_own, &from_linked) {
             (Ok(()), Err(err)) | (Err(err), Ok(())) => err,

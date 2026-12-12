@@ -114,8 +114,8 @@ where
     assert_eq!(meta.lookup_scope(&spawn).await.unwrap(), Some(reborn));
 }
 
-/// HEAD switches as a compare-and-set onto an existing branch no other
-/// worktree's HEAD names. Expects `meta` opened from a worktree whose
+/// HEAD switches as a compare-and-set onto an existing branch that still
+/// names the commit read and that no other worktree's HEAD names. Expects `meta` opened from a worktree whose
 /// HEAD is on `main` at `root`, beside another worktree whose HEAD names
 /// the branch `held`.
 pub async fn switch_flow<M>(meta: &mut M, root: CommitId)
@@ -129,16 +129,31 @@ where
         .await
         .unwrap();
 
-    // Each refusal changes nothing: a stale HEAD, a missing branch, and
-    // another worktree's branch.
-    for (from, to) in [("dev", "dev"), ("main", "gone"), ("main", "held")] {
-        assert!(meta.switch_head(&on(from), &name(to)).await.is_err());
+    let moved = meta.create_commit(1_500, &[root]).await.unwrap();
+
+    // Each refusal changes nothing: a stale HEAD, a missing branch, a
+    // branch that moved off the commit read, and another worktree's branch.
+    for (from, to, commit) in [
+        ("dev", "dev", root),
+        ("main", "gone", root),
+        ("main", "dev", moved),
+        ("main", "held", root),
+    ] {
+        assert!(
+            meta.switch_head(&on(from), &name(to), commit)
+                .await
+                .is_err()
+        );
         assert_eq!(meta.head().await.unwrap(), on("main"));
     }
 
-    meta.switch_head(&on("main"), &name("dev")).await.unwrap();
+    meta.switch_head(&on("main"), &name("dev"), root)
+        .await
+        .unwrap();
     assert_eq!(meta.head().await.unwrap(), on("dev"));
-    meta.switch_head(&on("dev"), &name("dev")).await.unwrap();
+    meta.switch_head(&on("dev"), &name("dev"), root)
+        .await
+        .unwrap();
     assert_eq!(meta.head().await.unwrap(), on("dev"));
 
     // The next commit lands on the branch switched to.

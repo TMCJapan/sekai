@@ -230,20 +230,24 @@ pub trait MetaStore {
     fn head(&self) -> impl Future<Output = Result<Head, Self::Error>> + Send;
 
     /// Point the HEAD of the worktree this store was opened from at the
-    /// existing branch `branch`, provided that HEAD is still `from`.
+    /// existing branch `branch`, provided that HEAD is still `from` and
+    /// `branch` still names `commit`.
     ///
-    /// A compare-and-set: the caller rebuilds the world from the branch
-    /// before calling, and `from` is the HEAD it read when it started.
-    /// Fails when the store was opened from no worktree, then when HEAD
-    /// is no longer `from`. A `from` that already names `branch` then
-    /// changes nothing, born or unborn. Otherwise it fails when `branch`
-    /// does not exist, then when another worktree's HEAD names it; nothing
-    /// changes on a failure. An unborn branch HEAD leaves has no ref, so
-    /// nothing of it remains, as in Git.
+    /// A compare-and-set: the caller rebuilds the world from `commit`, the
+    /// branch's commit it read when it started, before calling, and `from`
+    /// is the HEAD it read then. Fails when the store was opened from no
+    /// worktree, then when HEAD is no longer `from`. A `from` that already
+    /// names `branch` then changes nothing, born or unborn, and `commit`
+    /// is not compared: no HEAD moves. Otherwise it fails when `branch`
+    /// does not exist, then when it names another commit than `commit`,
+    /// then when another worktree's HEAD names it; nothing changes on a
+    /// failure. An unborn branch HEAD leaves has no ref, so nothing of it
+    /// remains, as in Git.
     fn switch_head(
         &mut self,
         from: &Head,
         branch: &RefName,
+        commit: CommitId,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Store `scope`, replacing every area of an existing scope of the same
