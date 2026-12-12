@@ -10,7 +10,9 @@ sekai diff 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b 2a2a
 
 - `log` prints the history of HEAD, newest first, with raw
   Unix-millis timestamps (RFC 3339 rendering is human-output only).
-  `log <revision>` prints that revision's history instead. `--stat`
+  `log <revision>` prints that revision's history instead, and
+  `log <a>..<b>` the commits in `b`'s history but not in `a`'s (an
+  omitted side is HEAD). `--stat`
   appends per-commit change statistics (fresh/tombstone/new-blob/effective
   counts). HEAD on a branch with no commits yet is an error.
 - `status` previews what a commit would record: the basis commit

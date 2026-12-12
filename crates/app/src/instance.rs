@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use sekai_platform::thread::{Sequential, ThreadRunner};
 use sekai_platform::time::{Clock, Zero};
 use sekai_storage::{CacheStore as _, SekaiStore, SekaiStoreOpener};
-use sekai_util::{Commit, CommitId, Revision};
+use sekai_util::{Commit, CommitId, Revision, RevisionRange};
 use sekai_world::WorldTree;
 use sekai_world::lock::{WorldLock, WorldLockMode, WorldLockState};
 
@@ -123,16 +123,25 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             .map_err(revision_error)
     }
 
-    /// The history `git log <revision>` shows: the revision's commit,
-    /// then its ancestors, newest first.
+    /// What `git log <range>` shows: the history of the range's
+    /// revision, newest first, less the history of its excluded side.
     ///
-    /// Fails as [`Self::resolve_revision`] does, so `HEAD` on an unborn
-    /// branch is an error rather than an empty history.
-    pub async fn commit_history(&self, revision: &Revision) -> Result<Vec<Commit>, AppError> {
-        let commit = self.resolve_revision(revision).await?;
-        sekai_storage::graph::commit_history(self.store.meta(), commit)
-            .await
-            .map_err(AppError::Commit)
+    /// Fails as [`Self::resolve_revision`] does on either side, so `HEAD`
+    /// on an unborn branch is an error rather than an empty history.
+    pub async fn commit_history(&self, range: &RevisionRange) -> Result<Vec<Commit>, AppError> {
+        let meta = self.store.meta();
+        match range {
+            RevisionRange::Single(revision) => {
+                let commit = self.resolve_revision(revision).await?;
+                sekai_storage::graph::commit_history(meta, commit).await
+            }
+            RevisionRange::Between { exclude, include } => {
+                let exclude = self.resolve_revision(exclude).await?;
+                let include = self.resolve_revision(include).await?;
+                sekai_storage::graph::commit_range(meta, include, exclude).await
+            }
+        }
+        .map_err(AppError::Commit)
     }
 
     /// Count fresh and effective rows for one commit.

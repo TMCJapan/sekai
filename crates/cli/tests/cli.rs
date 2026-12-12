@@ -692,10 +692,24 @@ fn parses_timing_and_json_flags() {
         }
     ));
 
-    let cli = Cli::try_parse_from(["sekai", "log"]).expect("bare log parses");
-    assert!(matches!(&cli.command, Command::Log { revision, .. } if revision.as_str() == "HEAD"));
-    let cli = Cli::try_parse_from(["sekai", "log", "dev~2"]).expect("log <revision> parses");
-    assert!(matches!(&cli.command, Command::Log { revision, .. } if revision.as_str() == "dev~2"));
+    for (args, range) in [
+        (&["sekai", "log"][..], "HEAD"),
+        (&["sekai", "log", "dev~2"][..], "dev~2"),
+        (&["sekai", "log", "main..dev"][..], "main..dev"),
+        (&["sekai", "log", "main.."][..], "main..HEAD"),
+    ] {
+        let cli = Cli::try_parse_from(args).expect("log parses");
+        assert!(
+            matches!(&cli.command, Command::Log { range: parsed, .. } if parsed.to_string() == range),
+            "{args:?}"
+        );
+    }
+    for range in ["main...dev", "a..b..c", "^main"] {
+        assert!(
+            Cli::try_parse_from(["sekai", "log", range]).is_err(),
+            "{range}"
+        );
+    }
 
     let cli = Cli::try_parse_from([
         "sekai",
