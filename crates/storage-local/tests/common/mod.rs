@@ -331,28 +331,6 @@ where
     );
     assert_eq!(walked[0].parents, vec![first]);
     assert!(walked[1].is_root());
-
-    // A merge commit continues two histories at once. The parents are
-    // recorded in canonical (ascending hash) order, and the ancestor walk
-    // reports the direct parents first, in that order. The history comes
-    // newest first instead.
-    let merge = meta.create_commit(6_500, &[other, second]).await.unwrap();
-    let mut direct = vec![second, other];
-    direct.sort();
-    assert_eq!(meta.commit_parents(merge).await.unwrap(), direct);
-    let mut ancestors = direct.clone();
-    ancestors.push(first);
-    assert_eq!(commit_ancestors(meta, merge).await.unwrap(), ancestors);
-    let history = vec![merge, other, second, first];
-    assert_eq!(
-        commit_history(meta, merge)
-            .await
-            .unwrap()
-            .iter()
-            .map(|c| c.id)
-            .collect::<Vec<_>>(),
-        history
-    );
 }
 
 /// CAS put/fetch/dedup/visit contract.

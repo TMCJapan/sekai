@@ -4,10 +4,8 @@
 //! Generic over [`MetaStore`], like the tree walks: backends and callers
 //! share one implementation of each graph read.
 
-use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cmp::Reverse;
 use core::fmt;
 
 use sekai_util::{Commit, CommitId, Ref, RefName, Revision, RevisionBase, worktree::HeadState};
@@ -47,55 +45,40 @@ pub async fn list_commits<M: MetaStore>(meta: &M) -> Result<Vec<Commit>, CommitE
     Ok(out)
 }
 
-/// The commits a commit continues: its direct parents.
+/// The commits a commit continues: its direct parent.
 ///
-/// Fails when the commit does not exist: an unknown ID must not read
-/// as the root of a history.
+/// The history is linear, so the list is empty for a root and holds one
+/// parent otherwise. Fails when the commit does not exist: an unknown ID
+/// must not read as the root of a history.
 pub async fn commit_parents<M: MetaStore>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Vec<CommitId>, CommitError<M::Error>> {
-    // The record carries the parents, so the commit is read once.
+    // The record carries the parent, so the commit is read once.
     let record = lookup_record(meta, commit).await?;
     Ok(record.parents)
 }
 
 /// Every ancestor of `commit`, nearest first.
 ///
-/// The walk follows parent links, so it covers the whole history the
-/// commit descends from. The ancestors come by distance: the direct
-/// parents first, then their parents, and so on; within one distance
-/// they come in ascending hash order. Each commit is reported once.
+/// The history is linear, so the walk follows the parent chain from
+/// `commit` back to its root. Each commit is reported once; a commit only
+/// continues older commits, so the chain is finite by construction.
 ///
-/// A commit continues commits that are older than it, so the graph
-/// is acyclic by construction; the visited set is the guard that keeps
-/// the walk finite even if that ever changes.
+/// TODO: Support merge commits by walking every parent, reporting each
+/// ancestor once at its nearest distance (breadth-first).
 pub async fn commit_ancestors<M: MetaStore>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Vec<CommitId>, CommitError<M::Error>> {
-    // The record carries the parents, so the requested commit is read
-    // once and the walk starts from its parents.
-    let record = lookup_record(meta, commit).await?;
-    let mut seen: BTreeSet<CommitId> = BTreeSet::new();
-    let mut order: Vec<CommitId> = Vec::new();
-    let mut level: BTreeSet<CommitId> = record.parents.into_iter().collect();
-    while !level.is_empty() {
-        let mut next: BTreeSet<CommitId> = BTreeSet::new();
-        for id in level {
-            if !seen.insert(id) {
-                continue;
-            }
-            order.push(id);
-            for parent in meta.commit_parents(id).await.map_err(CommitError::Meta)? {
-                if !seen.contains(&parent) {
-                    next.insert(parent);
-                }
-            }
-        }
-        level = next;
+    let mut ancestors = Vec::new();
+    let mut next = parent_of(&lookup_record(meta, commit).await?);
+    while let Some(id) = next {
+        let record = lookup_record(meta, id).await?;
+        next = parent_of(&record);
+        ancestors.push(id);
     }
-    Ok(order)
+    Ok(ancestors)
 }
 
 /// Whether `ancestor` is `descendant` or one of its ancestors: whether
@@ -112,15 +95,12 @@ pub async fn is_ancestor<M: MetaStore>(
     if descendant == ancestor {
         return Ok(true);
     }
-    let mut seen: BTreeSet<CommitId> = BTreeSet::from([descendant]);
-    let mut pending: Vec<CommitId> = record.parents;
-    while let Some(id) = pending.pop() {
+    let mut next = parent_of(&record);
+    while let Some(id) = next {
         if id == ancestor {
             return Ok(true);
         }
-        if seen.insert(id) {
-            pending.extend(meta.commit_parents(id).await.map_err(CommitError::Meta)?);
-        }
+        next = parent_of(&lookup_record(meta, id).await?);
     }
     Ok(false)
 }
@@ -128,60 +108,63 @@ pub async fn is_ancestor<M: MetaStore>(
 /// The history of `commit` in `git log` order: the commit itself, then
 /// its ancestors, newest first.
 ///
-/// The walk is Git's default revision walk. It keeps the tip of each
-/// line of history it has reached and takes the newest tip each time;
-/// a commit's parents become tips only once the commit has come out.
-/// Tips of one creation time come out in the order the walk reached
-/// them, and a parent whose clock reads newer than its child's still
-/// follows the child that reached it. Parents are stored sorted by ID,
-/// so the walk reaches a merge's parents in ascending ID order.
+/// The history is linear, so the walk simply follows the parent chain:
+/// a parent whose clock reads newer than its child's still follows the
+/// child that continues it. Every ancestor must have a record - a
+/// missing one is a broken history, not a shorter history.
 ///
-/// Every ancestor must have a record - a missing one is a broken
-/// history, not a shorter history.
+/// TODO: Support merge commits with Git's default revision walk: keep the
+/// tip of each line of history and take the newest tip each time, with
+/// tips of one creation time in walk order.
 pub async fn commit_history<M: MetaStore>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Vec<Commit>, CommitError<M::Error>> {
-    let mut reached: BTreeSet<CommitId> = BTreeSet::from([commit]);
-    // Held in the order the walk reached them. Nothing records a merge
-    // yet, so a real history holds at most one tip and a scan for the
-    // newest costs nothing.
-    // TODO: switch to a priority queue once merges are recorded, keeping
-    // tips of one creation time in walk order.
-    let mut tips = Vec::from([lookup_record(meta, commit).await?]);
     let mut out = Vec::new();
-    while let Some(newest) = tips
-        .iter()
-        .enumerate()
-        .min_by_key(|&(index, tip)| (Reverse(tip.created_at_ms), index))
-        .map(|(index, _)| index)
-    {
-        let record = tips.remove(newest);
-        for &parent in &record.parents {
-            if reached.insert(parent) {
-                tips.push(lookup_record(meta, parent).await?);
-            }
-        }
+    let mut next = Some(commit);
+    while let Some(id) = next {
+        let record = lookup_record(meta, id).await?;
+        next = parent_of(&record);
         out.push(record);
     }
     Ok(out)
 }
 
+/// The parent `record` continues, or `None` for a root commit.
+///
+/// TODO: Return every parent once merge commits are supported. Until then
+/// [`lookup_record`] rejects a record naming more than one parent.
+fn parent_of(record: &Commit) -> Option<CommitId> {
+    record.parents.first().copied()
+}
+
 /// Read one commit record; a missing record is a broken history.
+///
+/// The history model is linear: a record naming more than one parent is
+/// unsupported data, rejected here before any walk can treat it as a merge.
 async fn lookup_record<M: MetaStore>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Commit, CommitError<M::Error>> {
-    meta.lookup_commit(commit)
+    let record = meta
+        .lookup_commit(commit)
         .await
         .map_err(CommitError::Meta)?
-        .ok_or(CommitError::UnknownCommit { id: commit })
+        .ok_or(CommitError::UnknownCommit { id: commit })?;
+    // TODO: Support merge commits; the walks then visit every parent
+    // instead of following the single parent link.
+    assert!(
+        record.parents.len() <= 1,
+        "commit {} has multiple parents; merge commits are not supported",
+        record.id
+    );
+    Ok(record)
 }
 
 /// Per-commit change statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommitStats {
-    /// Present chunks whose blob differs from the first parent.
+    /// Present chunks whose blob differs from the parent.
     pub fresh_chunks: usize,
     /// Coordinates present at the parent but absent from this commit.
     pub fresh_tombstones: usize,
@@ -193,15 +176,15 @@ pub struct CommitStats {
 
 /// Count fresh and effective chunks for one commit.
 ///
-/// Fresh chunks are the tree diff against the first parent (the base the
-/// tree merge would have used); a root commit diffs against the empty
-/// snapshot. Subtrees whose hashes match are skipped, not materialized.
+/// Fresh chunks are the tree diff against the parent; a root commit diffs
+/// against the empty snapshot. Subtrees whose hashes match are skipped,
+/// not materialized.
 pub async fn commit_stats<M: MetaStore>(
     meta: &M,
     commit: CommitId,
 ) -> Result<CommitStats, CommitError<M::Error>> {
     let record = lookup_record(meta, commit).await?;
-    let base = match record.parents.first().copied() {
+    let base = match parent_of(&record) {
         Some(parent) => Some(lookup_record(meta, parent).await?.root),
         None => None,
     };
@@ -300,11 +283,8 @@ impl<M: fmt::Debug> fmt::Display for ResolveError<M> {
 /// (`origin/main`). A name more than one of them matches is an
 /// `AmbiguousRef`; Git warns and takes the first (deviation), but a
 /// backup tool does not guess which snapshot is meant. An unborn branch
-/// has no ref and is unknown. A `~<n>` step then follows the first parent
-/// `n` times, as Git's `get_nth_ancestor` does; a step past a root commit
-/// is an `UnknownRevision`. Parents are stored sorted by ID, so for a
-/// commit with several the first is the lowest-ID one; commits sekai
-/// records have one.
+/// has no ref and is unknown. A `~<n>` step then follows the parent `n`
+/// times; a step past a root commit is an `UnknownRevision`.
 pub async fn resolve_revision<M: MetaStore>(
     meta: &M,
     revision: &Revision,
@@ -315,12 +295,10 @@ pub async fn resolve_revision<M: MetaStore>(
         RevisionBase::Name(name) => named_commit(meta, name.clone()).await?,
     };
     for _ in 0..revision.ancestor() {
-        let parents = commit_parents(meta, commit).await?;
-        commit = *parents
-            .first()
-            .ok_or_else(|| ResolveError::UnknownRevision {
-                revision: String::from(revision.as_str()),
-            })?;
+        let record = lookup_record(meta, commit).await?;
+        commit = parent_of(&record).ok_or_else(|| ResolveError::UnknownRevision {
+            revision: String::from(revision.as_str()),
+        })?;
     }
     Ok(commit)
 }
@@ -784,35 +762,12 @@ mod tests {
     }
 
     #[test]
-    fn history_comes_newest_first_across_branches() {
-        let mut meta = MemMeta::default();
-        let root = block_on(meta.create_commit(100, &[])).unwrap();
-        let left = block_on(meta.create_commit(200, &[root])).unwrap();
-        let right = block_on(meta.create_commit(300, &[root])).unwrap();
-        let merge = block_on(meta.create_commit(400, &[left, right])).unwrap();
-
-        assert_eq!(history_ids(&meta, merge), [merge, right, left, root]);
-    }
-
-    #[test]
-    fn history_keeps_walk_order_among_equal_times() {
+    fn history_follows_the_parent_chain_at_equal_times() {
         let mut meta = MemMeta::default();
         let root = block_on(meta.create_commit(100, &[])).unwrap();
         let mid = block_on(meta.create_commit(100, &[root])).unwrap();
         let top = block_on(meta.create_commit(100, &[mid])).unwrap();
         assert_eq!(history_ids(&meta, top), [top, mid, root]);
-
-        // Both parents of the merge share a time, so they come in the
-        // order the walk reached them: ascending ID.
-        let side = block_on(meta.create_commit(150, &[root])).unwrap();
-        let a = block_on(meta.create_commit(200, &[root])).unwrap();
-        let b = block_on(meta.create_commit(200, &[side])).unwrap();
-        let merge = block_on(meta.create_commit(300, &[a, b])).unwrap();
-        let (first, second) = if a < b { (a, b) } else { (b, a) };
-        assert_eq!(
-            history_ids(&meta, merge),
-            [merge, first, second, side, root]
-        );
     }
 
     #[test]
@@ -829,16 +784,16 @@ mod tests {
     fn ancestry_holds_the_commit_itself_and_its_history_only() {
         let mut meta = MemMeta::default();
         let root = block_on(meta.create_commit(100, &[])).unwrap();
-        let left = block_on(meta.create_commit(200, &[root])).unwrap();
-        let right = block_on(meta.create_commit(300, &[root])).unwrap();
-        let merge = block_on(meta.create_commit(400, &[left, right])).unwrap();
+        let child = block_on(meta.create_commit(200, &[root])).unwrap();
+        let grandchild = block_on(meta.create_commit(300, &[child])).unwrap();
+        let sibling = block_on(meta.create_commit(400, &[root])).unwrap();
 
         for (ancestor, descendant, expected) in [
             (root, root, true),
-            (root, merge, true),
-            (right, merge, true),
-            (merge, root, false),
-            (left, right, false),
+            (root, grandchild, true),
+            (child, grandchild, true),
+            (grandchild, root, false),
+            (sibling, grandchild, false),
         ] {
             assert_eq!(
                 block_on(is_ancestor(&meta, ancestor, descendant)),
@@ -851,6 +806,18 @@ mod tests {
             block_on(is_ancestor(&meta, root, missing)),
             Err(CommitError::UnknownCommit { id: missing })
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "merge commits are not supported")]
+    fn a_multi_parent_commit_is_rejected() {
+        let mut meta = MemMeta::default();
+        let root = block_on(meta.create_commit(100, &[])).unwrap();
+        let left = block_on(meta.create_commit(200, &[root])).unwrap();
+        let right = block_on(meta.create_commit(300, &[root])).unwrap();
+        let merge = block_on(meta.create_commit(400, &[left, right])).unwrap();
+
+        let _ = block_on(commit_parents(&meta, merge));
     }
 
     #[test]
