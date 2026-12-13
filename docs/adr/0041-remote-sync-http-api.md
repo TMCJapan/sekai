@@ -175,7 +175,9 @@ process. A local `sekai` command cannot open the same directory while
 it is served, and the server fails loudly (409) when another process
 holds the lock. Repositories never share objects: CAS dedup is
 per-repository, and moving history between repositories is a
-clone/fetch/push, never a shared keyspace.
+clone/fetch/push, never a shared keyspace. This is the self-hosted
+file-backed model; the D1 edge instead shares objects within a fork
+network's history (ADR-0050).
 
 Requests to different repositories are fully independent. Within one
 repository, reads run concurrently (the CAS is append-only and the

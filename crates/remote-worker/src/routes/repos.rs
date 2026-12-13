@@ -4,9 +4,12 @@
 //! registry bound as `DB` (ADR-0044). Every repository gets an immutable
 //! UUID v7 primary key, stored as a 16-byte BLOB and kept internal, so a
 //! future rename or transfer can change the `organization/name` address
-//! without changing its identity. The owning organization is also keyed by
-//! its immutable id, while the wire keeps its name: the signed-in user must
-//! belong to the organization before a repository can be created in it.
+//! without changing its identity. Each repository is also born into a
+//! history: the content-addressed commit namespace a fork reuses instead of
+//! copying objects (ADR-0050), keyed by its own internal UUID v7. The owning
+//! organization is also keyed by its immutable id, while the wire keeps its
+//! name: the signed-in user must belong to the organization before a
+//! repository can be created in it.
 //! Re-creating an existing repository is idempotent and reports
 //! `created: false`; listing reads the registry in address order. The
 //! repository detail also carries its star count and whether the caller
@@ -26,12 +29,22 @@ use super::auth;
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
 
+/// A fresh repository is born into a fresh history (its fork network's shared
+/// object namespace). The insert is skipped when the address already exists,
+/// so an idempotent re-create neither orphans a history nor re-identifies the
+/// stored one. It runs before the repository insert so the history foreign key
+/// resolves; a fork instead reuses its source's history id (ADR-0050).
+const INSERT_HISTORY: &str = "\
+INSERT INTO histories (id)
+SELECT ?1
+WHERE NOT EXISTS (SELECT 1 FROM repositories WHERE organization = ?2 AND name = ?3)";
+
 /// A returned row means this call inserted the repository; a conflict
-/// returns none, which keeps the stored record - and its internal id -
-/// untouched.
+/// returns none, which keeps the stored record - and its internal id and
+/// history - untouched.
 const INSERT_REPO: &str = "\
-INSERT INTO repositories (id, organization, name, description)
-VALUES (?1, ?2, ?3, ?4)
+INSERT INTO repositories (id, organization, history_id, name, description)
+VALUES (?1, ?2, ?3, ?4, ?5)
 ON CONFLICT (organization, name) DO NOTHING
 RETURNING id";
 
@@ -536,7 +549,9 @@ async fn lookup_organization(
 
 /// Insert the repository and read the stored record back in one batch.
 /// The insert reports a row only when it created the repository, so an
-/// existing address returns its original row instead.
+/// existing address returns its original row instead. A fresh repository
+/// also gets a fresh history; the conditional history insert is a no-op on
+/// re-create, leaving the stored history id intact.
 async fn record_repo(
     db: &D1Database,
     organization_id: &Uuid,
@@ -544,11 +559,21 @@ async fn record_repo(
     description: Option<&str>,
 ) -> std::result::Result<RepoRecord, ApiError> {
     let id = new_repository_id();
+    let history_id = new_history_id();
+    let insert_history = db
+        .prepare(INSERT_HISTORY)
+        .bind_refs(&[
+            D1Type::Blob(history_id.as_bytes()),
+            D1Type::Blob(organization_id.as_bytes()),
+            D1Type::Text(name.as_str()),
+        ])
+        .map_err(storage_error)?;
     let insert = db
         .prepare(INSERT_REPO)
         .bind_refs(&[
             D1Type::Blob(id.as_bytes()),
             D1Type::Blob(organization_id.as_bytes()),
+            D1Type::Blob(history_id.as_bytes()),
             D1Type::Text(name.as_str()),
             description.map_or(D1Type::Null, D1Type::Text),
         ])
@@ -561,11 +586,11 @@ async fn record_repo(
         ])
         .map_err(storage_error)?;
     let results = db
-        .batch(vec![insert, select])
+        .batch(vec![insert_history, insert, select])
         .await
         .map_err(storage_error)?;
-    let [inserted, selected] =
-        <[worker::D1Result; 2]>::try_from(results).map_err(|_| storage_failure())?;
+    let [_history, inserted, selected] =
+        <[worker::D1Result; 3]>::try_from(results).map_err(|_| storage_failure())?;
 
     let created = inserted
         .results::<IdRow>()
@@ -591,6 +616,13 @@ async fn record_repo(
 /// payload bits keep them unique without database coordination. The id
 /// is an internal key only; no response exposes it.
 fn new_repository_id() -> Uuid {
+    Uuid::now_v7()
+}
+
+/// Generate the history's immutable identity. Like the repository id it is an
+/// internal UUID v7; a fork reuses its source's history id instead of minting
+/// one, so the network shares a single commit namespace (ADR-0050).
+fn new_history_id() -> Uuid {
     Uuid::now_v7()
 }
 
@@ -665,14 +697,10 @@ mod tests {
         repository_id: &Uuid,
         name: &str,
     ) {
-        sqlx::query(INSERT_REPO)
-            .bind(repository_id.as_bytes().to_vec())
-            .bind(organization_id.as_bytes().to_vec())
-            .bind(name)
-            .bind(Option::<String>::None)
-            .fetch_all(pool)
-            .await
-            .unwrap();
+        let history_id = Uuid::now_v7();
+        test_support::seed_history(pool, &history_id).await;
+        test_support::seed_repository(pool, organization_id, repository_id, &history_id, name)
+            .await;
     }
 
     async fn star_rows(pool: &SqlitePool) -> i64 {
@@ -861,10 +889,14 @@ mod tests {
         let organization_id = Uuid::now_v7();
         test_support::seed_organization(&pool, &organization_id, "my-org").await;
 
+        let history_id = Uuid::now_v7();
+        test_support::seed_history(&pool, &history_id).await;
+
         let repository_id = Uuid::now_v7();
         let inserted = sqlx::query(INSERT_REPO)
             .bind(repository_id.as_bytes().to_vec())
             .bind(organization_id.as_bytes().to_vec())
+            .bind(history_id.as_bytes().to_vec())
             .bind("my-project")
             .bind(Option::<String>::None)
             .fetch_all(&pool)
@@ -887,6 +919,7 @@ mod tests {
         let duplicate = sqlx::query(INSERT_REPO)
             .bind(Uuid::now_v7().as_bytes().to_vec())
             .bind(organization_id.as_bytes().to_vec())
+            .bind(history_id.as_bytes().to_vec())
             .bind("my-project")
             .bind(Some("changed"))
             .fetch_all(&pool)
@@ -899,6 +932,12 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(description, None);
+        let stored_history: Vec<u8> =
+            sqlx::query_scalar("SELECT history_id FROM repositories WHERE name = 'my-project'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored_history, history_id.as_bytes().to_vec());
     }
 
     #[tokio::test]
@@ -1103,11 +1142,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recreate_keeps_the_original_history_and_orphans_none() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+
+        let history_id = Uuid::now_v7();
+        sqlx::query(INSERT_HISTORY)
+            .bind(history_id.as_bytes().to_vec())
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("my-project")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(INSERT_REPO)
+            .bind(Uuid::now_v7().as_bytes().to_vec())
+            .bind(organization_id.as_bytes().to_vec())
+            .bind(history_id.as_bytes().to_vec())
+            .bind("my-project")
+            .bind(Option::<String>::None)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+
+        // Re-create with fresh ids: the conditional history insert is a no-op
+        // and the repository conflict keeps the stored history.
+        let other_history = Uuid::now_v7();
+        sqlx::query(INSERT_HISTORY)
+            .bind(other_history.as_bytes().to_vec())
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("my-project")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let duplicate = sqlx::query(INSERT_REPO)
+            .bind(Uuid::now_v7().as_bytes().to_vec())
+            .bind(organization_id.as_bytes().to_vec())
+            .bind(other_history.as_bytes().to_vec())
+            .bind("my-project")
+            .bind(Option::<String>::None)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(duplicate.is_empty());
+
+        let histories: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM histories")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(histories, 1, "re-create must not orphan a history");
+        let stored: Vec<u8> =
+            sqlx::query_scalar("SELECT history_id FROM repositories WHERE name = 'my-project'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, history_id.as_bytes().to_vec());
+    }
+
+    #[tokio::test]
     async fn rejects_an_unknown_organization() {
         let pool = test_support::pool().await;
+        let history_id = Uuid::now_v7();
+        test_support::seed_history(&pool, &history_id).await;
         let result = sqlx::query(INSERT_REPO)
             .bind(Uuid::now_v7().as_bytes().to_vec())
             .bind(Uuid::now_v7().as_bytes().to_vec())
+            .bind(history_id.as_bytes().to_vec())
             .bind("my-project")
             .bind(Option::<String>::None)
             .execute(&pool)

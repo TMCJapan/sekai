@@ -379,10 +379,14 @@ One-time setup:
   artifact built by the pull request workflow without running any PR code.
 - Migrations in `migrations/` create the D1 tables and must be applied
   before serving; local and remote databases are tracked separately.
-  `0001_repositories.sql` defines organizations and repositories,
+  `0001_repositories.sql` defines organizations, histories, and repositories,
   `0002_auth.sql` adds accounts, `0003_organization_members.sql` joins the
-  two, and `0004_device_auth.sql` adds the CLI device flow. The schema is
-  pre-release: databases that applied an older
+  two, `0004_device_auth.sql` adds the CLI device flow,
+  `0005_repository_stars.sql` adds stars, and `0006_commits.sql` adds the
+  content-addressed commit graph. A repository is born into a `histories`
+  namespace; a fork shares its source's history so the network stores each
+  commit once, while unrelated repositories stay isolated (ADR-0050). The
+  schema is pre-release: databases that applied an older
   migration version must be recreated instead of upgraded in place.
 - The daily cron (`[triggers]`) reclaims expired sessions and flows. Test
   it locally with `wrangler dev --test-scheduled` and
@@ -392,7 +396,9 @@ One-time setup:
   owner-guarded link, single-use/provider-bound flow consumption,
   pending-flow caps, device-flow approval and single-use token consumption,
   and cleanup. The organization/repository SQL has its own SQLite tests in
-  `src/routes/organizations.rs` and `src/routes/repos.rs`. The D1 JS bridge
+  `src/routes/organizations.rs` and `src/routes/repos.rs`, and the
+  commit-graph schema (shared histories, fork isolation, and the cascade
+  rules) is tested in `src/routes/commits.rs`. The D1 JS bridge
   itself is verified by the wasm build and a `wrangler dev` round trip.
 - `compatibility_date` is pinned to the newest date the local workerd
   supports; bump it together with wrangler upgrades.

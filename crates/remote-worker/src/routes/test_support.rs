@@ -12,6 +12,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0003_organization_members.sql"),
     include_str!("../../migrations/0004_device_auth.sql"),
     include_str!("../../migrations/0005_repository_stars.sql"),
+    include_str!("../../migrations/0006_commits.sql"),
 ];
 
 pub(crate) async fn empty_pool() -> SqlitePool {
@@ -74,6 +75,34 @@ pub(crate) async fn seed_identity(
     .bind(provider)
     .bind(format!("{provider}-{username}"))
     .bind(username)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+pub(crate) async fn seed_history(pool: &SqlitePool, id: &Uuid) {
+    sqlx::query("INSERT INTO histories (id) VALUES (?)")
+        .bind(id.as_bytes().to_vec())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+pub(crate) async fn seed_repository(
+    pool: &SqlitePool,
+    organization_id: &Uuid,
+    repository_id: &Uuid,
+    history_id: &Uuid,
+    name: &str,
+) {
+    sqlx::query(
+        "INSERT INTO repositories (id, organization, history_id, name, description)
+         VALUES (?, ?, ?, ?, NULL)",
+    )
+    .bind(repository_id.as_bytes().to_vec())
+    .bind(organization_id.as_bytes().to_vec())
+    .bind(history_id.as_bytes().to_vec())
+    .bind(name)
     .execute(pool)
     .await
     .unwrap();

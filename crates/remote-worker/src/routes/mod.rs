@@ -13,6 +13,8 @@ mod repos;
 mod users;
 
 #[cfg(test)]
+mod commits;
+#[cfg(test)]
 pub(crate) mod test_support;
 
 use serde::Serializer;

@@ -1,6 +1,6 @@
 # ADR-0044: D1 repository registry for the remote worker
 
-- Status: Superseded in part by [ADR-0045](0045-organization-membership.md)
+- Status: Superseded in part by [ADR-0045](0045-organization-membership.md) and [ADR-0050](0050-fork-networks-share-history.md)
 - Date: 2026-12-01
 
 ## Context
@@ -123,6 +123,9 @@ description longer than 1024 bytes is rejected with 422
   trees, commits, refs) still have no wasm storage backend;
   `GET /v1/repos/{organization}/{name}`, sync, and auth remain out of
   scope.
+- ADR-0050 adds a `histories` table and a `history_id` foreign key to
+  this row, so a fork shares its source's commit namespace; the address
+  and immutable `id` are unchanged.
 - Deployments must create the D1 database and apply migrations before
   the worker serves traffic; the checked-in `database_id` is a
   placeholder until the first deployment replaces it.
