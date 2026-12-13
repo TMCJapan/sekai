@@ -2,7 +2,7 @@
 
 - **Commit**: one recorded world state, identified by a content-addressed
   Blake3 hash over its parents, creation time, and delta (`log` shows
-  them oldest first, using the store's local record order). Commits store
+  HEAD's history newest first). Commits store
   only fresh rows; reads resolve effective state through fallback, so
   metadata grows with changes, not with universe size. Recording the same
   commit twice is idempotent.

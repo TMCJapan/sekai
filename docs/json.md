@@ -60,6 +60,14 @@ first, then `Caused by:` lines), JSON-escaped.
 
 ## Compatibility
 
+Breaking change: `log` shows the history of HEAD - its commit, then
+its ancestors - newest first, instead of every stored commit oldest
+first. Commits outside that history, such as other branches', are left
+out. `log <revision>` shows that revision's history instead, and HEAD on an
+unborn branch is a runtime error envelope (`your current branch 'main'
+does not have any commits yet`), where an empty store used to give an
+empty array. The commit objects are unchanged.
+
 Change: the new `auth` command adds `login` and `status`. `login` returns
 the account and expiry the remote granted; `status` returns the locally
 stored credential, its expiry, and its storage backend. See the `auth`
@@ -285,10 +293,15 @@ written or deleted; the payload shape is unchanged.
 ### `log`
 
 ```jsonc
-[{"id": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b", "created_at_ms": 1700000000000},
- {"id": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a", "created_at_ms": 1700000001000}]
+[{"id": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a", "created_at_ms": 1700000001000},
+ {"id": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b", "created_at_ms": 1700000000000}]
 ```
 
+The array is the history of HEAD, or of the revision given, in `git
+log` order: newest first by creation time, with commits of one time in
+the order the walk reached them. A parent is listed only after the child
+the walk reached it from, even when a clock that ran backwards made the
+parent newer.
 Timestamps are raw Unix millis (RFC 3339 rendering stays human-only).
 With `--stat`, per-commit change statistics are appended in place:
 

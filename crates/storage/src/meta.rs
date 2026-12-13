@@ -32,7 +32,8 @@ pub trait MetaStore {
         parents: &[CommitId],
     ) -> impl Future<Output = Result<CommitId, Self::Error>> + Send;
 
-    /// Direct parents of `commit`; empty for the root of a history.
+    /// Direct parents of `commit` in ascending ID order; empty for the
+    /// root of a history.
     ///
     /// An unknown commit yields an empty list: the trait reports what is
     /// stored, not what exists. The use cases above it check for existence
@@ -50,7 +51,8 @@ pub trait MetaStore {
         coord: &ChunkCoord,
     ) -> impl Future<Output = Result<Option<CommitEntry>, Self::Error>> + Send;
 
-    /// Commit metadata for `id`, or `None` when it does not exist.
+    /// Commit metadata for `id`, or `None` when it does not exist. Its
+    /// parents come in ascending ID order, as from [`Self::commit_parents`].
     fn lookup_commit(
         &self,
         id: CommitId,

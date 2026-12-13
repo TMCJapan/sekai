@@ -8,10 +8,11 @@ sekai status ./world
 sekai diff 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b 2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a --in overworld:0,0
 ```
 
-- `log` prints commits oldest first with raw Unix-millis timestamps
-  (RFC 3339 rendering is human-output only). `--stat` appends
-  per-commit change statistics (fresh/tombstone/new-blob/effective
-  counts). An empty store prints a note to stderr and exits 0.
+- `log` prints the history of HEAD, newest first, with raw
+  Unix-millis timestamps (RFC 3339 rendering is human-output only).
+  `log <revision>` prints that revision's history instead. `--stat`
+  appends per-commit change statistics (fresh/tombstone/new-blob/effective
+  counts). HEAD on a branch with no commits yet is an error.
 - `status` previews what a commit would record: the basis commit
   (`latest`, `null` when the store is empty), changed regions (new and
   deleted files split out), chunks that would be newly recorded,
