@@ -241,12 +241,15 @@ mod tests {
         name: &str,
         description: Option<&str>,
     ) {
+        let history = Uuid::now_v7();
+        test_support::seed_history(pool, &history).await;
         sqlx::query(
-            "INSERT INTO repositories (id, organization, name, description)
-             VALUES (?, ?, ?, ?)",
+            "INSERT INTO repositories (id, organization, history_id, name, description)
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(repository.as_bytes().to_vec())
         .bind(organization.as_bytes().to_vec())
+        .bind(history.as_bytes().to_vec())
         .bind(name)
         .bind(description)
         .execute(pool)
