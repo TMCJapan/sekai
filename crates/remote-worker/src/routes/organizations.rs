@@ -45,10 +45,10 @@ ORDER BY o.name";
 /// [`OrganizationRow`], so the query selects the same shape.
 const SELECT_ORGANIZATION: &str = "SELECT name FROM organizations WHERE name = ?1";
 
-/// Public member profiles of one organization: only the display name and
-/// avatar the public page presents, never account ids or provider details.
+/// Public member profiles of one organization. The account id is the public
+/// profile address (`/users/<id>`); provider details stay private.
 const SELECT_MEMBERS: &str = "\
-SELECT u.display_name, u.avatar_url
+SELECT u.id AS user_id, u.display_name, u.avatar_url
 FROM organization_members m
 JOIN users u ON u.id = m.user_id
 JOIN organizations o ON o.id = m.organization_id
@@ -157,15 +157,19 @@ struct IdRow {
 }
 
 /// One public member of an organization, as shown on the organization page.
+/// `user_id` is the account's public profile address.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 struct MemberRow {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    user_id: Uuid,
     display_name: String,
     avatar_url: Option<String>,
 }
 
 /// One member as the settings page sees them, including the account id the
-/// remove button needs. Account ids never enter the public member listing.
+/// remove button needs. The public member listing carries the same id for
+/// profile links, but no remove control.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 struct SettingsMemberRow {
@@ -839,21 +843,28 @@ mod tests {
 
     #[test]
     fn reads_and_renders_member_rows() {
-        let member: MemberRow =
-            serde_json::from_str(r#"{"display_name":"topi","avatar_url":null}"#).unwrap();
+        let member: MemberRow = serde_json::from_str(
+            r#"{"user_id":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16],"display_name":"topi","avatar_url":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            member.user_id,
+            Uuid::from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+        );
         assert_eq!(member.display_name, "topi");
         assert_eq!(member.avatar_url, None);
 
         let members = vec![
             member,
             MemberRow {
+                user_id: Uuid::from_u128(2),
                 display_name: "other".to_owned(),
                 avatar_url: Some("https://example.com/avatar.png".to_owned()),
             },
         ];
         assert_eq!(
             serde_json::to_string(&members).unwrap(),
-            r#"[{"displayName":"topi","avatarUrl":null},{"displayName":"other","avatarUrl":"https://example.com/avatar.png"}]"#
+            r#"[{"userId":"01020304-0506-0708-090a-0b0c0d0e0f10","displayName":"topi","avatarUrl":null},{"userId":"00000000-0000-0000-0000-000000000002","displayName":"other","avatarUrl":"https://example.com/avatar.png"}]"#
         );
     }
 

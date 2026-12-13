@@ -11,6 +11,12 @@ import OrganizationSettingsGeneral from "./routes/organization-settings/general.
 import OrganizationSettingsMembers from "./routes/organization-settings/members.vue";
 import RepositoryPage from "./routes/repository/index.vue";
 import RepositoryStargazersPage from "./routes/repository-stargazers/index.vue";
+import UserPage from "./routes/user/index.vue";
+
+// Profile addresses are canonical UUIDs. Constraining the segment lets a
+// non-UUID `/users/<name>` fall through to the organization/repository route.
+const UUID_PARAM =
+  "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 
 export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -40,6 +46,11 @@ export const router = createRouter({
           component: OrganizationSettingsMembers,
         },
       ],
+    },
+    {
+      path: `/users/:id(${UUID_PARAM})`,
+      name: "user",
+      component: UserPage,
     },
     { path: "/:org", name: "organization", component: OrganizationPage },
     {

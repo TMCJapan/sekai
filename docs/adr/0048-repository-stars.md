@@ -83,8 +83,8 @@ its pending state.
 ## Consequences
 
 - Star counts are public, like repository records. ADR-0049 adds the
-  public stargazer listing; there is still no activity feed, pagination,
-  or "starred repositories" page.
+  public stargazer listing, and ADR-0050 uses the reverse index on the
+  public user profile; there is still no activity feed or pagination.
 - The detail endpoint also replaces the repository page's workaround of
   scanning the organization listing, and it gives future repository
   pages a place to grow without widening `GET /v1/repos`.

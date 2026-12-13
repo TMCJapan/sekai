@@ -3,8 +3,10 @@
 //! `snake_case` columns and 16-byte BLOB ids and writes the `camelCase`
 //! JSON the site consumes, so a resource has one shape, not two.
 
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::routes::serialize_iso;
 
 /// A signed-in account. The profile fields are cached from the provider
 /// used at the latest sign-in.
@@ -164,16 +166,6 @@ pub fn provider_label(provider: &str) -> &'static str {
         "github" => "GitHub",
         _ => "Unknown",
     }
-}
-
-/// Render Unix millis as the RFC 3339 UTC string the site's `Date` parses.
-/// jiff formats in pure Rust, so the wire shape is testable off-worker.
-// serde's `serialize_with` contract passes the field by reference.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn serialize_iso<S: Serializer>(millis: &i64, serializer: S) -> Result<S::Ok, S::Error> {
-    let timestamp =
-        jiff::Timestamp::from_millisecond(*millis).map_err(serde::ser::Error::custom)?;
-    serializer.serialize_str(&timestamp.to_string())
 }
 
 /// Best-effort device labels for the account page; never a security

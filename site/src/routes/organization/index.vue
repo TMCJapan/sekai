@@ -175,8 +175,8 @@ watch(requestedName, () => void load(), { immediate: true });
             </p>
             <ul v-else class="member-list">
               <li
-                v-for="(member, index) in members"
-                :key="`${member.displayName}-${index}`"
+                v-for="member in members"
+                :key="member.userId"
                 class="member-row"
               >
                 <img
@@ -196,7 +196,12 @@ watch(requestedName, () => void load(), { immediate: true });
                 >
                   {{ memberInitial(member) }}
                 </span>
-                <span class="member-name">{{ member.displayName }}</span>
+                <RouterLink
+                  class="member-name member-name-link"
+                  :to="{ name: 'user', params: { id: member.userId } }"
+                >
+                  {{ member.displayName }}
+                </RouterLink>
                 <span class="member-role">{{ t.organization.member }}</span>
               </li>
             </ul>
@@ -451,6 +456,15 @@ watch(requestedName, () => void load(), { immediate: true });
   font-weight: 600;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.member-name-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.member-name-link:hover {
+  color: var(--accent);
 }
 
 .member-role {

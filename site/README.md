@@ -4,8 +4,9 @@ The site for sekai: a landing page plus `/login`, `/account`, `/new`,
 `/organizations/new`, the public organization page at
 `/<organization-name>`, the public repository page at
 `/<organization-name>/<repository-name>`, its stargazers page at
-`/<organization-name>/<repository-name>/stargazers`, and organization
-settings at `/organizations/<organization-name>/settings`, built as a Vue 3
+`/<organization-name>/<repository-name>/stargazers`, the public user page
+at `/users/<account-id>`, and organization settings at
+`/organizations/<organization-name>/settings`, built as a Vue 3
 single-page app with [Vue Router](https://router.vuejs.org) and compiled by
 [Vize](https://vizejs.dev) through
 [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
@@ -81,10 +82,18 @@ organization's repository list links to this page.
 
 `/<organization-name>/<repository-name>/stargazers` is public as well. It
 reads `GET /v1/repos/<organization>/<repository>/stargazers`, which returns
-the display names and avatars of the accounts that starred the repository. An
-unknown repository shows the not-found state; a repository with no stars shows
-an empty list. The repository page's Details panel links its star count to
-this page.
+the account ids, display names, and avatars of the accounts that starred the
+repository. An unknown repository shows the not-found state; a repository
+with no stars shows an empty list. The repository page's Details panel links
+its star count to this page.
+
+`/users/<account-id>` is public as well. It reads `GET /v1/users/<id>`, which
+returns the account's display name, avatar, join date, organization
+memberships, and starred repositories in one response. An unknown or
+malformed id shows the not-found state. Public organization member and
+stargazer listings now include the account id, so their names link to the
+user page; the account page links a signed-in visitor to their own public
+profile.
 
 The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
 browser only receives an opaque session cookie; the database stores its SHA-256
@@ -145,7 +154,7 @@ run with `bunx -b`.
 ## Layout
 
 - `src/main.ts` — creates the app and installs the router
-- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, `/<organization-name>/<repository-name>`, its stargazers page, and organization settings
+- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, `/<organization-name>/<repository-name>`, its stargazers page, `/users/<account-id>`, and organization settings
 - `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
   components used only by that page live beside it
   - `home/index.vue` — `/` (the landing page and its sections)
@@ -156,6 +165,7 @@ run with `bunx -b`.
   - `organization/index.vue` — `/<organization-name>`
   - `repository/index.vue` — `/<organization-name>/<repository-name>`
   - `repository-stargazers/index.vue` — `/<organization-name>/<repository-name>/stargazers`
+  - `user/index.vue` — `/users/<account-id>`
   - `organization-settings/index.vue` — `/organizations/<name>/settings`
     shell; `general.vue` and `members.vue` are its tab panels
 - `src/App.vue` — app shell around the router view
@@ -167,6 +177,7 @@ run with `bunx -b`.
   settings members, member search, add/remove, and creation
 - `src/repos.ts` — repository listing, detail resolution, creation, star
   toggles and stargazer listing, and client-side address validation
+- `src/users.ts` — public account profile reads
 - `src/api.ts` — API base URL, shared request helper, and OAuth start links
 - `src/api-types.ts` — wire types mirroring the Rust DTOs
 - `src/styles.css` — design tokens and shared primitives

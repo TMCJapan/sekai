@@ -180,6 +180,7 @@ export interface Dictionary {
     refresh: string;
     createRepo: string;
     createOrganization: string;
+    viewPublicProfile: string;
   };
   newRepo: {
     meta: { title: string; description: string };
@@ -400,6 +401,27 @@ export interface Dictionary {
     listTitle: string;
     empty: string;
     viewRepository: string;
+  };
+  user: {
+    meta: { title: string; description: string };
+    eyebrow: string;
+    loading: string;
+    notFoundLabel: string;
+    notFoundTitle: string;
+    notFoundBody: (id: string) => string;
+    backHome: string;
+    errorLabel: string;
+    errorTitle: string;
+    errorBody: string;
+    retry: string;
+    memberSince: (date: string) => string;
+    accountId: string;
+    accountSettings: string;
+    organizations: string;
+    noOrganizations: string;
+    starredRepositories: string;
+    noStarredRepositories: string;
+    noDescription: string;
   };
 }
 

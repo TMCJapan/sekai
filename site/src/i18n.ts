@@ -22,6 +22,7 @@ const pages = [
   "repository",
   "repository-stargazers",
   "organization-settings",
+  "user",
 ] as const;
 
 type Page = (typeof pages)[number];
@@ -71,6 +72,8 @@ function pageMeta(
       return dict.repositoryStargazers.meta(organization, repository);
     case "organization-settings":
       return dict.organizationSettings.meta(organization);
+    case "user":
+      return dict.user.meta;
     default:
       return siteMeta[locale];
   }
@@ -113,7 +116,8 @@ export function createI18n(): I18n {
       name === "device" ||
       name === "organization" ||
       name === "repository" ||
-      name === "repository-stargazers"
+      name === "repository-stargazers" ||
+      name === "user"
       ? name
       : "home";
   });
