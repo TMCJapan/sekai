@@ -64,6 +64,11 @@ pub(crate) async fn authorize(
 /// HTTP client for the remote API. reqwest's `rustls-no-provider`
 /// feature leaves the crypto provider to the binary (ADR-0042): install
 /// ring's once per process; a repeated install is a no-op.
+///
+/// ring's provider constructor is deprecated because ring lacks
+/// post-quantum key exchange; ring stays because `aws-lc-rs` needs cmake
+/// on every release target.
+#[expect(deprecated, reason = "ring is kept for cc-only builds; see ADR-0042")]
 pub(crate) fn client() -> anyhow::Result<reqwest::Client> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
