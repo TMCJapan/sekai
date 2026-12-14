@@ -29,6 +29,7 @@ carries the bare result only.
 | `config` | entry record, key record, or entry array | n/a | no phases exist |
 | `auth` | login, status, or logout record | n/a | status and logout read the local credential store only |
 | `repo` | record or repository array | n/a | no phases exist |
+| `remote` | record or remote array | n/a | no phases exist |
 
 Without `--timing`, `--json` emits the bare result. With `--timing`,
 the report that would be a bare array (`diff`) is promoted to an object
@@ -46,7 +47,7 @@ Every invocation prints exactly one JSON object to stdout:
 {"command": "<name>", "status": "error", "error": "<full context chain>"}
 ```
 
-`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`.
+`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`, `remote`.
 The error string is the full anyhow context chain (outermost message
 first, then `Caused by:` lines), JSON-escaped.
 
@@ -106,6 +107,10 @@ See the `branch` payload below.
 Semantics change: `branch` lists an unborn branch only from the worktree
 whose HEAD names it. A linked worktree no longer lists the main
 worktree's unborn `main`. The payload shape is unchanged.
+
+Change (ADR-0051): the `remote` command is added with `add` and `list`.
+`command` gains the value `remote`; payloads are the stored remote record
+and the remote array. See the `remote` payload below.
 
 Change (ADR-0043): the `repo` command gains `list`. Its payload is an
 array of repository summaries; `create` keeps its existing record
@@ -649,6 +654,28 @@ optional. Like `create`, a remote rejection is a runtime error envelope
 and malformed arguments are usage errors (exit 2). The remote worker
 returns stored repositories in address order, optionally filtered by
 organization (ADR-0043, ADR-0044).
+
+### `remote`
+
+Add (`remote add <name> <organization/name> --remote <URL>`) stores a
+local remote and returns the record as stored:
+
+```jsonc
+{"name": "origin", "repo": "foo/bar", "base_uri": "https://example.com"}
+```
+
+`base_uri` is the canonical server base: the normalized origin plus the
+path without trailing slashes, with query and fragment removed. Adding a
+name that already exists is a runtime error envelope (exit 1); a name or
+address outside its grammar, or a remote URL that is not http(s), is a
+usage error (exit 2). No network request is made.
+
+List (`remote list`) returns every stored remote in name order:
+
+```jsonc
+[{"name": "Hub/main", "repo": "other/repo", "base_uri": "https://hub.example"},
+ {"name": "origin", "repo": "foo/bar", "base_uri": "https://example.com"}]
+```
 
 ## Compatibility promise
 
