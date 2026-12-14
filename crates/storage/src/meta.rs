@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::future::Future;
 use sekai_util::{
     ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, NamedScope, Ref, RegionHash,
-    RootHash, ScopeName, chunk_coord::ChunkCoord, hash_bytes, worktree::Head,
+    Remote, RemoteName, RootHash, ScopeName, chunk_coord::ChunkCoord, hash_bytes, worktree::Head,
 };
 
 use crate::{DimNode, RegionNode, RootNode, TreeNodes};
@@ -254,6 +254,27 @@ pub trait MetaStore {
         &mut self,
         name: &ScopeName,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// Register `remote` under its name.
+    ///
+    /// A remote is local configuration: it names one repository on one
+    /// server base URI and is never part of history or sync. Fails when the
+    /// name is already taken.
+    fn create_remote(
+        &mut self,
+        remote: &Remote,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// The remote `name`, or `None` when it does not exist.
+    fn lookup_remote(
+        &self,
+        name: &RemoteName,
+    ) -> impl Future<Output = Result<Option<Remote>, Self::Error>> + Send;
+
+    /// Visit remotes in name order (byte-wise).
+    fn visit_remotes<F>(&self, visit: F) -> impl Future<Output = Result<(), Self::Error>> + Send
+    where
+        F: FnMut(&Remote) -> bool + Send;
 }
 
 /// Compute the content-addressed ID for one commit.

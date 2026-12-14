@@ -40,6 +40,7 @@ pub mod instance;
 mod progress;
 mod refs;
 mod regions;
+mod remotes;
 mod restore;
 mod scopes;
 mod time;
@@ -63,8 +64,8 @@ pub use restore::RestoreOptions;
 pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener};
 pub use sekai_util::{
     Area, ChunkHash, Commit, CommitId, CommitRef, DEFAULT_REF_NAME, DimHash, Dimension, NamedScope,
-    Rect, Ref, RefKind, RefName, RegionFingerprint, RegionHash, RegionKey, RegionKind, Revision,
-    RevisionBase, RevisionRange, RootHash, Scope, ScopeName,
+    Rect, Ref, RefKind, RefName, RegionFingerprint, RegionHash, RegionKey, RegionKind, Remote,
+    RemoteName, RepoAddress, Revision, RevisionBase, RevisionRange, RootHash, Scope, ScopeName,
     chunk_coord::ChunkCoord,
     error::*,
     worktree::{Head, HeadState},

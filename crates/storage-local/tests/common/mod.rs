@@ -4,8 +4,8 @@
 
 use sekai_storage::{BlobStore, CacheStore, MetaStore};
 use sekai_util::{
-    ChunkHash, CommitEntry, CommitId, Dimension, NamedScope, Rect, RegionKind, ScopeName,
-    chunk_coord::ChunkCoord,
+    ChunkHash, CommitEntry, CommitId, Dimension, NamedScope, Rect, RegionKind, Remote, RemoteName,
+    RepoAddress, ScopeName, chunk_coord::ChunkCoord,
 };
 
 const OVER: Dimension = Dimension::OVERWORLD;
@@ -112,6 +112,65 @@ where
     .unwrap();
     meta.set_scope(&reborn).await.unwrap();
     assert_eq!(meta.lookup_scope(&spawn).await.unwrap(), Some(reborn));
+}
+
+/// Remote CRUD: create, case-sensitive lookup, name-ordered visit, and a
+/// refused duplicate.
+pub async fn remote_flow<M>(meta: &mut M)
+where
+    M: MetaStore,
+    M::Error: core::fmt::Debug,
+{
+    let name = |raw: &str| RemoteName::parse(raw).unwrap();
+    let remote = |name: &str, repo: &str, base_uri: &str| {
+        Remote::new(
+            RemoteName::parse(name).unwrap(),
+            RepoAddress::parse(repo).unwrap(),
+            base_uri.to_owned(),
+        )
+    };
+
+    let origin = remote("origin", "foo/bar", "https://example.com");
+    assert!(meta.lookup_remote(&origin.name).await.unwrap().is_none());
+    meta.create_remote(&origin).await.unwrap();
+    assert_eq!(
+        meta.lookup_remote(&origin.name).await.unwrap(),
+        Some(origin.clone())
+    );
+    assert!(meta.create_remote(&origin).await.is_err());
+
+    for record in [
+        remote("Origin", "other/repo", "https://other.example"),
+        remote("hub/main", "foo/bar", "https://hub.example"),
+    ] {
+        meta.create_remote(&record).await.unwrap();
+    }
+    assert_eq!(
+        meta.lookup_remote(&name("origin")).await.unwrap(),
+        Some(origin.clone()),
+        "names are case-sensitive"
+    );
+    let mut visited = Vec::new();
+    meta.visit_remotes(|record| {
+        visited.push(record.name.clone());
+        true
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        visited,
+        ["Origin", "hub/main", "origin"].map(name),
+        "byte-wise name order"
+    );
+
+    let mut stopped = 0;
+    meta.visit_remotes(|_| {
+        stopped += 1;
+        false
+    })
+    .await
+    .unwrap();
+    assert_eq!(stopped, 1, "the visitor stops early");
 }
 
 /// Commit CRUD plus point lookups.

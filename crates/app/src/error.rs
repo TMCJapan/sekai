@@ -80,6 +80,8 @@ pub enum NameKind {
     Tag,
     /// A named scope.
     Scope,
+    /// A remote.
+    Remote,
 }
 
 /// What a command looked up and did not find.
@@ -192,6 +194,7 @@ pub enum AppError {
         NameKind::Branch => format!("a branch named '{name}' already exists"),
         NameKind::Tag => format!("tag '{name}' already exists"),
         NameKind::Scope => format!("a scope named '{name}' already exists"),
+        NameKind::Remote => format!("a remote named '{name}' already exists"),
     })]
     AlreadyExists {
         /// What the name names.

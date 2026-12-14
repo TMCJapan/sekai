@@ -34,6 +34,16 @@ impl From<NameRule> for RepoNameError {
     }
 }
 
+impl From<NameRule> for RemoteNameError {
+    fn from(rule: NameRule) -> Self {
+        match rule {
+            NameRule::Empty => Self::Empty,
+            NameRule::TooLong => Self::TooLong(crate::name::MAX_LEN),
+            NameRule::BadChar(c) => Self::BadChar(c),
+        }
+    }
+}
+
 /// Error returned when parsing an invalid named code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseCodeError;
@@ -174,6 +184,40 @@ impl fmt::Display for ScopeNameError {
 }
 
 impl core::error::Error for ScopeNameError {}
+
+/// Remote name validation failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteNameError {
+    /// Name was empty.
+    Empty,
+    /// Name exceeded the limit; the payload is that limit in bytes
+    /// (`RemoteName::MAX_LEN`).
+    TooLong(usize),
+    /// Name held a character outside ASCII alphanumerics, `.`, `_`, `-`,
+    /// or `/`.
+    BadChar(char),
+    /// Name has an invalid path shape; the payload is the violated rule
+    /// (an empty component, a `..`, or a trailing `.`).
+    BadPath(&'static str),
+    /// Name started with `-`, which reads as an option on a command line.
+    LeadingDash,
+}
+
+impl fmt::Display for RemoteNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(f, "remote name is empty"),
+            Self::TooLong(limit) => write!(f, "remote name exceeds {limit} bytes"),
+            Self::BadChar(c) => write!(f, "remote name holds invalid character: {c:?}"),
+            Self::BadPath(reason) => {
+                write!(f, "remote name has an invalid path shape: {reason}")
+            }
+            Self::LeadingDash => write!(f, "remote name starts with '-'"),
+        }
+    }
+}
+
+impl core::error::Error for RemoteNameError {}
 
 /// Repository name validation failure: one component of a repository
 /// address (an organization or a repository name).

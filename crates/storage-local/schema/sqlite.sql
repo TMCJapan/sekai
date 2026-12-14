@@ -79,6 +79,18 @@ CREATE UNIQUE INDEX idx_worktrees_main
 CREATE UNIQUE INDEX idx_worktrees_head_ref
     ON worktrees(head_ref) WHERE head_ref IS NOT NULL;
 
+-- Remotes: named repositories a store syncs with (ADR-0051). A remote
+-- is store-local configuration, not history: it pairs one local name
+-- with one hosted repository address and the server base URI that serves
+-- it. Names are the primary key and order byte-wise; they are local
+-- labels, not refnames, and a remote is never synced.
+CREATE TABLE remotes(
+    name TEXT NOT NULL COLLATE BINARY PRIMARY KEY
+        CHECK (name <> ''),
+    repo TEXT NOT NULL CHECK (repo <> ''),
+    base_uri TEXT NOT NULL CHECK (base_uri <> '')
+);
+
 -- Named scopes: store-saved world areas selected by name. A scope
 -- names no commit, so history operations never touch these rows. It
 -- always covers every region family, so no kind is stored. Names order
