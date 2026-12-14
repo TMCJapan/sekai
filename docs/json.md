@@ -60,6 +60,12 @@ first, then `Caused by:` lines), JSON-escaped.
 
 ## Compatibility
 
+Change: `log` takes a range, `log <a>..<b>`: the commits `b`'s history
+holds and `a`'s does not, in the same order and shape as `log <b>`. An
+omitted side is HEAD (`main..`, `..dev`). A range with more than one
+`..`, or Git's `...`, is a usage error (exit 2); a range that selects
+nothing is an empty array.
+
 Breaking change: `log` shows the history of HEAD - its commit, then
 its ancestors - newest first, instead of every stored commit oldest
 first. Commits outside that history, such as other branches', are left
@@ -297,8 +303,9 @@ written or deleted; the payload shape is unchanged.
  {"id": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b", "created_at_ms": 1700000000000}]
 ```
 
-The array is the history of HEAD, or of the revision given, in `git
-log` order: newest first by creation time, with commits of one time in
+The array is the history of HEAD, or of the revision given, less the
+history of the excluded side of an `<a>..<b>` range, in `git log`
+order: newest first by creation time, with commits of one time in
 the order the walk reached them. A parent is listed only after the child
 the walk reached it from, even when a clock that ran backwards made the
 parent newer.

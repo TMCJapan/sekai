@@ -166,6 +166,13 @@ impl MemMeta {
         self.worktrees.push(head);
     }
 
+    /// Drop `id`'s record, as a broken history would lack it: a walk that
+    /// reads it fails.
+    #[cfg(test)]
+    pub(crate) fn forget_commit(&mut self, id: CommitId) {
+        self.commits.retain(|commit| commit.id != id);
+    }
+
     /// [`MetaStore::rename_ref`], mirroring the backend's order of checks.
     fn rename(&mut self, old: &Ref, new: &Ref, force: bool) -> Result<Option<CommitId>, MemError> {
         let commit = self.refs.get(old).map(|record| record.commit);

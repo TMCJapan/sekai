@@ -2,20 +2,20 @@
 
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
-use sekai_app::Revision;
+use sekai_app::RevisionRange;
 use sekai_storage_local::LocalStore;
 use serde::Serialize;
 use std::fmt::Write as _;
 
 pub async fn run(
     store: &str,
-    revision: &Revision,
+    range: &RevisionRange,
     json: bool,
     stat: bool,
     style: Styler,
 ) -> anyhow::Result<()> {
     let instance = sekai_app::SekaiInstance::<LocalStore>::open(store).await?;
-    let commits = instance.commit_history(revision).await?;
+    let commits = instance.commit_history(range).await?;
     let mut stats = Vec::new();
     if stat {
         for commit in &commits {
