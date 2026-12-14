@@ -42,6 +42,13 @@ async fn sqlite_scope_flow() {
 }
 
 #[tokio::test]
+async fn sqlite_remote_flow() {
+    let (dir, _guard) = tempdir("remotes");
+    let mut store = init(&dir).await;
+    common::remote_flow(store.meta_mut()).await;
+}
+
+#[tokio::test]
 async fn sqlite_fresh_stats() {
     let (dir, _guard) = tempdir("fresh");
     let mut store = init(&dir).await;
@@ -308,6 +315,24 @@ async fn open_refuses_a_version_2_store() {
         matches!(
             err,
             sekai_storage::StorageError::UnsupportedSchema { found: 2, .. }
+        ),
+        "unexpected error: {err}"
+    );
+}
+
+/// A store from before remotes were stored (version 7) is refused, not
+/// migrated.
+#[tokio::test]
+async fn open_refuses_a_version_7_store() {
+    let (dir, _guard) = tempdir("version-7");
+    let store = init(&dir).await;
+    drop(store);
+    std::fs::write(dir.join("version"), "7\n").unwrap();
+    let err = LocalStore::open(&dir).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            sekai_storage::StorageError::UnsupportedSchema { found: 7, .. }
         ),
         "unexpected error: {err}"
     );

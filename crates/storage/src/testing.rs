@@ -12,7 +12,7 @@ use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use sekai_util::{
     ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, NamedScope, Ref, RefKind,
-    RegionHash, RootHash, ScopeName, chunk_coord::ChunkCoord, worktree::Head,
+    RegionHash, Remote, RemoteName, RootHash, ScopeName, chunk_coord::ChunkCoord, worktree::Head,
 };
 
 use crate::meta::{MetaStore, commit_hash};
@@ -58,6 +58,11 @@ pub enum MemError {
         /// Branch that was asked for.
         name: Ref,
     },
+    /// The remote name is already registered.
+    RemoteExists {
+        /// Remote that was asked for.
+        name: RemoteName,
+    },
     /// The fake was given no HEAD for the worktree it stands for.
     UnknownWorktree,
 }
@@ -102,6 +107,8 @@ pub struct MemMeta {
     pub(crate) worktrees: Vec<Head>,
     /// Named scopes by name.
     scopes: BTreeMap<ScopeName, NamedScope>,
+    /// Remotes by name.
+    remotes: BTreeMap<RemoteName, Remote>,
     /// Stable local sequence per commit hash.
     seqs: BTreeMap<CommitId, u64>,
     /// Next local sequence number to assign.
@@ -573,6 +580,38 @@ impl MetaStore for MemMeta {
         name: &ScopeName,
     ) -> impl Future<Output = Result<bool, MemError>> + Send {
         core::future::ready(Ok(self.scopes.remove(name).is_some()))
+    }
+
+    fn create_remote(
+        &mut self,
+        remote: &Remote,
+    ) -> impl Future<Output = Result<(), MemError>> + Send {
+        if self.remotes.contains_key(&remote.name) {
+            return core::future::ready(Err(MemError::RemoteExists {
+                name: remote.name.clone(),
+            }));
+        }
+        self.remotes.insert(remote.name.clone(), remote.clone());
+        core::future::ready(Ok(()))
+    }
+
+    fn lookup_remote(
+        &self,
+        name: &RemoteName,
+    ) -> impl Future<Output = Result<Option<Remote>, MemError>> + Send {
+        core::future::ready(Ok(self.remotes.get(name).cloned()))
+    }
+
+    fn visit_remotes<F>(&self, mut visit: F) -> impl Future<Output = Result<(), MemError>> + Send
+    where
+        F: FnMut(&Remote) -> bool + Send,
+    {
+        for remote in self.remotes.values() {
+            if !visit(remote) {
+                break;
+            }
+        }
+        core::future::ready(Ok(()))
     }
 }
 

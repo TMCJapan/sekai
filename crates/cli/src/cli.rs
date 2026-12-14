@@ -4,8 +4,8 @@ use crate::style::ColorChoice;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use sekai_app::{
-    Area, ChunkCoord, Dimension, Rect, RefName, RegionKind, Revision, RevisionRange, Scope,
-    ScopeName,
+    Area, ChunkCoord, Dimension, Rect, RefName, RegionKind, RemoteName, Revision, RevisionRange,
+    Scope, ScopeName,
 };
 use sekai_storage_local::config::ConfigKey;
 use sekai_util::{RepoAddress, RepoName};
@@ -157,6 +157,11 @@ pub enum Command {
         #[command(subcommand)]
         action: RepoCommand,
     },
+    /// Manage named remotes: repositories this store syncs with.
+    Remote {
+        #[command(subcommand)]
+        action: RemoteCommand,
+    },
     /// Sign in to a sekai remote, or inspect and remove the credential
     /// stored for it.
     Auth {
@@ -183,6 +188,7 @@ impl Command {
             Self::Worktree { .. } => "worktree",
             Self::Config(_) => "config",
             Self::Repo { .. } => "repo",
+            Self::Remote { .. } => "remote",
             Self::Auth { .. } => "auth",
         }
     }
@@ -204,6 +210,7 @@ impl Command {
             Self::Worktree { action } => action.output_json(),
             Self::Config(args) => args.json,
             Self::Repo { action } => action.output_json(),
+            Self::Remote { action } => action.output_json(),
             Self::Auth { action } => action.output_json(),
         }
     }
@@ -683,6 +690,45 @@ impl RepoCommand {
     pub const fn output_json(&self) -> bool {
         match self {
             Self::Create { json, .. } | Self::List { json, .. } => *json,
+        }
+    }
+}
+
+/// Repository-local remote operations (ADR-0051).
+///
+/// A remote pairs a local name with one hosted repository and the server
+/// base URI that serves it. Unlike `repo`, these commands read and write
+/// the opened store.
+#[derive(Debug, Subcommand)]
+pub enum RemoteCommand {
+    /// Register a remote under a local name (like `git remote add`).
+    Add {
+        /// Local name for the remote, such as `origin`.
+        #[arg(value_name = "NAME", value_parser = RemoteName::parse)]
+        name: RemoteName,
+        /// Repository address on the remote, `organization/name`.
+        #[arg(value_name = "ORGANIZATION/NAME", value_parser = RepoAddress::parse)]
+        repo: RepoAddress,
+        /// Base URL of the sekai remote, e.g. `http://localhost:8787`.
+        #[arg(long, value_name = "URL", value_parser = parse_remote_url)]
+        remote: Url,
+        /// Emit output as JSON instead of human text. See docs/json.md.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List registered remotes in name order.
+    List {
+        /// Emit output as JSON instead of human text. See docs/json.md.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+impl RemoteCommand {
+    /// Whether the operation runs in JSON mode (`--json`).
+    pub const fn output_json(&self) -> bool {
+        match self {
+            Self::Add { json, .. } | Self::List { json } => *json,
         }
     }
 }

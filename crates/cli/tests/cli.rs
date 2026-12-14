@@ -7,8 +7,8 @@ use sekai_app::{Dimension, Rect, Revision};
 use sekai_cli::{
     cli::{
         AuthCommand, BranchArgs, CacheCommand, Cli, Command, ConfigArgs, DiffArgs, InlineSelection,
-        OnMissingBlob, OnMissingFile, RegionSpec, RepoCommand, ScopeCommand, Selection, TimingArgs,
-        WorktreeCommand,
+        OnMissingBlob, OnMissingFile, RegionSpec, RemoteCommand, RepoCommand, ScopeCommand,
+        Selection, TimingArgs, WorktreeCommand,
     },
     style::ColorChoice,
 };
@@ -1393,6 +1393,70 @@ fn parses_repo_list() {
         vec![
             "sekai", "repo", "list", "--remote", "http://h", "--limit", "zero",
         ],
+    ] {
+        assert!(
+            Cli::try_parse_from(&args).is_err(),
+            "{args:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn parses_remote_add_and_list() {
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "remote",
+        "add",
+        "origin",
+        "foo/bar",
+        "--remote",
+        "http://localhost:8787",
+        "--json",
+    ])
+    .expect("remote add parses");
+    let Command::Remote {
+        action:
+            RemoteCommand::Add {
+                name,
+                repo,
+                remote,
+                json: true,
+            },
+    } = &cli.command
+    else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert_eq!(name.as_str(), "origin");
+    assert_eq!(repo.to_string(), "foo/bar");
+    assert_eq!(remote.as_str(), "http://localhost:8787/");
+    assert_eq!(cli.command.name(), "remote");
+    assert!(cli.command.output_json());
+
+    let cli = Cli::try_parse_from(["sekai", "remote", "list"])
+        .expect("remote list parses without arguments");
+    assert!(matches!(
+        &cli.command,
+        Command::Remote {
+            action: RemoteCommand::List { json: false }
+        }
+    ));
+    assert!(!cli.command.output_json());
+
+    for args in [
+        // The name, repository address, and remote URL are all required.
+        vec!["sekai", "remote", "add", "origin", "foo/bar"],
+        vec!["sekai", "remote", "add", "origin", "--remote", "http://h"],
+        vec!["sekai", "remote", "add", "foo/bar", "--remote", "http://h"],
+        vec![
+            "sekai", "remote", "add", "bad name", "foo/bar", "--remote", "http://h",
+        ],
+        vec![
+            "sekai", "remote", "add", "origin", "foo", "--remote", "http://h",
+        ],
+        vec![
+            "sekai", "remote", "add", "origin", "foo/bar", "--remote", "ftp://h",
+        ],
+        vec!["sekai", "remote"],
     ] {
         assert!(
             Cli::try_parse_from(&args).is_err(),

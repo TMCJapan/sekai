@@ -12,8 +12,8 @@ use sekai_storage::{
 };
 use sekai_util::{
     ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, Dimension, NamedScope, Rect,
-    Ref, RefKind, RefName, RegionHash, RootHash, ScopeName, chunk_coord::ChunkCoord,
-    error::NamedScopeError, worktree::Head,
+    Ref, RefKind, RefName, RegionHash, Remote, RemoteName, RepoAddress, RootHash, ScopeName,
+    chunk_coord::ChunkCoord, error::NamedScopeError, worktree::Head,
 };
 use sqlx::Row as _;
 use sqlx::sqlite::{
@@ -435,6 +435,20 @@ fn decode_scope(name: String, columns: ScopeColumns) -> Result<NamedScope, Stora
     };
     NamedScope::new(parsed, columns.areas, columns.created_at_ms)
         .map_err(|NamedScopeError::NoAreas| StorageError::EmptyScope { name })
+}
+
+/// Decode one `remotes` row. Stored names and repository addresses always
+/// re-validate: anything else is corruption, never silent
+/// reinterpretation.
+fn decode_remote(row: &sqlx::sqlite::SqliteRow) -> Result<Remote, StorageError> {
+    let name_raw: String = row.try_get("name").map_err(db_err)?;
+    let name = RemoteName::parse(&name_raw)
+        .map_err(|_| StorageError::InvalidRemoteName { name: name_raw })?;
+    let repo_raw: String = row.try_get("repo").map_err(db_err)?;
+    let repo = RepoAddress::parse(&repo_raw)
+        .map_err(|_| StorageError::InvalidRepoAddress { address: repo_raw })?;
+    let base_uri: String = row.try_get("base_uri").map_err(db_err)?;
+    Ok(Remote::new(name, repo, base_uri))
 }
 
 /// Every scope with its areas, one row per area. A single statement reads
@@ -1165,6 +1179,52 @@ impl sekai_storage::MetaStore for SqliteMeta {
             .await
             .map_err(db_err)?;
         Ok(deleted.rows_affected() > 0)
+    }
+
+    async fn create_remote(&mut self, remote: &Remote) -> Result<(), StorageError> {
+        let inserted = sqlx::query(
+            "INSERT INTO remotes (name, repo, base_uri) VALUES (?, ?, ?)
+             ON CONFLICT(name) DO NOTHING",
+        )
+        .bind(remote.name.as_str())
+        .bind(remote.repo.to_string())
+        .bind(&remote.base_uri)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        if inserted == 0 {
+            return Err(StorageError::RemoteExists {
+                name: remote.name.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn lookup_remote(&self, name: &RemoteName) -> Result<Option<Remote>, StorageError> {
+        let row = sqlx::query("SELECT name, repo, base_uri FROM remotes WHERE name = ?")
+            .bind(name.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?;
+        row.map(|row| decode_remote(&row)).transpose()
+    }
+
+    async fn visit_remotes<F>(&self, mut visit: F) -> Result<(), StorageError>
+    where
+        F: FnMut(&Remote) -> bool + Send,
+    {
+        let rows =
+            sqlx::query("SELECT name, repo, base_uri FROM remotes ORDER BY name COLLATE BINARY")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?;
+        for row in &rows {
+            if !visit(&decode_remote(row)?) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2247,5 +2307,108 @@ mod tests {
         let empty = ScopeName::parse("empty").unwrap();
         let err = meta.lookup_scope(&empty).await.unwrap_err();
         assert!(matches!(err, StorageError::EmptyScope { name } if name == "empty"));
+    }
+
+    fn remote_record(name: &str, repo: &str, base_uri: &str) -> Remote {
+        Remote::new(
+            RemoteName::parse(name).unwrap(),
+            RepoAddress::parse(repo).unwrap(),
+            base_uri.to_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn remotes_round_trip_in_name_order_and_refuse_a_taken_name() {
+        let mut meta = memory_meta().await;
+        let origin = remote_record("origin", "foo/bar", "https://example.com");
+        assert!(meta.lookup_remote(&origin.name).await.unwrap().is_none());
+        meta.create_remote(&origin).await.unwrap();
+        assert_eq!(
+            meta.lookup_remote(&origin.name).await.unwrap(),
+            Some(origin.clone())
+        );
+
+        let err = meta.create_remote(&origin).await.unwrap_err();
+        assert!(matches!(err, StorageError::RemoteExists { name } if name == origin.name));
+
+        // Names are byte-wise and case-sensitive; the visitor stops when
+        // asked and otherwise sees the whole table in name order.
+        for record in [
+            remote_record("Origin", "other/repo", "https://other.example"),
+            remote_record("hub/main", "foo/bar", "https://hub.example"),
+        ] {
+            meta.create_remote(&record).await.unwrap();
+        }
+        let mut names = Vec::new();
+        meta.visit_remotes(|record| {
+            names.push(record.name.clone());
+            true
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            names,
+            ["Origin", "hub/main", "origin"].map(|name| RemoteName::parse(name).unwrap())
+        );
+        let mut visited = 0;
+        meta.visit_remotes(|_| {
+            visited += 1;
+            false
+        })
+        .await
+        .unwrap();
+        assert_eq!(visited, 1, "the visitor stops early");
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_remote_fails_loudly() {
+        let meta = memory_meta().await;
+
+        // Names re-validate on decode.
+        sqlx::query(
+            "INSERT INTO remotes (name, repo, base_uri) VALUES ('bad name', 'foo/bar', 'https://x')",
+        )
+        .execute(&meta.pool)
+        .await
+        .unwrap();
+        let err = meta.visit_remotes(|_| true).await.unwrap_err();
+        assert!(matches!(err, StorageError::InvalidRemoteName { name } if name == "bad name"));
+        sqlx::query("DELETE FROM remotes")
+            .execute(&meta.pool)
+            .await
+            .unwrap();
+
+        // Repository addresses re-validate too.
+        sqlx::query(
+            "INSERT INTO remotes (name, repo, base_uri) VALUES ('origin', 'foo', 'https://x')",
+        )
+        .execute(&meta.pool)
+        .await
+        .unwrap();
+        let name = RemoteName::parse("origin").unwrap();
+        let err = meta.lookup_remote(&name).await.unwrap_err();
+        assert!(matches!(err, StorageError::InvalidRepoAddress { address } if address == "foo"));
+        sqlx::query("DELETE FROM remotes")
+            .execute(&meta.pool)
+            .await
+            .unwrap();
+
+        // The table rejects empty values even through direct writes.
+        for (name, repo, base_uri) in [
+            ("", "foo/bar", "https://x"),
+            ("origin", "", "https://x"),
+            ("origin", "foo/bar", ""),
+        ] {
+            assert!(
+                sqlx::query("INSERT INTO remotes (name, repo, base_uri) VALUES (?, ?, ?)")
+                    .bind(name)
+                    .bind(repo)
+                    .bind(base_uri)
+                    .execute(&meta.pool)
+                    .await
+                    .is_err(),
+                "{name:?}/{repo:?}/{base_uri:?} is refused"
+            );
+        }
     }
 }

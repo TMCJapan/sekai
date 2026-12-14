@@ -77,6 +77,15 @@ pub(crate) fn client() -> anyhow::Result<reqwest::Client> {
         .context("failed to build the HTTP client")
 }
 
+/// Canonical base URI stored for a remote: the normalized origin plus the
+/// path without trailing slashes. Query and fragment never identify a
+/// server base, and every spelling of one base stores the same string.
+pub(crate) fn base_uri(remote: &Url) -> String {
+    let mut base = remote.origin().ascii_serialization();
+    base.push_str(remote.path().trim_end_matches('/'));
+    base
+}
+
 /// An endpoint under the remote's base URL. A trailing slash keeps `join`
 /// from dropping the base's last path segment, so a reverse-proxied base
 /// like `http://host/sekai` works too.
@@ -157,6 +166,23 @@ mod tests {
             .to_string();
         assert!(err.contains("expired"), "{err}");
         assert!(err.contains("sekai auth login"), "{err}");
+    }
+
+    #[test]
+    fn canonicalizes_the_stored_base_uri() {
+        for (raw, expected) in [
+            ("http://localhost:8787", "http://localhost:8787"),
+            ("http://localhost:8787/", "http://localhost:8787"),
+            ("HTTP://LocalHost:8787/", "http://localhost:8787"),
+            ("https://example.com:443/", "https://example.com"),
+            ("http://example.com:80", "http://example.com"),
+            ("http://host/sekai", "http://host/sekai"),
+            ("http://host/sekai///", "http://host/sekai"),
+            ("https://host/sekai/?x=1#frag", "https://host/sekai"),
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(base_uri(&url), expected, "{raw}");
+        }
     }
 
     #[test]

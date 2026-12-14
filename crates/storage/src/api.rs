@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 
-use sekai_util::{ChunkHash, CommitId, Ref};
+use sekai_util::{ChunkHash, CommitId, Ref, RemoteName};
 
 /// Failures while storing blobs or metadata.
 ///
@@ -66,6 +66,21 @@ pub enum StorageError {
     InvalidScopeName {
         /// Scope name that failed validation.
         name: String,
+    },
+    /// Stored remote name fails validation.
+    InvalidRemoteName {
+        /// Remote name that failed validation.
+        name: String,
+    },
+    /// Stored repository address fails validation.
+    InvalidRepoAddress {
+        /// Address that failed validation.
+        address: String,
+    },
+    /// `create_remote` was asked for a name that already exists.
+    RemoteExists {
+        /// Requested remote name.
+        name: RemoteName,
     },
     /// Stored scope has no area: `NamedScope::new` refuses an empty area
     /// set, so `set_scope` never writes one and a scope without area rows
@@ -164,6 +179,11 @@ impl fmt::Display for StorageError {
             Self::Tree(err) => write!(f, "stored tree node is invalid: {err}"),
             Self::InvalidRefName { name } => write!(f, "stored ref name is invalid: {name}"),
             Self::InvalidScopeName { name } => write!(f, "stored scope name is invalid: {name}"),
+            Self::InvalidRemoteName { name } => write!(f, "stored remote name is invalid: {name}"),
+            Self::InvalidRepoAddress { address } => {
+                write!(f, "stored repository address is invalid: {address}")
+            }
+            Self::RemoteExists { name } => write!(f, "remote already exists: {name}"),
             Self::EmptyScope { name } => write!(f, "stored scope has no area: {name}"),
             Self::UnknownRef { name } => write!(f, "unknown ref: {name}"),
             Self::RefExists { name } => write!(f, "ref already exists: {name}"),

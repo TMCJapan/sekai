@@ -31,9 +31,9 @@ shaped after `gh repo create`. Constraints:
   `-`; no `/` separator, no `.`/`..` traversal - ADR-0041's component
   grammar, shared by the CLI and the worker.
 - `--remote` names the server base URL (http/https only, validated at
-  parse time). There is no remote config yet; ADR-0041's repository-local
-  `config.toml` lands with `remote add`. No local store is opened: like
-  `gh repo create`, the command runs outside any repository.
+  parse time). There is no remote config yet; `remote add` lands later
+  (ADR-0051 stores remotes in the metadata schema). No local store is
+  opened: like `gh repo create`, the command runs outside any repository.
 - `-d`/`--description` is optional and omitted from the request when
   absent.
 - gh's visibility flags (`--public`/`--private`/`--internal`), `--clone`,
