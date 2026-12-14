@@ -526,6 +526,46 @@ export const copy: Dictionary = {
     starError: "スターを更新できませんでした。もう一度お試しください。",
     stargazers: "スターした人",
   },
+  repositoryCommits: {
+    meta: (organization, name, revision) => ({
+      title: `${organization}/${name} の ${revision} までのコミット — sekai`,
+      description: `${organization}/${name} の ${revision} までのコミット履歴。`,
+    }),
+    eyebrow: "commits",
+    loading: "コミットを読み込み中…",
+    notFoundLabel: "404 / commits",
+    notFoundTitle: "リポジトリまたはリビジョンが見つかりません",
+    notFoundBody: (organization, name, revision) =>
+      `「${organization}/${name}」に「${revision}」というリビジョンは存在しません。`,
+    backHome: "ホームに戻る",
+    invalidLabel: "commits",
+    invalidTitle: "リビジョンが不正です",
+    invalidBody: (revision) =>
+      `「${revision}」はコミットハッシュ、ブランチ名、タグ名のいずれでもありません。`,
+    ambiguousLabel: "409 / 曖昧なリビジョン",
+    ambiguousTitle: "名前が曖昧です",
+    ambiguousBody: (revision) =>
+      `「${revision}」はブランチとタグの両方に存在します。開きたい ref を選んでください。`,
+    ambiguousHint: "明示的な ref を開く:",
+    errorLabel: "commits",
+    errorTitle: "コミット履歴を読み込めませんでした",
+    errorBody:
+      "コミット履歴を取得できませんでした。時間をおいて、もう一度お試しください。",
+    retry: "再読み込み",
+    breadcrumb: "パンくずリスト",
+    heading: "コミット履歴",
+    summary: (count) => `${count.toLocaleString("ja-JP")} コミット`,
+    listTitle: "コミット",
+    target: "対象",
+    kinds: {
+      commit: "コミット",
+      branch: "ブランチ",
+      tag: "タグ",
+      ref: "ref",
+    },
+    empty: "このリビジョンにはコミットがありません。",
+    viewRepository: "リポジトリを開く",
+  },
   repositoryStargazers: {
     meta: (organization, name) => ({
       title: `${organization}/${name} のスター — sekai`,

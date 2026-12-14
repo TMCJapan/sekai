@@ -20,6 +20,7 @@ const pages = [
   "device",
   "organization",
   "repository",
+  "repository-commits",
   "repository-stargazers",
   "organization-settings",
   "user",
@@ -51,6 +52,7 @@ function pageMeta(
   page: Page,
   organization: string,
   repository: string,
+  revision: string,
 ): { title: string; description: string } {
   const dict = copy[locale];
   switch (page) {
@@ -68,6 +70,8 @@ function pageMeta(
       return dict.organization.meta(organization);
     case "repository":
       return dict.repository.meta(organization, repository);
+    case "repository-commits":
+      return dict.repositoryCommits.meta(organization, repository, revision);
     case "repository-stargazers":
       return dict.repositoryStargazers.meta(organization, repository);
     case "organization-settings":
@@ -84,8 +88,9 @@ function applyDocumentLocale(
   page: Page,
   organization: string,
   repository: string,
+  revision: string,
 ): void {
-  const meta = pageMeta(locale, page, organization, repository);
+  const meta = pageMeta(locale, page, organization, repository, revision);
   document.documentElement.lang = locale;
   document.title = meta.title;
   document
@@ -116,6 +121,7 @@ export function createI18n(): I18n {
       name === "device" ||
       name === "organization" ||
       name === "repository" ||
+      name === "repository-commits" ||
       name === "repository-stargazers" ||
       name === "user"
       ? name
@@ -129,18 +135,23 @@ export function createI18n(): I18n {
     const value = route.params.repo;
     return typeof value === "string" ? value : "";
   });
+  const revision = computed(() => {
+    const value = route.params.revision;
+    return typeof value === "string" ? value : "";
+  });
   const initial = storedLocale() ?? "ja";
   const locale = ref<Locale>(initial);
   const t = computed<Dictionary>(() => copy[locale.value]);
 
   watch(
-    [locale, page, organization, repository],
-    ([nextLocale, nextPage, nextOrganization, nextRepository]) =>
+    [locale, page, organization, repository, revision],
+    ([nextLocale, nextPage, nextOrganization, nextRepository, nextRevision]) =>
       applyDocumentLocale(
         nextLocale,
         nextPage,
         nextOrganization,
         nextRepository,
+        nextRevision,
       ),
     { immediate: true },
   );

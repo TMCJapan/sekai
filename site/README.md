@@ -3,8 +3,9 @@
 The site for sekai: a landing page plus `/login`, `/account`, `/new`,
 `/organizations/new`, the public organization page at
 `/<organization-name>`, the public repository page at
-`/<organization-name>/<repository-name>`, its stargazers page at
-`/<organization-name>/<repository-name>/stargazers`, the public user page
+`/<organization-name>/<repository-name>`, its commits page at
+`/<organization-name>/<repository-name>/commits/<revision>`, its stargazers
+page at `/<organization-name>/<repository-name>/stargazers`, the public user page
 at `/users/<account-id>`, and organization settings at
 `/organizations/<organization-name>/settings`, built as a Vue 3
 single-page app with [Vue Router](https://router.vuejs.org) and compiled by
@@ -55,6 +56,17 @@ session and redirect anonymous visitors to `/login` before showing the form.
 The repository form's organization field is a selector populated from
 `GET /v1/organizations`, so only organizations the user belongs to are
 offered.
+
+`/<organization-name>/<repository-name>/commits/<revision>` is public and
+shows the commit named by `<revision>` and every ancestor, newest first.
+`<revision>` may be a full 64-digit commit hash, a branch name, a tag name, or
+a qualified ref (`heads/main`, `tags/v1`, `refs/heads/main`). The page first
+loads the repository's refs and normalizes the revision to one commit hash;
+a name that matches both a branch and a tag is shown as an ambiguity with
+links to the qualified refs instead of silently choosing one. The same
+parsing and resolution live in `src/revisions.ts`, so the future
+`/<organization-name>/<repository-name>/tree/<revision>/<path>` page can share
+them.
 
 `/<organization-name>` is public and needs no session. It loads the
 organization's repository list from `GET /v1/repos?organization=<name>`,
@@ -154,7 +166,7 @@ run with `bunx -b`.
 ## Layout
 
 - `src/main.ts` — creates the app and installs the router
-- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, `/<organization-name>/<repository-name>`, its stargazers page, `/users/<account-id>`, and organization settings
+- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, `/<organization-name>/<repository-name>`, its commits and stargazers pages, `/users/<account-id>`, and organization settings
 - `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
   components used only by that page live beside it
   - `home/index.vue` — `/` (the landing page and its sections)
@@ -164,6 +176,7 @@ run with `bunx -b`.
   - `new-organization/index.vue` — `/organizations/new`
   - `organization/index.vue` — `/<organization-name>`
   - `repository/index.vue` — `/<organization-name>/<repository-name>`
+  - `repository-commits/index.vue` — `/<organization-name>/<repository-name>/commits/<revision>`
   - `repository-stargazers/index.vue` — `/<organization-name>/<repository-name>/stargazers`
   - `user/index.vue` — `/users/<account-id>`
   - `organization-settings/index.vue` — `/organizations/<name>/settings`
@@ -177,6 +190,9 @@ run with `bunx -b`.
   settings members, member search, add/remove, and creation
 - `src/repos.ts` — repository listing, detail resolution, creation, star
   toggles and stargazer listing, and client-side address validation
+- `src/commits.ts` — ref and commit-history reads
+- `src/revisions.ts` — shared revision parsing and normalization to a commit
+  hash for the commits and tree pages
 - `src/users.ts` — public account profile reads
 - `src/api.ts` — API base URL, shared request helper, and OAuth start links
 - `src/api-types.ts` — wire types mirroring the Rust DTOs
