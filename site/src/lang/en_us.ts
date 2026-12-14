@@ -591,6 +591,47 @@ export const copy: Dictionary = {
     starError: "Could not update the star. Please try again.",
     stargazers: "Stargazers",
   },
+  repositoryCommits: {
+    meta: (organization, name, revision) => ({
+      title: `Commits for ${organization}/${name} at ${revision} — sekai`,
+      description: `Commit history up to ${revision} in ${organization}/${name} on sekai.`,
+    }),
+    eyebrow: "commits",
+    loading: "Loading commits…",
+    notFoundLabel: "404 / commits",
+    notFoundTitle: "Repository or revision not found",
+    notFoundBody: (organization, name, revision) =>
+      `No revision named "${revision}" exists in "${organization}/${name}" on this host.`,
+    backHome: "Back to home",
+    invalidLabel: "commits",
+    invalidTitle: "Invalid revision",
+    invalidBody: (revision) =>
+      `"${revision}" is not a commit hash, branch name, or tag name.`,
+    ambiguousLabel: "409 / ambiguous revision",
+    ambiguousTitle: "This name is ambiguous",
+    ambiguousBody: (revision) =>
+      `"${revision}" is both a branch and a tag. Choose the ref you meant.`,
+    ambiguousHint: "Open one explicitly:",
+    errorLabel: "commits",
+    errorTitle: "Could not load the commit history",
+    errorBody:
+      "The server did not return the commit history. Please try again later.",
+    retry: "Try again",
+    breadcrumb: "Breadcrumb",
+    heading: "Commit history",
+    summary: (count) =>
+      `${count.toLocaleString("en-US")} ${count === 1 ? "commit" : "commits"}`,
+    listTitle: "Commits",
+    target: "target",
+    kinds: {
+      commit: "commit",
+      branch: "branch",
+      tag: "tag",
+      ref: "ref",
+    },
+    empty: "This revision has no commits.",
+    viewRepository: "Open repository",
+  },
   repositoryStargazers: {
     meta: (organization, name) => ({
       title: `Stargazers of ${organization}/${name} — sekai`,

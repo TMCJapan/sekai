@@ -7,9 +7,11 @@
  * `GET /v1/organizations/:name/members`,
  * `GET /v1/organizations/:name/followers`, and
  * `POST`/`DELETE /v1/organizations/:name/follow`; the public stargazer
- * listing lives under `GET /v1/repos/:organization/:name/stargazers`, and
- * the public profile, follow toggle, and following/follower listings live
- * under `GET /v1/users/:id`, `POST`/`DELETE /v1/users/:id/follow`, and
+ * listing lives under `GET /v1/repos/:organization/:name/stargazers`, the
+ * history reads under `GET /v1/repos/:organization/:name/refs` and
+ * `.../commits`, and the public profile, follow toggle, and
+ * following/follower listings live under `GET /v1/users/:id`,
+ * `POST`/`DELETE /v1/users/:id/follow`, and
  * `GET /v1/users/:id/following`,
  * `GET /v1/users/:id/following/organizations`, and
  * `GET /v1/users/:id/followers`.
@@ -196,6 +198,22 @@ export interface RepositoryStarState {
 
 /** One public stargazer shown on the repository stargazers page. */
 export type RepositoryStargazer = PublicAccount;
+
+/** One advertised ref from `GET /v1/repos/:organization/:name/refs`. */
+export interface RepositoryRef {
+  /** Full Git refname, such as `refs/heads/main` or `refs/tags/v1`. */
+  name: string;
+  /** Commit the ref points at, as 64 lowercase hex digits. */
+  commit: string;
+  createdAtMs: number;
+}
+
+/** One commit in a `GET /v1/repos/:organization/:name/commits` page. */
+export interface RepositoryCommit {
+  /** Commit hash as 64 lowercase hex digits. */
+  id: string;
+  createdAtMs: number;
+}
 
 export const ORGANIZATION_ERROR = {
   badRequest: "bad_request",
