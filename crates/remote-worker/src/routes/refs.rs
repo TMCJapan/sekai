@@ -2,8 +2,8 @@
 //!
 //! A hosted repository owns its refs; a fork copies them while the shared
 //! history keeps the commits and trees once. These tests exercise the
-//! deployed migration against native SQLite (D1's engine) ahead of the sync
-//! handlers.
+//! deployed migration against native SQLite (D1's engine) ahead of the
+//! write/sync handlers; the read handlers live in `history.rs`.
 
 use sqlx::sqlite::SqlitePool;
 use uuid::Uuid;

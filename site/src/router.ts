@@ -11,6 +11,7 @@ import OrganizationSettingsPage from "./routes/organization-settings/index.vue";
 import OrganizationSettingsGeneral from "./routes/organization-settings/general.vue";
 import OrganizationSettingsMembers from "./routes/organization-settings/members.vue";
 import RepositoryPage from "./routes/repository/index.vue";
+import RepositoryCommitsPage from "./routes/repository-commits/index.vue";
 import RepositoryStargazersPage from "./routes/repository-stargazers/index.vue";
 import UserPage from "./routes/user/index.vue";
 import UserFollowsPage from "./routes/user-follows/index.vue";
@@ -84,6 +85,11 @@ export const router = createRouter({
       path: "/:org/:repo/stargazers",
       name: "repository-stargazers",
       component: RepositoryStargazersPage,
+    },
+    {
+      path: "/:org/:repo/commits/:revision(.*)",
+      name: "repository-commits",
+      component: RepositoryCommitsPage,
     },
     { path: "/:pathMatch(.*)*", redirect: { name: "home" } },
   ],
