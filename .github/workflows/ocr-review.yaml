@@ -45,7 +45,7 @@ jobs:
 
     steps:
       - name: Run OpenCodeReview
-        uses: alibaba/open-code-review@d4f568f71d3a9d5c5ec972791b1509e40cd31ad1 # v1.14.4
+        uses: alibaba/open-code-review@90457245bcd4a0af3ad32856c8a4f03051c43e5f # v1.14.9
         env:
           # The npm launcher spawns a detached self-update on every `ocr`
           # invocation; once a newer release exists, its `npm i -g` briefly
@@ -54,7 +54,7 @@ jobs:
           # the installation for this job, so keep self-update off.
           OCR_NO_UPDATE: '1'
         with:
-          ocr_version: '1.14.4'
+          ocr_version: '1.14.9'
           llm_url: ${{ secrets.OCR_LLM_URL }}
           llm_auth_token: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
           llm_model: ${{ vars.OCR_LLM_MODEL }}
