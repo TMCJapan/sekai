@@ -3,7 +3,7 @@ use clap::Parser as _;
 const H1: &str = "0101010101010101010101010101010101010101010101010101010101010101";
 const H2: &str = "0202020202020202020202020202020202020202020202020202020202020202";
 const H3: &str = "0303030303030303030303030303030303030303030303030303030303030303";
-use sekai_app::{Dimension, Rect, Revision};
+use sekai_app::{Dimension, Rect, Ref, RemoteName, Revision};
 use sekai_cli::{
     cli::{
         AuthCommand, BranchArgs, CacheCommand, Cli, Command, ConfigArgs, DiffArgs, InlineSelection,
@@ -1457,6 +1457,117 @@ fn parses_remote_add_and_list() {
             "sekai", "remote", "add", "origin", "foo/bar", "--remote", "ftp://h",
         ],
         vec!["sekai", "remote"],
+    ] {
+        assert!(
+            Cli::try_parse_from(&args).is_err(),
+            "{args:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn parses_fetch() {
+    // Bare `fetch` takes the default remote (`origin`) and every ref.
+    let cli = Cli::try_parse_from(["sekai", "fetch"]).expect("bare fetch parses");
+    let Command::Fetch(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert!(args.remote.is_none());
+    assert_eq!(args.refspecs, []);
+    assert!(!args.all);
+    assert!(!args.prune);
+    assert!(!args.tags);
+    assert!(!args.no_tags);
+    assert!(!args.force);
+    assert!(!args.dry_run);
+    assert!(!args.quiet);
+    assert!(!args.verbose);
+    assert!(!args.progress);
+    assert!(!args.json);
+    assert_eq!(cli.command.name(), "fetch");
+    assert!(!cli.command.output_json());
+
+    // Git's `fetch <repository> <refspec>...` positionals and switches.
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "fetch",
+        "origin",
+        "main",
+        "+feature/nightly:refs/remotes/origin/nightly",
+        "--prune",
+        "--force",
+        "--dry-run",
+        "--verbose",
+        "--json",
+    ])
+    .expect("fetch with refspecs parses");
+    let Command::Fetch(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert_eq!(args.remote.as_ref().map(RemoteName::as_str), Some("origin"));
+    assert_eq!(args.refspecs.len(), 2);
+    assert_eq!(args.refspecs[0].as_str(), "main");
+    assert_eq!(args.refspecs[0].source().as_str(), "main");
+    assert!(args.refspecs[0].destination().is_none());
+    assert!(!args.refspecs[0].force());
+    assert_eq!(
+        args.refspecs[1].as_str(),
+        "+feature/nightly:refs/remotes/origin/nightly"
+    );
+    assert_eq!(args.refspecs[1].source().as_str(), "feature/nightly");
+    assert_eq!(
+        args.refspecs[1].destination().map(Ref::full_name),
+        Some("refs/remotes/origin/nightly".to_owned())
+    );
+    assert!(args.refspecs[1].force());
+    assert!(args.prune);
+    assert!(args.force);
+    assert!(args.dry_run);
+    assert!(args.verbose);
+    assert!(args.json);
+    assert!(cli.command.output_json());
+
+    // `--all` replaces the single remote; tag selection and progress are
+    // independent switches.
+    let cli = Cli::try_parse_from(["sekai", "fetch", "--all", "--tags", "--progress"])
+        .expect("fetch --all parses");
+    let Command::Fetch(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert!(args.all);
+    assert!(args.tags);
+    assert!(args.progress);
+    assert!(args.remote.is_none());
+    assert_eq!(args.refspecs, []);
+
+    let cli = Cli::try_parse_from(["sekai", "fetch", "origin", "-n", "--quiet"])
+        .expect("fetch --no-tags parses");
+    assert!(matches!(
+        &cli.command,
+        Command::Fetch(args) if args.no_tags && args.quiet
+    ));
+
+    for args in [
+        // `--all` excludes one named remote and explicit refspecs.
+        vec!["sekai", "fetch", "--all", "origin"],
+        vec!["sekai", "fetch", "--all", "main"],
+        // Tag selection, output modes, and progress exclude one another.
+        vec!["sekai", "fetch", "--tags", "--no-tags"],
+        vec!["sekai", "fetch", "--quiet", "--verbose"],
+        vec!["sekai", "fetch", "--quiet", "--progress"],
+        vec!["sekai", "fetch", "--quiet", "--json"],
+        vec!["sekai", "fetch", "--progress", "--json"],
+        // The remote and each refspec must satisfy their names' grammar.
+        vec!["sekai", "fetch", "bad name"],
+        vec!["sekai", "fetch", "origin", "main:"],
+        vec!["sekai", "fetch", "origin", ":main"],
+        vec!["sekai", "fetch", "origin", "main:foo:bar"],
+        vec!["sekai", "fetch", "origin", "refs/heads/*"],
+        // Destinations may only update remote-tracking refs.
+        vec!["sekai", "fetch", "origin", "main:main"],
+        vec!["sekai", "fetch", "origin", "main:refs/heads/main"],
+        vec!["sekai", "fetch", "origin", "main:refs/tags/v1"],
+        vec!["sekai", "fetch", "origin", "main:origin/main"],
     ] {
         assert!(
             Cli::try_parse_from(&args).is_err(),

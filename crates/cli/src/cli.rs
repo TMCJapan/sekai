@@ -4,8 +4,8 @@ use crate::style::ColorChoice;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use sekai_app::{
-    Area, ChunkCoord, Dimension, Rect, RefName, RegionKind, RemoteName, Revision, RevisionRange,
-    Scope, ScopeName,
+    Area, ChunkCoord, Dimension, Rect, Ref, RefKind, RefName, RegionKind, RemoteName, Revision,
+    RevisionRange, Scope, ScopeName,
 };
 use sekai_storage_local::config::ConfigKey;
 use sekai_util::{RepoAddress, RepoName};
@@ -162,6 +162,9 @@ pub enum Command {
         #[command(subcommand)]
         action: RemoteCommand,
     },
+    /// Download objects and remote-tracking refs from a remote, leaving
+    /// local refs and the world untouched (like `git fetch`).
+    Fetch(FetchArgs),
     /// Sign in to a sekai remote, or inspect and remove the credential
     /// stored for it.
     Auth {
@@ -189,6 +192,7 @@ impl Command {
             Self::Config(_) => "config",
             Self::Repo { .. } => "repo",
             Self::Remote { .. } => "remote",
+            Self::Fetch(_) => "fetch",
             Self::Auth { .. } => "auth",
         }
     }
@@ -211,6 +215,7 @@ impl Command {
             Self::Config(args) => args.json,
             Self::Repo { action } => action.output_json(),
             Self::Remote { action } => action.output_json(),
+            Self::Fetch(args) => args.json,
             Self::Auth { action } => action.output_json(),
         }
     }
@@ -730,6 +735,135 @@ impl RemoteCommand {
         match self {
             Self::Add { json, .. } | Self::List { json } => *json,
         }
+    }
+}
+
+/// `fetch` arguments, mirroring
+/// `git fetch [<options>] [<repository> [<refspec>...]]`.
+///
+/// Only the subset sekai's repository model can express is adopted:
+/// remotes are registered names, and refs are branches and tags. Git's
+/// remote groups, submodule recursion, shallow or partial history,
+/// pack keeping, and `FETCH_HEAD` flags have no counterpart here.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent Git switches; clap enforces the conflicts"
+)]
+#[derive(Debug, clap::Args)]
+pub struct FetchArgs {
+    /// Remote to fetch from: a name registered with `remote add`.
+    /// Defaults to `origin`.
+    #[arg(value_name = "REMOTE", value_parser = RemoteName::parse)]
+    pub remote: Option<RemoteName>,
+    /// Refs to fetch, `[+]<source>[:<destination>]`; the leading `+`
+    /// forces a non-fast-forward update. A destination must be a
+    /// remote-tracking ref under `refs/remotes/`. Defaults to every ref.
+    #[arg(value_name = "REFSPEC")]
+    pub refspecs: Vec<FetchRefspec>,
+    /// Fetch every registered remote instead of one.
+    #[arg(long, conflicts_with_all = ["remote", "refspecs"])]
+    pub all: bool,
+    /// Delete remote-tracking refs the remote no longer has.
+    #[arg(short = 'p', long)]
+    pub prune: bool,
+    /// Fetch every tag from the remote.
+    #[arg(short = 't', long, conflicts_with = "no_tags")]
+    pub tags: bool,
+    /// Fetch no tags.
+    #[arg(short = 'n', long)]
+    pub no_tags: bool,
+    /// Update remote-tracking refs even when not a fast-forward.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+    /// Report what would be fetched without writing anything.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Suppress per-ref output.
+    #[arg(short = 'q', long, conflicts_with_all = ["verbose", "progress", "json"])]
+    pub quiet: bool,
+    /// Show one line per ref fetched or pruned.
+    #[arg(short = 'v', long)]
+    pub verbose: bool,
+    /// Show a progress bar on stderr. Refused with `--json`, and silent
+    /// without a stderr TTY.
+    #[arg(long, conflicts_with = "json")]
+    pub progress: bool,
+    /// Emit output as JSON instead of human text. See docs/json.md.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// One `fetch` refspec: `[+]<source>[:<destination>]`.
+///
+/// The source is a ref name, short or qualified (`main`, `refs/heads/main`,
+/// `origin/main`). A destination must be a qualified remote-tracking ref
+/// under `refs/remotes/` (`refs/remotes/<remote>/<name>`): `fetch` never
+/// moves local branches or tags. Git's glob patterns, negative refspecs,
+/// and object-ID sources are not adopted; `+` forces the destination update
+/// even when it would not fast-forward.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchRefspec {
+    text: String,
+    source: RefName,
+    destination: Option<Ref>,
+    force: bool,
+}
+
+impl FetchRefspec {
+    /// The refspec as written.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Remote-side ref to fetch.
+    pub const fn source(&self) -> &RefName {
+        &self.source
+    }
+
+    /// Remote-tracking ref to update, when the refspec names one.
+    pub const fn destination(&self) -> Option<&Ref> {
+        self.destination.as_ref()
+    }
+
+    /// Whether a leading `+` forces a non-fast-forward update.
+    pub const fn force(&self) -> bool {
+        self.force
+    }
+}
+
+impl std::str::FromStr for FetchRefspec {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let (force, rest) = raw
+            .strip_prefix('+')
+            .map_or((false, raw), |rest| (true, rest));
+        let (source, destination) = match rest.split_once(':') {
+            Some((source, destination)) => (source, Some(destination)),
+            None => (rest, None),
+        };
+        let source = RefName::parse(source)
+            .map_err(|err| format!("invalid refspec {raw:?} source: {err}"))?;
+        let destination = destination
+            .map(|destination| {
+                let parsed = Ref::from_full(destination)
+                    .map_err(|err| format!("invalid refspec {raw:?} destination: {err}"))?;
+                if parsed.kind == RefKind::Remote {
+                    Ok(parsed)
+                } else {
+                    Err(format!(
+                        "invalid refspec {raw:?} destination: must be a remote-tracking ref \
+                         under refs/remotes/"
+                    ))
+                }
+            })
+            .transpose()?;
+        Ok(Self {
+            text: raw.to_owned(),
+            source,
+            destination,
+            force,
+        })
     }
 }
 
