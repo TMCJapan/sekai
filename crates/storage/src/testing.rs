@@ -945,6 +945,11 @@ mod tests {
         assert_eq!(block_on(meta.head()), Ok(on("dev")));
         assert_eq!(block_on(meta.lookup_ref(&branch("fresh"))), Ok(None));
 
+        // A detached HEAD switches too.
+        meta.with_head(Head::Detached(next));
+        block_on(meta.switch_head(&Head::Detached(next), &dev, root)).unwrap();
+        assert_eq!(block_on(meta.head()), Ok(on("dev")));
+
         let mut nowhere = MemMeta::default();
         assert_eq!(
             block_on(nowhere.switch_head(&on("main"), &dev, root)),
