@@ -1,6 +1,6 @@
 //! Report rendering shared by the commands that rebuild world files.
 
-use sekai_app::{CheckoutReport, CheckoutTimings};
+use sekai_app::{RebuildReport, RebuildTimings};
 use serde::Serialize;
 
 use crate::style::Styler;
@@ -29,8 +29,8 @@ struct RebuildPhases {
 }
 
 pub(crate) fn rebuild_payload(
-    report: &CheckoutReport,
-    timings: &CheckoutTimings,
+    report: &RebuildReport,
+    timings: &RebuildTimings,
     timing: bool,
 ) -> RebuildPayload {
     RebuildPayload {
@@ -48,7 +48,7 @@ pub(crate) fn rebuild_payload(
     }
 }
 
-pub(crate) fn print_rebuild_timing_table(timings: &CheckoutTimings, style: Styler) {
+pub(crate) fn print_rebuild_timing_table(timings: &RebuildTimings, style: Styler) {
     println!(
         "{}",
         style.dim(&format!(
@@ -68,12 +68,12 @@ mod tests {
 
     #[test]
     fn renders_rebuild_payload() {
-        let report = CheckoutReport {
+        let report = RebuildReport {
             files_written: 2,
             files_deleted: 1,
             chunks_restored: 40,
         };
-        let timings = CheckoutTimings {
+        let timings = RebuildTimings {
             total: Duration::from_millis(90),
             plan: Duration::from_millis(9),
             discover: Duration::from_millis(8),

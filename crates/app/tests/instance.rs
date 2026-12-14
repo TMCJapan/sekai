@@ -83,7 +83,7 @@ async fn open_and_init_take_path_like_locations() {
 /// commits and checks out the same world through the same flows.
 #[tokio::test]
 async fn the_flows_run_over_a_custom_runner() {
-    use sekai_app::{CheckoutOptions, CommitOptions, Scope, SekaiInstance};
+    use sekai_app::{CommitOptions, RebuildOptions, Scope, SekaiInstance};
     use sekai_platform::thread::{Sequential, ThreadRunner};
 
     let (root, _guard) = tempdir("custom-runner");
@@ -115,7 +115,7 @@ async fn the_flows_run_over_a_custom_runner() {
     std::fs::remove_file(&region).unwrap();
     let (checked_out, _) = instance
         .world_mut(&mut world)
-        .checkout(report.commit, CheckoutOptions::default(), Scope::World, &())
+        .checkout(report.commit, RebuildOptions::default(), Scope::World, &())
         .await
         .unwrap();
     assert_eq!(checked_out.files_written, 1);

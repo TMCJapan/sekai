@@ -20,7 +20,7 @@ use crate::error::AppError;
 use crate::instance::WorldHandleMut;
 use crate::progress::BuildProgress;
 use crate::rebuild::{
-    CheckoutOptions, CheckoutReport, CheckoutTimings, MissingBlobPolicy, MissingFilePolicy,
+    MissingBlobPolicy, MissingFilePolicy, RebuildOptions, RebuildReport, RebuildTimings,
 };
 
 /// Restore policy.
@@ -46,7 +46,7 @@ where
     W::Error: Send + Sync + 'static,
 {
     /// Restore the selected portion of the bound world from a source commit,
-    /// returning the checkout report and per-phase timings of the run.
+    /// returning the rebuild report and per-phase timings of the run.
     ///
     /// `source` defaults to HEAD's commit when `None` - git restore
     /// restores from the index, and sekai has no index, so HEAD is the
@@ -67,7 +67,7 @@ where
         scope: Scope,
         options: RestoreOptions,
         progress_builder: &impl BuildProgress,
-    ) -> Result<(CheckoutReport, CheckoutTimings), AppError> {
+    ) -> Result<(RebuildReport, RebuildTimings), AppError> {
         let commit = match source {
             Some(revision) => self.instance.resolve_revision(revision).await?,
             None => self
@@ -76,14 +76,14 @@ where
                 .await?
                 .ok_or(AppError::NoCommits)?,
         };
-        let checkout = CheckoutOptions {
+        let rebuild_options = RebuildOptions {
             keep_post_commit_files: options.overlay,
             keep_post_commit_chunks: false,
             keep_tombstoned_chunks: false,
             on_missing_blob: options.on_missing_blob,
             on_missing_file: options.on_missing_file,
         };
-        self.checkout(commit, checkout, scope, progress_builder)
+        self.checkout(commit, rebuild_options, scope, progress_builder)
             .await
     }
 }

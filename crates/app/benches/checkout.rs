@@ -28,7 +28,7 @@ fn benches(c: &mut Criterion) {
         b.iter(|| {
             rt.block_on(instance.world_mut(&mut world).checkout(
                 commits[0].id,
-                sekai_app::CheckoutOptions::default(),
+                sekai_app::RebuildOptions::default(),
                 Scope::World,
                 &(),
             ))
@@ -57,7 +57,7 @@ fn benches(c: &mut Criterion) {
         b.iter(|| {
             rt.block_on(instance.world_mut(&mut world).checkout(
                 commits[0].id,
-                sekai_app::CheckoutOptions::default(),
+                sekai_app::RebuildOptions::default(),
                 Scope::World,
                 &(),
             ))

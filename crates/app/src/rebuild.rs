@@ -1,17 +1,17 @@
 //! World rebuilds: resolve a commit's restore set, then rebuild world
 //! files from it. Checkout and restore are entries over this one engine.
 //!
-//! Rationale: [`plan_checkout`] resolves the restore set (which blobs each
+//! Rationale: [`plan_rebuild`] resolves the restore set (which blobs each
 //! region file needs) straight from the store traits; what only this layer
 //! can own is the mechanics beyond them: world-layout discovery, path
 //! derivation, and the atomic MCA rewrite itself. Region files are rebuilt
 //! wholesale from CAS blobs (never patched). Under the default
-//! [`CheckoutOptions`] on-disk chunks unknown to the commit (created
+//! [`RebuildOptions`] on-disk chunks unknown to the commit (created
 //! later) vanish along with post-commit regions, regions absent from the
 //! snapshot delete their file instead of leaving a header-only shell, and a
 //! blob missing from CAS aborts loudly: that is corruption, and writing a
 //! partial world would be worse than writing none. Keep-policies in
-//! [`CheckoutOptions`] relax each of those strict behaviors explicitly.
+//! [`RebuildOptions`] relax each of those strict behaviors explicitly.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
@@ -30,9 +30,9 @@ use crate::progress::{BuildProgress, Progress};
 use crate::regions::discover_regions;
 use crate::workers::worker_error;
 
-/// Outcome of one checkout run.
+/// Outcome of one rebuild run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CheckoutReport {
+pub struct RebuildReport {
     /// Region files rewritten.
     pub files_written: usize,
     /// Region files deleted (absent from the commit's snapshot).
@@ -43,17 +43,17 @@ pub struct CheckoutReport {
 
 /// Resolved restore set for one commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckoutPlan {
+pub struct RebuildPlan {
     /// Commit creation time (unix millis, informational only).
     pub created_at_ms: u64,
     /// Present rows grouped by region. A region absent here has no chunks at
-    /// the commit: checkout deletes its file unless a keep-policy applies.
+    /// the commit: the rebuild deletes its file unless a keep-policy applies.
     pub groups: BTreeMap<RegionKey, Vec<(ChunkCoord, ChunkHash)>>,
 }
 
-/// Failures while resolving a checkout plan.
+/// Failures while resolving a rebuild plan.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CheckoutError<M> {
+pub enum RebuildError<M> {
     /// Metadata backend failure.
     #[error("commit metadata failed")]
     Meta(M),
@@ -66,16 +66,16 @@ pub enum CheckoutError<M> {
 }
 
 /// Resolve present commit rows grouped by region.
-async fn plan_checkout<M: MetaStore>(
+async fn plan_rebuild<M: MetaStore>(
     meta: &M,
     commit: CommitId,
-) -> Result<CheckoutPlan, CheckoutError<M::Error>> {
+) -> Result<RebuildPlan, RebuildError<M::Error>> {
     let created_at_ms = meta
         .lookup_commit(commit)
         .await
-        .map_err(CheckoutError::Meta)?
+        .map_err(RebuildError::Meta)?
         .map(|c| c.created_at_ms)
-        .ok_or(CheckoutError::UnknownCommit { id: commit })?;
+        .ok_or(RebuildError::UnknownCommit { id: commit })?;
     let mut groups: BTreeMap<RegionKey, Vec<(ChunkCoord, ChunkHash)>> = BTreeMap::new();
     meta.visit_commit_chunks(commit, |entry| {
         if let Some(blob) = entry.blob {
@@ -87,19 +87,19 @@ async fn plan_checkout<M: MetaStore>(
         true
     })
     .await
-    .map_err(CheckoutError::Meta)?;
-    Ok(CheckoutPlan {
+    .map_err(RebuildError::Meta)?;
+    Ok(RebuildPlan {
         created_at_ms,
         groups,
     })
 }
 
-/// Per-phase timings for checkout execution.
+/// Per-phase timings for rebuild execution.
 #[derive(Debug, Clone, Default)]
-pub struct CheckoutTimings {
+pub struct RebuildTimings {
     /// Wall-clock total.
     pub total: Duration,
-    /// Checkout plan resolution from metadata.
+    /// Rebuild plan resolution from metadata.
     pub plan: Duration,
     /// Region discovery.
     pub discover: Duration,
@@ -131,13 +131,13 @@ pub enum MissingFilePolicy {
     Error,
 }
 
-/// Checkout restore policy.
+/// Rebuild policy.
 ///
 /// `Default` is strict: commit-unknown files are deleted, tombstoned
 /// chunks vanish, missing blobs abort, and missing files resolve
 /// sibling-first. The rebuild fan-out follows the instance's runner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CheckoutOptions {
+pub struct RebuildOptions {
     /// Keep region files unknown to the commit instead of deleting them.
     pub keep_post_commit_files: bool,
     /// Keep live bytes for chunks unknown to the commit (created
@@ -176,10 +176,10 @@ where
     pub async fn checkout(
         &mut self,
         commit: CommitId,
-        options: CheckoutOptions,
+        options: RebuildOptions,
         scope: Scope,
         progress_builder: &impl BuildProgress,
-    ) -> Result<(CheckoutReport, CheckoutTimings), AppError> {
+    ) -> Result<(RebuildReport, RebuildTimings), AppError> {
         let guard = WorldGuard::acquire(self.world, WorldLockMode::Exclusive)?;
         self.rebuild(&guard, commit, options, scope, progress_builder)
             .await
@@ -194,10 +194,10 @@ where
         &self,
         guard: &Arc<WorldGuard<W::Lock>>,
         commit: CommitId,
-        options: CheckoutOptions,
+        options: RebuildOptions,
         scope: Scope,
         progress_builder: &impl BuildProgress,
-    ) -> Result<(CheckoutReport, CheckoutTimings), AppError> {
+    ) -> Result<(RebuildReport, RebuildTimings), AppError> {
         let runner = &self.instance.runner;
         let time = &self.instance.time;
         let store = &self.instance.store;
@@ -206,9 +206,9 @@ where
 
         let plan_started = time.timer();
         // The commit's creation time stamps every rebuilt file.
-        let plan = plan_checkout(store.meta(), commit)
+        let plan = plan_rebuild(store.meta(), commit)
             .await
-            .map_err(AppError::Checkout)?;
+            .map_err(AppError::Rebuild)?;
         let plan_dt = plan_started.stop();
 
         let timestamp = u32::try_from(plan.created_at_ms / 1000).unwrap_or(u32::MAX);
@@ -247,7 +247,7 @@ where
         .await?;
         let files_dt = files_started.stop();
 
-        let timings = CheckoutTimings {
+        let timings = RebuildTimings {
             total: total_started.stop(),
             plan: plan_dt,
             discover: discover_dt,
@@ -270,12 +270,12 @@ enum FileJob<R: RegionFile> {
 
 /// Decide what every region file needs, without touching the disk: present
 /// rows are rebuilt from CAS blobs, absent and post-commit files are
-/// deleted unless kept by [`CheckoutOptions`]. Files left alone get no job.
+/// deleted unless kept by [`RebuildOptions`]. Files left alone get no job.
 fn plan_files<T: WorldTree>(
     mut groups: BTreeMap<RegionKey, Vec<(ChunkCoord, ChunkHash)>>,
     discovered: &BTreeMap<RegionKey, T::Region>,
     world: &T,
-    options: CheckoutOptions,
+    options: RebuildOptions,
 ) -> Result<Vec<FileJob<T::Region>>, AppError>
 where
     T::Error: Send + Sync + 'static,
@@ -296,7 +296,7 @@ fn plan_file<T: WorldTree>(
     rows: Option<Vec<(ChunkCoord, ChunkHash)>>,
     discovered: &BTreeMap<RegionKey, T::Region>,
     world: &T,
-    options: CheckoutOptions,
+    options: RebuildOptions,
 ) -> Result<Option<FileJob<T::Region>>, AppError>
 where
     T::Error: Send + Sync + 'static,
@@ -312,7 +312,7 @@ where
         // No present rows: the region is absent from the snapshot, whether
         // fully tombstoned at the commit or created afterwards. Absence is
         // the tombstone, so the two cannot be distinguished; either
-        // keep-policy preserves the live file, strict checkout deletes it.
+        // keep-policy preserves the live file, a strict rebuild deletes it.
         let keep = options.keep_tombstoned_chunks || options.keep_post_commit_files;
         if keep {
             Ok(None)
@@ -337,17 +337,17 @@ async fn run_files<W: WorldTree, C>(
     jobs: Vec<FileJob<W::Region>>,
     cas: &C,
     runner: &impl ThreadRunner,
-    options: CheckoutOptions,
+    options: RebuildOptions,
     timestamp: u32,
     guard: &Arc<WorldGuard<W::Lock>>,
     progress_builder: &impl BuildProgress,
-) -> Result<CheckoutReport, AppError>
+) -> Result<RebuildReport, AppError>
 where
     C: sekai_storage::BlobStore<Error = StorageError>,
     W::Error: Send + Sync + 'static,
 {
     let mut progress = progress_builder.build_progress(jobs.len());
-    let mut report = CheckoutReport {
+    let mut report = RebuildReport {
         files_written: 0,
         files_deleted: 0,
         chunks_restored: 0,
@@ -393,7 +393,7 @@ where
 async fn prepare_file<W: WorldTree, C>(
     job: FileJob<W::Region>,
     cas: &C,
-    options: CheckoutOptions,
+    options: RebuildOptions,
 ) -> Result<WriteJob<W::Region>, AppError>
 where
     C: sekai_storage::BlobStore<Error = StorageError>,
@@ -418,7 +418,7 @@ where
 }
 
 /// Fold one finished write into the report.
-const fn count_outcome(outcome: Outcome, report: &mut CheckoutReport) {
+const fn count_outcome(outcome: Outcome, report: &mut RebuildReport) {
     match outcome {
         Outcome::Written { chunks } => {
             report.files_written += 1;
@@ -441,11 +441,11 @@ enum WriteJob<R: RegionFile> {
 }
 
 /// Carry out one file's write on a runner thread holding a share of the
-/// world lock until it ends (ADR-0022): an abandoned checkout cannot free
+/// world lock until it ends (ADR-0022): an abandoned rebuild cannot free
 /// the world while a file is still being written.
 fn write_file<W: WorldTree>(
     job: WriteJob<W::Region>,
-    options: CheckoutOptions,
+    options: RebuildOptions,
     timestamp: u32,
 ) -> Result<Outcome, AppError>
 where
@@ -520,7 +520,7 @@ fn merge_live_chunks<W: WorldTree>(
     region: &W::Region,
     key: RegionKey,
     restored: &BTreeSet<(i32, i32)>,
-    options: CheckoutOptions,
+    options: RebuildOptions,
     builder: &mut sekai_anvil::RegionBuilder,
 ) -> Result<(), AppError>
 where
@@ -613,7 +613,7 @@ mod tests {
         .unwrap()
         .id;
 
-        let plan = block_on(plan_checkout(&meta, id)).unwrap();
+        let plan = block_on(plan_rebuild(&meta, id)).unwrap();
         assert_eq!(plan.created_at_ms, 1_000);
         assert_eq!(plan.groups.len(), 1);
         let rows = &plan.groups[&RegionKey::new(OVER, REGION, 0, 0)];
@@ -630,8 +630,8 @@ mod tests {
     fn unknown_commit_is_an_error() {
         let meta = MemMeta::default();
         assert_eq!(
-            block_on(plan_checkout(&meta, CommitId([7; 32]))),
-            Err(CheckoutError::UnknownCommit {
+            block_on(plan_rebuild(&meta, CommitId([7; 32]))),
+            Err(RebuildError::UnknownCommit {
                 id: CommitId([7; 32])
             })
         );

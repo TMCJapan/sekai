@@ -93,7 +93,7 @@ any exception in the PR body.
   `BlobStore`/`MetaStore`/`CacheStore` traits (RPITIT), the canonical
   snapshot-tree codec, and the generic tree/graph algorithms over the
   traits. `app` owns the store-touching orchestration (`plan_commit`,
-  `record_commit`, `plan_checkout`) and composes `core` policy with the
+  `record_commit`, `plan_rebuild`) and composes `core` policy with the
   `anvil` codec for payload digests and diffs. Pluggability lives
   at the storage traits (implemented by backend crates) and at the `world`
   observation boundary - not at `RegionReader`/`Normalizer`-style traits.

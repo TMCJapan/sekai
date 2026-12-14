@@ -21,8 +21,8 @@ pub struct CheckoutFlags {
     pub jobs: usize,
 }
 
-const fn map_options(flags: &CheckoutFlags) -> sekai_app::CheckoutOptions {
-    sekai_app::CheckoutOptions {
+const fn map_options(flags: &CheckoutFlags) -> sekai_app::RebuildOptions {
+    sekai_app::RebuildOptions {
         keep_post_commit_files: flags.keep_post_commit_files,
         keep_post_commit_chunks: flags.keep_post_commit_chunks,
         keep_tombstoned_chunks: flags.keep_tombstoned_chunks,
@@ -144,7 +144,7 @@ mod tests {
             on_missing_file: OnMissingFile::SiblingFirst,
             jobs: 0,
         };
-        assert_eq!(map_options(&strict), sekai_app::CheckoutOptions::default());
+        assert_eq!(map_options(&strict), sekai_app::RebuildOptions::default());
 
         let lenient = CheckoutFlags {
             keep_post_commit_files: true,
@@ -156,7 +156,7 @@ mod tests {
         };
         assert_eq!(
             map_options(&lenient),
-            sekai_app::CheckoutOptions {
+            sekai_app::RebuildOptions {
                 keep_post_commit_files: true,
                 keep_post_commit_chunks: true,
                 keep_tombstoned_chunks: true,

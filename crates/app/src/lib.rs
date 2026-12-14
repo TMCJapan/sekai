@@ -55,8 +55,8 @@ pub use error::{AppError, Lookup, NameKind, RefOperation};
 pub use instance::SekaiInstance;
 pub use progress::{BuildProgress, Progress};
 pub use rebuild::{
-    CheckoutError, CheckoutOptions, CheckoutReport, CheckoutTimings, MissingBlobPolicy,
-    MissingFilePolicy,
+    MissingBlobPolicy, MissingFilePolicy, RebuildError, RebuildOptions, RebuildReport,
+    RebuildTimings,
 };
 pub use refs::{ListedBranch, RenamedBranch};
 pub use restore::RestoreOptions;
