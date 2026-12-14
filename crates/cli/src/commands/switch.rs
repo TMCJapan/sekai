@@ -4,7 +4,7 @@
 //! whole-world checkout of the branch followed by the HEAD move.
 
 use anyhow::Context as _;
-use sekai_app::{RebuildReport, RebuildTimings, Ref, RefName, SwitchOutcome};
+use sekai_app::{AppError, RebuildReport, RebuildTimings, Ref, RefName, SwitchOutcome};
 use sekai_storage_local::LocalStore;
 use sekai_world_local::HostWorldTree;
 use serde::Serialize;
@@ -116,6 +116,18 @@ fn switch_payload(branch: &RefName, outcome: &SwitchOutcome, timing: bool) -> Sw
     }
 }
 
+/// Advice after a rebuild whose HEAD move the store refused: the world
+/// now holds the branch while HEAD does not, so committing would record
+/// it on HEAD's branch.
+pub(super) fn hint(err: &AppError) -> Option<String> {
+    let AppError::SwitchIncomplete { branch, .. } = err else {
+        return None;
+    };
+    Some(format!(
+        "The world now holds branch '{branch}'; before committing, rebuild it from HEAD with 'sekai checkout <world> HEAD', or retry the switch"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +171,20 @@ mod tests {
             serde_json::to_string(&switch_payload(&dev, &unborn, true)).unwrap(),
             r#"{"branch":"refs/heads/dev","commit":null,"switched":false,"files_written":0,"files_deleted":0,"chunks_restored":0}"#
         );
+    }
+
+    #[test]
+    fn hints_at_a_way_out_only_for_an_incomplete_switch() {
+        let incomplete = AppError::SwitchIncomplete {
+            branch: "dev".to_owned(),
+            source: sekai_storage::StorageError::HeadMoved,
+        };
+        assert_eq!(
+            hint(&incomplete).as_deref(),
+            Some(
+                "The world now holds branch 'dev'; before committing, rebuild it from HEAD with 'sekai checkout <world> HEAD', or retry the switch"
+            )
+        );
+        assert_eq!(hint(&AppError::NoCommits), None);
     }
 }
