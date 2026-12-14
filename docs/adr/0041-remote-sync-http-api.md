@@ -278,7 +278,7 @@ client/server around it is std + tokio.
 
 | Command                          | Meaning                                                                 |
 | -------------------------------- | ----------------------------------------------------------------------- |
-| `sekai remote add/remove/list/set-url` | manage remotes in repository-local `config.toml`                  |
+| `sekai remote add/remove/list/set-url` | manage remotes (ADR-0051: metadata schema)                       |
 | `sekai clone <url> [<dir>]`      | init + fetch all refs + record `origin` + activate the remote's active ref + checkout its tip (`--no-checkout` skips the checkout) |
 | `sekai fetch [<remote>]`         | objects + remote-tracking refs only                                     |
 | `sekai pull [<remote>]`          | fetch + fast-forward the active ref; diverged histories fail loudly (no merge policy, ADR-0027); the world is untouched - checkout stays explicit |
@@ -290,6 +290,8 @@ metadata schema and never synced - git keeps remotes in config, not the
 object database, and the schema holds source-of-truth history only.
 Scopes, the cache keyspace, and the local record sequence never sync
 either: filters and derived state are repository-local.
+(Superseded: ADR-0051 stores implemented remotes in the metadata schema
+so `remote add` shares the store's transactional write path.)
 
 ### Placement
 
