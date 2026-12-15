@@ -1,0 +1,563 @@
+//! Local HTTP remote client for Sekai.
+//!
+//! `LocalRemoteClient` owns the transport details - base URL, repository
+//! address, credentials, HTTP connection - and implements the backend-neutral
+//! [`RemoteClient`] boundary from `sekai-remote-client`. A caller initializes
+//! one client per remote operation and hands it to `sekai-app` through the
+//! trait.
+
+mod wire;
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use reqwest::Url;
+use sekai_credential_local::Credential;
+use sekai_remote_client::{
+    RemoteClient, RemoteError, RemoteObject, RemoteRef, RepoRecord, RepoSummary,
+};
+use sekai_util::{CommitId, Remote, RepoAddress, RepoName};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// HTTP client for the remote API. reqwest's `rustls-no-provider`
+/// feature leaves the crypto provider to the binary (ADR-0042): install
+/// ring's once per process; a repeated install is a no-op.
+///
+/// ring's provider constructor is deprecated because ring lacks
+/// post-quantum key exchange; ring stays because `aws-lc-rs` needs cmake
+/// on every release target.
+#[expect(deprecated, reason = "ring is kept for cc-only builds; see ADR-0042")]
+pub fn http_client() -> Result<reqwest::Client, RemoteError> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|err| RemoteError::Local {
+            message: format!("failed to build the HTTP client: {err}"),
+        })
+}
+
+/// Canonical base URI stored for a remote.
+///
+/// The normalized origin plus the path without trailing slashes. Query and
+/// fragment never identify a server base, and every spelling of one base
+/// stores the same string.
+pub fn canonical_base_uri(remote: &Url) -> String {
+    let mut base = remote.origin().ascii_serialization();
+    base.push_str(remote.path().trim_end_matches('/'));
+    base
+}
+
+/// An endpoint under the remote's base URL. A trailing slash keeps `join`
+/// from dropping the base's last path segment, so a reverse-proxied base
+/// like `http://host/sekai` works too.
+pub fn endpoint(base: &Url, path: &str) -> Result<Url, RemoteError> {
+    let mut base = base.clone();
+    if !base.path().ends_with('/') {
+        base.set_path(&format!("{}/", base.path()));
+    }
+    base.join(path).map_err(|err| RemoteError::InvalidBaseUri {
+        message: err.to_string(),
+    })
+}
+
+fn format_time_ms(created_at_ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(created_at_ms).map_or_else(
+        |_| format!("{created_at_ms}ms"),
+        |time| time.display_with_offset(jiff::tz::Offset::UTC).to_string(),
+    )
+}
+
+fn now_unix_ms() -> Result<i64, RemoteError> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| RemoteError::Local {
+            message: String::from("the system clock is unreadable"),
+        })?;
+    i64::try_from(elapsed.as_millis()).map_err(|_| RemoteError::Local {
+        message: String::from("the system clock is out of range"),
+    })
+}
+
+fn authorize_optional(
+    request: reqwest::RequestBuilder,
+    credential: Option<&Credential>,
+) -> Result<reqwest::RequestBuilder, RemoteError> {
+    let Some(credential) = credential else {
+        return Ok(request);
+    };
+    let now_ms = now_unix_ms()?;
+    if credential.expires_at_ms > now_ms {
+        Ok(request.bearer_auth(&credential.token))
+    } else {
+        Ok(request)
+    }
+}
+
+fn authorize_required(
+    request: reqwest::RequestBuilder,
+    credential: Option<&Credential>,
+    base: &Url,
+) -> Result<reqwest::RequestBuilder, RemoteError> {
+    let remote = sekai_credential_local::remote_key(base);
+    let Some(credential) = credential else {
+        return Err(RemoteError::NotLoggedIn { remote });
+    };
+    let now_ms = now_unix_ms()?;
+    if credential.expires_at_ms <= now_ms {
+        return Err(RemoteError::ExpiredCredential {
+            remote,
+            expires_at: format_time_ms(credential.expires_at_ms),
+        });
+    }
+    Ok(request.bearer_auth(&credential.token))
+}
+
+/// HTTP-backed client for one sekai remote.
+///
+/// A repository-scoped client carries the base URI, repository address, and
+/// optional credential together so callers such as `sekai-app` only see the
+/// [`RemoteClient`] trait. Server-scoped commands (`repo create`, `repo
+/// list`) construct the same client without a repository.
+#[derive(Debug, Clone)]
+pub struct LocalRemoteClient {
+    base: Url,
+    repo: Option<RepoAddress>,
+    credential: Option<Credential>,
+    http: reqwest::Client,
+}
+
+impl LocalRemoteClient {
+    /// Initialize a repository-scoped client from its parts.
+    pub fn new(
+        base_uri: impl AsRef<str>,
+        repo: RepoAddress,
+        credential: Option<Credential>,
+    ) -> Result<Self, RemoteError> {
+        Self::with_repo(Some(repo), base_uri.as_ref(), credential)
+    }
+
+    /// Initialize a repository-scoped client from a stored remote record.
+    pub fn from_remote(
+        remote: &Remote,
+        credential: Option<Credential>,
+    ) -> Result<Self, RemoteError> {
+        Self::new(&remote.base_uri, remote.repo.clone(), credential)
+    }
+
+    /// Initialize a server-scoped client for repository management commands.
+    pub fn server(
+        base_uri: impl AsRef<str>,
+        credential: Option<Credential>,
+    ) -> Result<Self, RemoteError> {
+        Self::with_repo(None, base_uri.as_ref(), credential)
+    }
+
+    fn with_repo(
+        repo: Option<RepoAddress>,
+        base_uri: &str,
+        credential: Option<Credential>,
+    ) -> Result<Self, RemoteError> {
+        let parsed = Url::parse(base_uri).map_err(|err| RemoteError::InvalidBaseUri {
+            message: format!("invalid remote URL {base_uri:?}: {err}"),
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(RemoteError::InvalidBaseUri {
+                message: format!("remote URL {base_uri:?} must be http or https"),
+            });
+        }
+        let canonical = canonical_base_uri(&parsed);
+        let base = Url::parse(&canonical).map_err(|err| RemoteError::InvalidBaseUri {
+            message: err.to_string(),
+        })?;
+        Ok(Self {
+            base,
+            repo,
+            credential,
+            http: http_client()?,
+        })
+    }
+
+    /// Canonical base URI this client targets.
+    pub fn base_uri(&self) -> String {
+        canonical_base_uri(&self.base)
+    }
+
+    /// Repository this client is scoped to, when any.
+    pub const fn repo(&self) -> Option<&RepoAddress> {
+        self.repo.as_ref()
+    }
+
+    fn repository_path(&self) -> Result<String, RemoteError> {
+        let repo = self.repo.as_ref().ok_or(RemoteError::MissingRepository)?;
+        Ok(format!("v1/repos/{repo}"))
+    }
+
+    fn repository_display(&self) -> Result<(String, String), RemoteError> {
+        let repository_path = self.repository_path()?;
+        let display = format!(
+            "{}/{}",
+            self.base_uri().trim_end_matches('/'),
+            repository_path
+        );
+        Ok((repository_path, display))
+    }
+}
+
+impl RemoteClient for LocalRemoteClient {
+    async fn list_refs(&self) -> Result<Vec<RemoteRef>, RemoteError> {
+        let (repository_path, display_url) = self.repository_display()?;
+        let info_url = endpoint(&self.base, &format!("{repository_path}/info/refs"))?;
+        let operation = format!("fetch from {display_url}");
+        let request = self
+            .http
+            .get(info_url)
+            .header(reqwest::header::ACCEPT, "application/json");
+        let request = authorize_optional(request, self.credential.as_ref())?;
+        let response = request
+            .send()
+            .await
+            .map_err(|err| RemoteError::Unreachable {
+                operation: operation.clone(),
+                target: display_url.clone(),
+                detail: err.to_string(),
+            })?;
+        let advertisement: wire::Advertisement = response_json(response, &operation).await?;
+        wire::parse_advertisement(advertisement).map_err(|message| RemoteError::Protocol {
+            operation: operation.clone(),
+            message: format!("got an invalid advertisement: {message}"),
+        })
+    }
+
+    async fn get_commits(
+        &self,
+        want: &[CommitId],
+        have: &[CommitId],
+    ) -> Result<Vec<RemoteObject>, RemoteError> {
+        let (repository_path, display_url) = self.repository_display()?;
+        let fetch_url = endpoint(&self.base, &format!("{repository_path}/fetch"))?;
+        let operation = format!("fetch from {display_url}");
+        let request = FetchRequest {
+            want: want.iter().map(ToString::to_string).collect(),
+            have: have.iter().map(ToString::to_string).collect(),
+        };
+        let request = self
+            .http
+            .post(fetch_url)
+            .header(reqwest::header::ACCEPT, "application/octet-stream")
+            .json(&request);
+        let request = authorize_optional(request, self.credential.as_ref())?;
+        let response = request
+            .send()
+            .await
+            .map_err(|err| RemoteError::Unreachable {
+                operation: operation.clone(),
+                target: display_url.clone(),
+                detail: err.to_string(),
+            })?;
+        let body = response_bytes(response, &operation).await?;
+        wire::decode_stream(&body).map_err(|message| RemoteError::Protocol {
+            operation: operation.clone(),
+            message,
+        })
+    }
+
+    async fn create_repo(
+        &self,
+        address: &RepoAddress,
+        description: Option<&str>,
+    ) -> Result<RepoRecord, RemoteError> {
+        let operation = format!("repo create of {address}");
+        let url = endpoint(&self.base, "v1/repos")?;
+        let body = CreateRepoRequest {
+            organization: address.organization().as_str(),
+            name: address.name().as_str(),
+            description,
+        };
+        let request = self.http.post(url).json(&body);
+        let request = authorize_required(request, self.credential.as_ref(), &self.base)?;
+        let response = request
+            .send()
+            .await
+            .map_err(|err| RemoteError::Unreachable {
+                operation: operation.clone(),
+                target: self.base_uri(),
+                detail: err.to_string(),
+            })?;
+        let record: RepoRecordJson = response_json(response, &operation).await?;
+        Ok(RepoRecord {
+            organization: record.organization,
+            name: record.name,
+            description: record.description,
+            created: record.created,
+        })
+    }
+
+    async fn list_repos(
+        &self,
+        organization: Option<&RepoName>,
+        limit: usize,
+    ) -> Result<Vec<RepoSummary>, RemoteError> {
+        let base_display = self.base_uri();
+        let operation = format!("repo list from {base_display}");
+        let mut url = endpoint(&self.base, "v1/repos")?;
+        if let Some(organization) = organization {
+            url.query_pairs_mut()
+                .append_pair("organization", organization.as_str());
+        }
+        let response = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| RemoteError::Unreachable {
+                operation: operation.clone(),
+                target: base_display.clone(),
+                detail: err.to_string(),
+            })?;
+        let records: Vec<RepoSummaryJson> = response_json(response, &operation).await?;
+        let mut summaries: Vec<RepoSummary> = records
+            .into_iter()
+            .map(|record| RepoSummary {
+                organization: record.organization,
+                name: record.name,
+                description: record.description,
+            })
+            .collect();
+        if limit > 0 {
+            summaries.truncate(limit);
+        }
+        Ok(summaries)
+    }
+}
+
+/// Decode a successful response body, or turn the remote's error body
+/// into the client's error surface.
+async fn response_json<T: DeserializeOwned>(
+    response: reqwest::Response,
+    operation: &str,
+) -> Result<T, RemoteError> {
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(http_error(operation, status.as_u16(), &body));
+    }
+    response.json().await.map_err(|err| RemoteError::Protocol {
+        operation: operation.to_owned(),
+        message: format!("got an unreadable response: {err}"),
+    })
+}
+
+async fn response_bytes(
+    response: reqwest::Response,
+    operation: &str,
+) -> Result<Vec<u8>, RemoteError> {
+    let status = response.status();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|err| RemoteError::Protocol {
+            operation: operation.to_owned(),
+            message: format!("got an unreadable response: {err}"),
+        })?;
+    if !status.is_success() {
+        let text = String::from_utf8_lossy(&body);
+        return Err(http_error(operation, status.as_u16(), &text));
+    }
+    Ok(body.to_vec())
+}
+
+fn http_error(operation: &str, status: u16, body: &str) -> RemoteError {
+    match serde_json::from_str::<RemoteErrorBody>(body) {
+        Ok(err) => RemoteError::Http {
+            operation: operation.to_owned(),
+            status,
+            code: Some(err.code),
+            message: err.message,
+        },
+        Err(_) => RemoteError::Http {
+            operation: operation.to_owned(),
+            status,
+            code: None,
+            message: body.to_owned(),
+        },
+    }
+}
+
+/// `POST /v1/repos` request body (ADR-0042). An absent description is
+/// omitted, not sent as null.
+#[derive(Serialize)]
+struct CreateRepoRequest<'a> {
+    organization: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+}
+
+/// `POST {base}/fetch` body.
+#[derive(Serialize)]
+struct FetchRequest {
+    want: Vec<String>,
+    have: Vec<String>,
+}
+
+/// The repository record the remote reports.
+#[derive(Deserialize)]
+struct RepoRecordJson {
+    organization: String,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    created: bool,
+}
+
+/// One repository in the `GET /v1/repos` listing.
+#[derive(Deserialize)]
+struct RepoSummaryJson {
+    organization: String,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+/// The remote's error body: HTTP status plus one `{"code", "message"}`
+/// shape (ADR-0041).
+#[derive(Deserialize)]
+struct RemoteErrorBody {
+    code: String,
+    message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remote() -> Url {
+        Url::parse("http://127.0.0.1:9300").unwrap()
+    }
+
+    fn credential() -> Credential {
+        Credential {
+            token: "session-token".to_owned(),
+            expires_at_ms: 4_000_000_000_000,
+            display_name: "topi".to_owned(),
+        }
+    }
+
+    fn request() -> reqwest::RequestBuilder {
+        http_client()
+            .unwrap()
+            .post("http://127.0.0.1:9300/v1/repos")
+    }
+
+    #[tokio::test]
+    async fn attaches_the_stored_credential_as_a_bearer_token() {
+        let credential = credential();
+        let request = authorize_required(request(), Some(&credential), &remote())
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            request
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .unwrap(),
+            "Bearer session-token"
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_missing_credential() {
+        let err = authorize_required(request(), None, &remote())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not logged in"), "{err}");
+        assert!(err.contains("sekai auth login"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn refuses_an_expired_credential() {
+        let expired = Credential {
+            expires_at_ms: 0,
+            ..credential()
+        };
+        let err = authorize_required(request(), Some(&expired), &remote())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("expired"), "{err}");
+        assert!(err.contains("sekai auth login"), "{err}");
+    }
+
+    #[test]
+    fn renders_a_create_repo_request_body() {
+        let request = CreateRepoRequest {
+            organization: "my-org",
+            name: "my-project",
+            description: Some("My new repository"),
+        };
+        assert_eq!(
+            serde_json::to_string(&request).unwrap(),
+            r#"{"organization":"my-org","name":"my-project","description":"My new repository"}"#
+        );
+        let request = CreateRepoRequest {
+            organization: "my-org",
+            name: "my-project",
+            description: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&request).unwrap(),
+            r#"{"organization":"my-org","name":"my-project"}"#
+        );
+    }
+
+    #[test]
+    fn canonicalizes_the_stored_base_uri() {
+        for (raw, expected) in [
+            ("http://localhost:8787", "http://localhost:8787"),
+            ("http://localhost:8787/", "http://localhost:8787"),
+            ("HTTP://LocalHost:8787/", "http://localhost:8787"),
+            ("https://example.com:443/", "https://example.com"),
+            ("http://example.com:80", "http://example.com"),
+            ("http://host/sekai", "http://host/sekai"),
+            ("http://host/sekai///", "http://host/sekai"),
+            ("https://host/sekai/?x=1#frag", "https://host/sekai"),
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(canonical_base_uri(&url), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn joins_endpoints_onto_the_base() {
+        for (base, path, expected) in [
+            (
+                "http://localhost:8787",
+                "v1/repos",
+                "http://localhost:8787/v1/repos",
+            ),
+            (
+                "http://localhost:8787/",
+                "v1/repos",
+                "http://localhost:8787/v1/repos",
+            ),
+            (
+                "http://host/sekai",
+                "v1/repos",
+                "http://host/sekai/v1/repos",
+            ),
+            (
+                "https://host/sekai/",
+                "v1/repos",
+                "https://host/sekai/v1/repos",
+            ),
+            (
+                "http://host/sekai",
+                "api/auth/device/start",
+                "http://host/sekai/api/auth/device/start",
+            ),
+        ] {
+            let base = Url::parse(base).unwrap();
+            assert_eq!(endpoint(&base, path).unwrap().as_str(), expected);
+        }
+    }
+}

@@ -61,6 +61,9 @@ pub use instance::SekaiInstance;
 pub use progress::{BuildProgress, Progress};
 pub use refs::{ListedBranch, RenamedBranch};
 pub use restore::RestoreOptions;
+pub use sekai_remote_client::{
+    RemoteClient, RemoteError, RemoteObject, RemoteRef, RepoRecord, RepoSummary,
+};
 pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener};
 pub use sekai_util::{
     Area, ChunkHash, Commit, CommitId, CommitRef, DEFAULT_REF_NAME, DimHash, Dimension, NamedScope,

@@ -14,6 +14,8 @@ This project is organized as a Cargo workspace under `crates/`:
     │                   # RegionFile handle, WorldLock primitives
     ├── world-local     # Host filesystem tree (std): HostWorldTree, layout detection,
     │                   # region handles, the world file lock, atomic swaps
+    ├── remote-client  # Backend-neutral remote client trait + validated wire values (no_std + alloc)
+    ├── remote-client-local # Local HTTP remote client: reqwest + credential handling (std + tokio)
     ├── app             # Composition/orchestration library for third parties (no_std + alloc, executor-agnostic)
     └── cli             # Thin clap binary over sekai-app (package sekai-cli, binary sekai); owns the OsThread host runner and OsTime clock
 ```
@@ -23,9 +25,11 @@ This project is organized as a Cargo workspace under `crates/`:
 Keep dependencies strictly unidirectional (inward):
 
 ```text
-sekai (bin) -> {app, world-local, storage-local}
-app -> {core, anvil, world, storage}
+sekai (bin) -> {app, world-local, storage-local, remote-client-local}
+app -> {core, anvil, world, storage, remote-client}
 app -> util (ThreadRunner/Clock boundaries; the host OsThread pool and OsTime clock live in the binary)
+remote-client -> util (owns the async RemoteClient trait, verified wire values, and remote error surface)
+remote-client-local -> {remote-client, storage, anvil, util}
 world -> {anvil, core}
 world-local -> {world, anvil, core}
 core -> util (pure staging policy; no store access)
@@ -78,8 +82,8 @@ Rules:
 These hold for every change. The PR template asks for confirmation; explain
 any exception in the PR body.
 
-- **Pure-layer hygiene**: `util`, `anvil`, `core`, `world`, and `storage`
-  stay `no_std` + `alloc`.
+- **Pure-layer hygiene**: `util`, `anvil`, `core`, `world`, `storage`, and
+  `remote-client` stay `no_std` + `alloc`.
   No `std::fs`, `Path`, `std::time`, `std::io::Error`, or `thiserror` there;
   hand-written `core::fmt::Display` error enums only. No `tokio`, no
   `async-trait` macro. Host threading lives in the binary (`OsThread`),
@@ -138,8 +142,9 @@ any exception in the PR body.
 ## Tech Stack & Tooling
 
 - **Rust Edition**: 2024 (toolchain pinned in `rust-toolchain.toml`)
-- **Pure crates**: `util`, `anvil`, `core`, `world`, and `storage` must
-  remain `no_std` + `alloc` with no `std`-only or async-runtime dependencies.
+- **Pure crates**: `util`, `anvil`, `core`, `world`, `storage`, and
+  `remote-client` must remain `no_std` + `alloc` with no `std`-only or
+  async-runtime dependencies.
 - **Pure-crate dependency allowlist** (keep this list minimal and
   `no_std`-gated):
     - `util`: `blake3` with `default-features = false` for the shared digest
@@ -151,6 +156,7 @@ any exception in the PR body.
       views; private to the crate).
     - `core`: `sekai-util` only (shared types, re-exported at the root).
     - `storage`: `sekai-util` (shared types).
+    - `remote-client`: `sekai-util` (shared values and refs).
     - `world`: `sekai-anvil` (types only) plus `sekai-core`.
 - **Async policy**: `async fn` in traits via RPITIT (return-position
   `impl Future`, no `async-trait` macro, no boxing). All trait futures are
@@ -163,10 +169,11 @@ any exception in the PR body.
   `world` and `world-local` are sync (blocking file I/O lives in
   `world-local`).
 - **Portability targets**: CI lints the pure crates and `app` on every push and pull request.
-- `no_std`: `util`, `anvil`, `core`, `world`, `storage`, and `app` must keep
-  linting clean for `thumbv7m-none-eabi`.
+- `no_std`: `util`, `anvil`, `core`, `world`, `storage`, `remote-client`, and
+  `app` must keep linting clean for `thumbv7m-none-eabi`.
 - `wasm`: `util`, `anvil`, `core`, `world`, the backend-neutral
-  `storage` crate, and `app` must keep linting clean for `wasm32-unknown-unknown`.
+  `storage` and `remote-client` crates, and `app` must keep linting clean for
+  `wasm32-unknown-unknown`.
   `world-local`, `storage-local`, and the binary own host file I/O, locks,
   and the databases (SQLite, sled) and are intentionally **not** wasm targets yet. The
   backend-neutral store traits exist so a wasm backend can be added as a
@@ -197,8 +204,8 @@ any exception in the PR body.
 - **Language**: Write all code comments, documentation, and commit messages in **English**.
 - **Comments**: Focus on rationale ("why", design trade-offs, `unsafe` safety specifications) rather than explaining obvious implementation details.
 - **Error Handling**:
-- For pure crates (`util`, `anvil`, `core`, `world`, `storage`), use
-  hand-written error types
+- For pure crates (`util`, `anvil`, `core`, `world`, `storage`,
+  `remote-client`), use hand-written error types
   (`core::fmt::Display` without external dependencies).
 - For `std` library crates (`world-local`), use `thiserror`; `app` uses
   `thiserror` with `default-features = false` (`no_std`).
@@ -224,10 +231,10 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 
 # Ensure the pure crates and app remain no_std
-cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-app --target thumbv7m-none-eabi -- -D warnings
+cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-app --target thumbv7m-none-eabi -- -D warnings
 
 # Ensure the pure crates, backend-neutral storage, and app stay lint-clean for wasm
-cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-app --target wasm32-unknown-unknown --no-default-features -- -D warnings
+cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-app --target wasm32-unknown-unknown --no-default-features -- -D warnings
 
 # Run all unit and integration tests (default backend)
 cargo nextest run --workspace

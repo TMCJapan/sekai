@@ -18,10 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::AuthCommand;
 use crate::commands::format_time_ms;
-use crate::commands::remote::{client, endpoint};
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
 use crate::time::OsTime;
+use sekai_remote_client_local::{endpoint, http_client};
 
 pub async fn run(action: &AuthCommand, style: Styler) -> anyhow::Result<()> {
     match action {
@@ -37,7 +37,7 @@ pub async fn run(action: &AuthCommand, style: Styler) -> anyhow::Result<()> {
 
 async fn login(remote: &Url, no_browser: bool, json: bool, style: Styler) -> anyhow::Result<()> {
     let remote_name = sekai_credential_local::remote_key(remote);
-    let client = client()?;
+    let client = http_client()?;
     let start = start_flow(&client, remote).await?;
 
     // The instructions must reach the human even in JSON mode, so they go

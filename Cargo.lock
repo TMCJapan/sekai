@@ -2328,6 +2328,7 @@ dependencies = [
  "sekai-anvil",
  "sekai-core",
  "sekai-platform",
+ "sekai-remote-client",
  "sekai-storage",
  "sekai-storage-local",
  "sekai-util",
@@ -2347,11 +2348,11 @@ dependencies = [
  "indicatif",
  "jiff",
  "reqwest",
- "rustls",
  "sekai-anvil",
  "sekai-app",
  "sekai-credential-local",
  "sekai-platform",
+ "sekai-remote-client-local",
  "sekai-storage-local",
  "sekai-util",
  "sekai-world-local",
@@ -2385,6 +2386,30 @@ dependencies = [
 [[package]]
 name = "sekai-platform"
 version = "0.1.0"
+
+[[package]]
+name = "sekai-remote-client"
+version = "0.1.0"
+dependencies = [
+ "sekai-util",
+]
+
+[[package]]
+name = "sekai-remote-client-local"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "reqwest",
+ "rustls",
+ "sekai-anvil",
+ "sekai-credential-local",
+ "sekai-remote-client",
+ "sekai-storage",
+ "sekai-util",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "sekai-remote-worker"
