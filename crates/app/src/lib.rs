@@ -66,7 +66,7 @@ pub use restore::RestoreOptions;
 pub use sekai_remote_client::{
     RemoteClient, RemoteError, RemoteObject, RemoteRef, RepoRecord, RepoSummary,
 };
-pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener};
+pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener, StorageError};
 pub use sekai_util::{
     Area, ChunkHash, Commit, CommitId, CommitRef, DEFAULT_REF_NAME, DimHash, Dimension, NamedScope,
     Rect, Ref, RefKind, RefName, RegionFingerprint, RegionHash, RegionKey, RegionKind, Remote,
