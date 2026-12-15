@@ -17,7 +17,7 @@ use alloc::borrow::ToOwned;
 
 use sekai_platform::{thread::ThreadRunner, time::Clock};
 use sekai_storage::{MetaStore as _, SekaiStore};
-use sekai_util::{CommitId, Ref, RefName, Scope, worktree::Head};
+use sekai_util::{CommitId, Ref, RefName, Scope};
 use sekai_world::{WorldTree, lock::WorldLockMode};
 
 use crate::error::{AppError, Lookup};
@@ -75,7 +75,7 @@ where
         let instance = &*self.instance;
         let head = instance.store.meta().head().await?;
         let target = Ref::branch(branch);
-        if matches!(&head, Head::Branch(current) if *current == target.name) {
+        if head.branch() == Some(&target.name) {
             let commit = instance
                 .store
                 .meta()
