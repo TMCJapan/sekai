@@ -93,15 +93,7 @@ fn switch_payload(branch: &RefName, outcome: &SwitchOutcome, timing: bool) -> Sw
             branch,
             commit: commit.map(|commit| commit.to_string()),
             switched: false,
-            rebuild: rebuild_payload(
-                &RebuildReport {
-                    files_written: 0,
-                    files_deleted: 0,
-                    chunks_restored: 0,
-                },
-                &RebuildTimings::default(),
-                false,
-            ),
+            rebuild: rebuild_payload(&RebuildReport::default(), &RebuildTimings::default(), false),
         },
         SwitchOutcome::Switched {
             commit,
