@@ -31,6 +31,7 @@ carries the bare result only.
 | `auth` | login, status, or logout record | n/a | status and logout read the local credential store only |
 | `repo` | record or repository array | n/a | no phases exist |
 | `remote` | record or remote array | n/a | no phases exist |
+| `fetch` | remote report or remote report array (`--all`) | n/a | no phases exist |
 
 Without `--timing`, `--json` emits the bare result. With `--timing`,
 the report that would be a bare array (`diff`) is promoted to an object
@@ -48,7 +49,7 @@ Every invocation prints exactly one JSON object to stdout:
 {"command": "<name>", "status": "error", "error": "<full context chain>"}
 ```
 
-`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `switch`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`, `remote`.
+`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `switch`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`, `remote`, `fetch`.
 The error string is the full anyhow context chain (outermost message
 first, then `Caused by:` lines), JSON-escaped.
 
@@ -126,6 +127,10 @@ See the `branch` payload below.
 Semantics change: `branch` lists an unborn branch only from the worktree
 whose HEAD names it. A linked worktree no longer lists the main
 worktree's unborn `main`. The payload shape is unchanged.
+
+Change: the `fetch` command downloads objects and updates remote-tracking
+refs (and selected tags) from a registered remote, leaving local branches
+and the world untouched. See the `fetch` payload below.
 
 Change (ADR-0051): the `remote` command is added with `add` and `list`.
 `command` gains the value `remote`; payloads are the stored remote record
@@ -734,6 +739,28 @@ List (`remote list`) returns every stored remote in name order:
 [{"name": "Hub/main", "repo": "other/repo", "base_uri": "https://hub.example"},
  {"name": "origin", "repo": "foo/bar", "base_uri": "https://example.com"}]
 ```
+
+### `fetch`
+
+`fetch [OPTIONS] [REMOTE] [REFSPEC]...` downloads objects and updates the
+selected remote-tracking refs from one remote (default `origin`), or one
+report per registered remote with `--all`. The result is one remote
+report, or an array of reports when `--all` is given:
+
+```jsonc
+{"remote": "origin",
+ "refs": [{"name": "refs/remotes/origin/main",
+           "commit": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+           "previous": null}],
+ "pruned": [{"name": "refs/remotes/origin/old",
+             "commit": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"}]}
+```
+
+`refs` lists only refs whose commit changed (created or moved); `previous`
+is `null` for a new ref. `pruned` lists remote-tracking refs deleted with
+`--prune`. With `--dry-run` the same report describes what would change
+without transferring objects or writing refs. The fields are the full
+local refnames and 64-character lowercase hex commit IDs.
 
 ## Compatibility promise
 

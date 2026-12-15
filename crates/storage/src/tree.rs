@@ -142,6 +142,18 @@ pub struct RootEntry {
     hash: DimHash,
 }
 
+impl RootEntry {
+    /// Dimension namespace code.
+    pub const fn dim(&self) -> i32 {
+        self.dim
+    }
+
+    /// Hash of the dimension's node.
+    pub const fn hash(&self) -> DimHash {
+        self.hash
+    }
+}
+
 /// Canonical root node.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RootNode {
@@ -157,7 +169,7 @@ impl RootNode {
     }
 
     /// Entries in canonical order.
-    fn entries(&self) -> &[RootEntry] {
+    pub fn entries(&self) -> &[RootEntry] {
         &self.entries
     }
 
@@ -245,6 +257,28 @@ fn dim_key(entry: &DimEntry) -> (i32, i32, i32) {
     (i32::from(entry.kind.raw()), entry.rx, entry.rz)
 }
 
+impl DimEntry {
+    /// Region family.
+    pub const fn kind(&self) -> RegionKind {
+        self.kind
+    }
+
+    /// Region X.
+    pub const fn rx(&self) -> i32 {
+        self.rx
+    }
+
+    /// Region Z.
+    pub const fn rz(&self) -> i32 {
+        self.rz
+    }
+
+    /// Hash of the region's node.
+    pub const fn hash(&self) -> RegionHash {
+        self.hash
+    }
+}
+
 impl DimNode {
     /// Build a canonical node: entries sort by `(kind, rx, rz)`.
     fn new(mut entries: Vec<DimEntry>) -> Self {
@@ -254,7 +288,7 @@ impl DimNode {
     }
 
     /// Entries in canonical order.
-    fn entries(&self) -> &[DimEntry] {
+    pub fn entries(&self) -> &[DimEntry] {
         &self.entries
     }
 
