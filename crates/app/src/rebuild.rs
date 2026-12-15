@@ -31,7 +31,7 @@ use crate::regions::discover_regions;
 use crate::workers::worker_error;
 
 /// Outcome of one rebuild run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RebuildReport {
     /// Region files rewritten.
     pub files_written: usize,
@@ -347,11 +347,7 @@ where
     W::Error: Send + Sync + 'static,
 {
     let mut progress = progress_builder.build_progress(jobs.len());
-    let mut report = RebuildReport {
-        files_written: 0,
-        files_deleted: 0,
-        chunks_restored: 0,
-    };
+    let mut report = RebuildReport::default();
     let mut writes = runner.run_async(jobs, |job| {
         let write_guard = Arc::clone(guard);
         async move {
