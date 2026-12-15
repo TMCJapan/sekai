@@ -1,20 +1,20 @@
-//! Sled-backed region-image cache (the `cache/` keyspace).
+//! Sled-backed region-proof cache (the `cache/` keyspace).
 //!
 //! Entries map a region node hash (the `region_tree` primary key) to the
-//! undecomposed `.mca` image that produced it plus that image's content
-//! hash. The image lives in the default tree; the hash lives in a side tree
-//! (`mca_hashes`) so the file-level change check reads 32 bytes, never the
-//! image.
+//! content hash of the undecomposed `.mca` image that produced it. Only the
+//! 32-byte hash is stored: the file-level change check re-reads the live file
+//! and compares digests, so the image bytes are never consulted (ADR-0051).
+//! Dropping them keeps a whole-world commit from writing a second copy of the
+//! world into derived state nothing reads.
 //!
-//! The cache is derived state, so its crash order is the opposite of the
-//! blob store's: entries are written after the metadata commit names their
-//! region hash, and a torn write leaves at most a missing entry. `sync` is
-//! advisory for the same reason.
+//! The cache is derived state, so its crash order is the opposite of the blob
+//! store's: a torn write leaves at most a missing entry. `sync` is advisory
+//! for the same reason.
 //!
-//! sled admits a single opener per keyspace: `open` takes an exclusive
-//! session lock, and opening the same path again fails while the first
-//! handle lives. Clones of an opened handle share that session, so workers
-//! may populate the cache concurrently.
+//! sled admits a single opener per keyspace: `open` takes an exclusive session
+//! lock, and opening the same path again fails while the first handle lives.
+//! Clones of an opened handle share that session, so workers may populate the
+//! cache concurrently.
 //!
 //! sled is a synchronous embedded database, so every operation runs on the
 //! runtime's blocking pool, never inline on an async worker.
@@ -23,11 +23,6 @@ use std::path::Path;
 
 use sekai_storage::{CacheStore, StorageError, io_error};
 use sekai_util::RegionHash;
-use sled::Transactional as _;
-
-/// Side tree mapping region hashes to their image's content hash, so a
-/// hash lookup never reads image bytes.
-const HASH_TREE: &[u8] = b"mca_hashes";
 
 /// Map a backend failure into the shared storage error.
 fn db_err(source: sled::Error) -> StorageError {
@@ -39,15 +34,6 @@ fn join_err(source: tokio::task::JoinError) -> StorageError {
     StorageError::backend("sled", source)
 }
 
-/// Map a transaction failure into the shared error; with `sled::Error` as
-/// the abort type both variants carry the same backend failure.
-fn tx_err(source: sled::transaction::TransactionError<sled::Error>) -> StorageError {
-    match source {
-        sled::transaction::TransactionError::Storage(err)
-        | sled::transaction::TransactionError::Abort(err) => db_err(err),
-    }
-}
-
 /// Run one blocking sled operation on the runtime's blocking pool.
 async fn blocking<T, F>(f: F) -> Result<T, StorageError>
 where
@@ -57,11 +43,10 @@ where
     tokio::task::spawn_blocking(f).await.map_err(join_err)?
 }
 
-/// Region-image cache backed by the sled keyspace at `<store>/cache`.
+/// Region-proof cache backed by the sled keyspace at `<store>/cache`.
 #[derive(Debug, Clone)]
 pub struct SledCache {
     db: sled::Db,
-    hashes: sled::Tree,
 }
 
 impl SledCache {
@@ -82,56 +67,40 @@ impl SledCache {
             ));
         }
         let opened = path.clone();
-        let (db, hashes) = tokio::task::spawn_blocking(move || {
-            let db = sled::Config::new().path(opened).open().map_err(db_err)?;
-            let hashes = db.open_tree(HASH_TREE).map_err(db_err)?;
-            Ok::<_, StorageError>((db, hashes))
+        let db = tokio::task::spawn_blocking(move || {
+            sled::Config::new().path(opened).open().map_err(db_err)
         })
         .await
         .map_err(join_err)??;
-        Ok(Self { db, hashes })
+        Ok(Self { db })
     }
 }
 
 impl CacheStore for SledCache {
     type Error = StorageError;
 
-    /// Store the (image, hash) pair atomically; `true` when newly inserted.
+    /// Store the content hash; `true` when newly inserted.
     ///
-    /// The cross-tree transaction keeps the pair inseparable: a reader that
-    /// sees the hash sees the image it describes. The existence check makes
-    /// a concurrent duplicate an idempotent `false` - the first image wins,
-    /// and any image that produced the region hash is a valid representative.
-    async fn put(
-        &mut self,
-        region: RegionHash,
-        mca_hash: [u8; 32],
-        image: &[u8],
-    ) -> Result<bool, Self::Error> {
+    /// The compare-and-swap from absent makes a concurrent duplicate an
+    /// idempotent `false` (first entry wins). Any image hash that produced the
+    /// region node is a valid representative, so a racer never errors.
+    async fn put(&mut self, region: RegionHash, mca_hash: [u8; 32]) -> Result<bool, Self::Error> {
         let key = *region.as_bytes();
-        let image = image.to_vec();
         let db = self.db.clone();
-        let hashes = self.hashes.clone();
         blocking(move || {
-            (&*db, &hashes)
-                .transaction(|(images, hashes)| {
-                    if hashes.get(&key[..])?.is_some() {
-                        return Ok(false);
-                    }
-                    images.insert(&key[..], &image[..])?;
-                    hashes.insert(&key[..], &mca_hash[..])?;
-                    Ok(true)
-                })
-                .map_err(tx_err)
+            let swapped = db
+                .compare_and_swap(key, None::<&[u8]>, Some(&mca_hash[..]))
+                .map_err(db_err)?;
+            Ok(swapped.is_ok())
         })
         .await
     }
 
     async fn mca_hash(&self, region: RegionHash) -> Result<Option<[u8; 32]>, Self::Error> {
         let key = *region.as_bytes();
-        let hashes = self.hashes.clone();
+        let db = self.db.clone();
         blocking(move || {
-            let Some(bytes) = hashes.get(key).map_err(db_err)? else {
+            let Some(bytes) = db.get(key).map_err(db_err)? else {
                 return Ok(None);
             };
             let len = bytes.len();
@@ -144,22 +113,6 @@ impl CacheStore for SledCache {
         .await
     }
 
-    async fn fetch_image(
-        &self,
-        region: RegionHash,
-        out: &mut Vec<u8>,
-    ) -> Result<bool, Self::Error> {
-        let key = *region.as_bytes();
-        let db = self.db.clone();
-        let image = blocking(move || db.get(key).map_err(db_err)).await?;
-        out.clear();
-        let Some(image) = image else {
-            return Ok(false);
-        };
-        out.extend_from_slice(&image);
-        Ok(true)
-    }
-
     /// Advisory flush: the cache is derived, so this only keeps the log
     /// small, never guards a crash order.
     async fn sync(&mut self) -> Result<(), Self::Error> {
@@ -167,15 +120,11 @@ impl CacheStore for SledCache {
         blocking(move || db.flush().map_err(db_err).map(drop)).await
     }
 
-    /// Wipe both entry trees in one transaction: a reader never sees an
-    /// image without its hash, and the keyspace stays openable afterwards.
-    /// Keys are snapshotted before the transaction (sled's transactional
-    /// trees cannot iterate), so an entry written concurrently may survive -
-    /// harmless for derived state. The count is the image tree's key count,
-    /// since every entry holds exactly one image and one hash.
+    /// Wipe every entry: a reader never sees a stale hash, and the keyspace
+    /// stays openable afterwards. The count is the key count, since every
+    /// entry holds exactly one hash.
     async fn clear(&mut self) -> Result<u64, Self::Error> {
         let db = self.db.clone();
-        let hashes = self.hashes.clone();
         blocking(move || {
             let keys = db
                 .iter()
@@ -183,15 +132,9 @@ impl CacheStore for SledCache {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(db_err)?;
             let removed = keys.len() as u64;
-            (&*db, &hashes)
-                .transaction(|(images, hashes)| {
-                    for key in &keys {
-                        images.remove(key)?;
-                        hashes.remove(key)?;
-                    }
-                    Ok(())
-                })
-                .map_err(tx_err)?;
+            for key in &keys {
+                db.remove(key).map_err(db_err)?;
+            }
             db.flush().map_err(db_err)?;
             Ok(removed)
         })

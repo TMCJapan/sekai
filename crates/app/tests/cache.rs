@@ -94,17 +94,13 @@ fn file_region_hash(path: impl AsRef<Path>) -> RegionHash {
     RegionNode::new(entries).hash()
 }
 
-/// Assert the cache holds exactly `image` (and its content hash) under
-/// `hash`.
+/// Assert the cache holds the content hash of `image` under `hash`.
 async fn assert_cached<S: SekaiStore>(store: &S, hash: RegionHash, image: &[u8]) {
     let cache = store.cache();
     assert_eq!(
         cache.mca_hash(hash).await.unwrap(),
         Some(sekai_util::hash_bytes(image))
     );
-    let mut fetched = Vec::new();
-    assert!(cache.fetch_image(hash, &mut fetched).await.unwrap());
-    assert_eq!(fetched, image);
 }
 
 /// Commit records history only: the region hashes it names stay uncached
