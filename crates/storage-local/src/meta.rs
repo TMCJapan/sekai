@@ -1117,7 +1117,7 @@ impl sekai_storage::MetaStore for SqliteMeta {
         if read_head(&mut *tx, worktree.as_deref()).await? != *from {
             return Err(StorageError::HeadMoved);
         }
-        if matches!(from, Head::Branch(current) if current == branch) {
+        if from.branch() == Some(branch) {
             return Ok(());
         }
         let stored: Option<Vec<u8>> =

@@ -225,7 +225,7 @@ impl MemMeta {
         if head != from {
             return Err(MemError::HeadMoved);
         }
-        if matches!(from, Head::Branch(current) if current == branch) {
+        if from.branch() == Some(branch) {
             return Ok(());
         }
         let target = Ref::branch(branch.clone());
