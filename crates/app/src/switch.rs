@@ -7,6 +7,11 @@
 //! old world on the new branch. A HEAD the store refuses to move after the
 //! rebuild is reported as such ([`AppError::SwitchIncomplete`]).
 //!
+//! HEAD is read under that lock too: a commit or a switch of this world
+//! moves HEAD only while holding it, so only a write that does not take
+//! the lock, such as a ref operation or another worktree's switch, can
+//! make the store refuse the move.
+//!
 //! The checks run before the world is touched: a branch that does not
 //! exist, or that another worktree's HEAD names, is refused here first,
 //! and the store repeats both checks, plus that HEAD is still the one read
@@ -56,8 +61,14 @@ where
     /// HEAD's own branch changes nothing ([`SwitchOutcome::AlreadyOn`]).
     /// A missing branch fails with [`AppError::NotFound`], and another
     /// worktree's HEAD branch with the store's `BranchCheckedOut`, both
-    /// before the world is locked. An unborn HEAD switches too, and its
+    /// before the world is touched. An unborn HEAD switches too, and its
     /// branch, which has no ref, is gone afterwards, as in Git.
+    ///
+    /// The world lock is held from before HEAD is read until after it
+    /// moves, so no commit or switch of this world moves HEAD in between;
+    /// only a write that does not take the lock, such as a ref operation or
+    /// another worktree's switch, can make the store refuse the move
+    /// ([`AppError::SwitchIncomplete`]).
     ///
     /// Uncommitted world changes are not checked for: the rebuild
     /// overwrites them. See
@@ -72,6 +83,7 @@ where
         branch: RefName,
         progress_builder: &impl BuildProgress,
     ) -> Result<SwitchOutcome, AppError> {
+        let guard = WorldGuard::acquire(self.world, WorldLockMode::Exclusive)?;
         let instance = &*self.instance;
         let head = instance.store.meta().head().await?;
         let target = Ref::branch(branch);
@@ -90,7 +102,6 @@ where
             .commit;
         instance.refuse_checked_out(&target).await?;
 
-        let guard = WorldGuard::acquire(self.world, WorldLockMode::Exclusive)?;
         let (report, timings) = self
             .rebuild(
                 &guard,

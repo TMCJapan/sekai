@@ -310,6 +310,24 @@ async fn every_operation_takes_its_world_mode() {
     }
 }
 
+/// A switch locks the world before it reads HEAD, so even one to HEAD's
+/// own branch, which touches no file, is refused while another run holds
+/// the world.
+#[tokio::test]
+async fn a_switch_locks_the_world_before_it_reads_head() {
+    let mut fx = Fixture::new("switch-locks-first").await;
+    let other = fx.other_world();
+    let _held = other.lock(WorldLockMode::Shared).unwrap();
+    let main = sekai_app::RefName::parse(sekai_app::DEFAULT_REF_NAME).unwrap();
+    let outcome = fx
+        .instance
+        .world_mut(&mut fx.world)
+        .switch(main, &())
+        .await
+        .map(drop);
+    assert!(outcome.as_ref().is_err_and(is_lock_error), "{outcome:?}");
+}
+
 /// A cancelled checkout future cannot stop the writes already running on the
 /// blocking pool, so those writes must keep the world locked until they end.
 ///
