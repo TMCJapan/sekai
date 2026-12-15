@@ -2,6 +2,10 @@
 //! stdout, the exit code, and the request the remote receives are what a
 //! script sees.
 
+mod common;
+
+use common::stdout;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -139,15 +143,6 @@ fn store_credential(config_home: impl AsRef<Path>, remote: &str) {
     let mut credentials = std::collections::BTreeMap::new();
     credentials.insert(key, credential);
     std::fs::write(&path, serde_json::to_vec(&credentials).unwrap()).unwrap();
-}
-
-fn stdout(output: &Output) -> &str {
-    assert!(
-        output.status.success(),
-        "sekai failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    std::str::from_utf8(&output.stdout).unwrap()
 }
 
 #[test]
