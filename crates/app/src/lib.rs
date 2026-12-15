@@ -35,6 +35,7 @@ mod cache;
 mod commit;
 mod diff;
 mod error;
+mod fetch;
 pub mod instance;
 mod progress;
 mod rebuild;
@@ -43,6 +44,7 @@ mod regions;
 mod remotes;
 mod restore;
 mod scopes;
+mod sync;
 mod time;
 mod workers;
 
@@ -53,6 +55,7 @@ pub use commit::{
 };
 pub use diff::{ChunkDiff, DiffTimings, world_chunk_coords};
 pub use error::{AppError, Lookup, NameKind, RefOperation};
+pub use fetch::{FetchChange, FetchOptions, FetchPrune, FetchRefspec, FetchReport};
 pub use instance::SekaiInstance;
 pub use progress::{BuildProgress, Progress};
 pub use rebuild::{
@@ -64,12 +67,16 @@ pub use restore::RestoreOptions;
 pub use sekai_remote_client::{
     RemoteClient, RemoteError, RemoteObject, RemoteRef, RepoRecord, RepoSummary,
 };
-pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener};
+pub use sekai_storage::{
+    CommitStats, DimNode, RegionNode, RootNode, SekaiStore, SekaiStoreOpener, TreeNodes,
+    commit_hash,
+};
 pub use sekai_util::{
     Area, ChunkHash, Commit, CommitId, CommitRef, DEFAULT_REF_NAME, DimHash, Dimension, NamedScope,
     Rect, Ref, RefKind, RefName, RegionFingerprint, RegionHash, RegionKey, RegionKind, Remote,
     RemoteName, RepoAddress, Revision, RevisionBase, RevisionRange, RootHash, Scope, ScopeName,
     chunk_coord::ChunkCoord,
     error::*,
+    hash_bytes,
     worktree::{Head, HeadState},
 };

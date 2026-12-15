@@ -28,6 +28,13 @@ pub enum MemError {
         /// Parent that was asked for.
         id: CommitId,
     },
+    /// A received commit's ID does not match its content hash.
+    CommitHashMismatch {
+        /// ID claimed by the received commit.
+        id: CommitId,
+        /// ID derived from its contents.
+        derived: CommitId,
+    },
     /// A ref would name a commit the store does not hold.
     UnknownCommit {
         /// Commit that was asked for.
@@ -325,6 +332,58 @@ impl MetaStore for MemMeta {
         F: FnMut(&CommitEntry) -> bool + Send,
     {
         crate::tree::visit_chunks(self, commit, visit)
+    }
+
+    fn receive_objects(
+        &mut self,
+        commits: &[Commit],
+        nodes: &TreeNodes,
+    ) -> impl Future<Output = Result<(), MemError>> + Send {
+        for (hash, bytes) in &nodes.region {
+            if let Err(err) = RegionNode::decode(bytes, *hash) {
+                return core::future::ready(Err(MemError::CorruptTree(err)));
+            }
+        }
+        for (hash, bytes) in &nodes.dim {
+            if let Err(err) = DimNode::decode(bytes, *hash) {
+                return core::future::ready(Err(MemError::CorruptTree(err)));
+            }
+        }
+        for (hash, bytes) in &nodes.root {
+            if let Err(err) = RootNode::decode(bytes, *hash) {
+                return core::future::ready(Err(MemError::CorruptTree(err)));
+            }
+        }
+        let mut known: BTreeSet<CommitId> = self.commits.iter().map(|c| c.id).collect();
+        for commit in commits {
+            let derived = commit_hash(&commit.parents, commit.created_at_ms, commit.root);
+            if derived != commit.id {
+                return core::future::ready(Err(MemError::CommitHashMismatch {
+                    id: commit.id,
+                    derived,
+                }));
+            }
+            for parent in &commit.parents {
+                if !known.contains(parent) {
+                    return core::future::ready(Err(MemError::UnknownParent { id: *parent }));
+                }
+            }
+            if !nodes.root.contains_key(&commit.root) && !self.root_nodes.contains_key(&commit.root)
+            {
+                return core::future::ready(Err(MemError::MissingTree { level: "root" }));
+            }
+            known.insert(commit.id);
+        }
+        if let Err(err) = self.insert_nodes(nodes) {
+            return core::future::ready(Err(err));
+        }
+        for commit in commits {
+            let mut parents = commit.parents.clone();
+            parents.sort();
+            parents.dedup();
+            self.insert_commit(commit.id, commit.created_at_ms, parents, commit.root);
+        }
+        core::future::ready(Ok(()))
     }
 
     fn apply_commit_incremental(
