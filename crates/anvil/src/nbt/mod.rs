@@ -1,5 +1,7 @@
 pub(crate) mod chunk;
 
+use alloc::vec::Vec;
+
 use nanonbt::{Read, SliceReader, Tag, read_string_into, skip_nbt};
 use sekai_util::{ChunkHash, RegionKind};
 
@@ -57,6 +59,30 @@ pub(crate) fn chunk_key(kind: RegionKind, raw_nbt: &[u8]) -> Result<ChunkHash, C
             let chunk = parse(raw_nbt).map_err(ChunkHashError::Invalid)?;
             chunk
                 .normalized_hash()
+                .map_err(|source| ChunkHashError::Normalize(source.into()))
+        }
+        // These kinds carry their own schema, so byte identity is their
+        // defined key. It still requires valid NBT: a truncated or non-NBT
+        // payload has no hash to record.
+        RegionKind::Entities | RegionKind::Poi => {
+            validate_nbt(raw_nbt).map_err(ChunkHashError::Invalid)?;
+            Ok(ChunkHash::new(sekai_util::hash_bytes(raw_nbt)))
+        }
+    }
+}
+
+/// [`chunk_key`] encoding the normalized view into a caller-owned buffer, so a
+/// hot loop reuses one allocation across chunks.
+pub(crate) fn chunk_key_into(
+    kind: RegionKind,
+    raw_nbt: &[u8],
+    scratch: &mut Vec<u8>,
+) -> Result<ChunkHash, ChunkHashError> {
+    match kind {
+        RegionKind::Region => {
+            let chunk = parse(raw_nbt).map_err(ChunkHashError::Invalid)?;
+            chunk
+                .normalized_hash_into(scratch)
                 .map_err(|source| ChunkHashError::Normalize(source.into()))
         }
         // These kinds carry their own schema, so byte identity is their

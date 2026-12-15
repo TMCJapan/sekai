@@ -30,6 +30,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::time::Duration;
 
+use sekai_anvil::ChunkHasher;
 use sekai_core::staging::{Assembled, Ingested, Plan, Previous, assemble};
 use sekai_platform::thread::{JobSet as _, ThreadRunner};
 use sekai_platform::time::{Clock, Timer as _};
@@ -781,17 +782,18 @@ where
         open: opened.stop(),
         ..Default::default()
     };
+    let mut hasher = ChunkHasher::new();
     let mut failure = None;
     image
-        .visit_chunks(
-            |chunk| match stage_chunk(chunk, key, scope, &mut staged, time) {
+        .visit_chunks(|chunk| {
+            match stage_chunk(chunk, key, scope, &mut staged, time, &mut hasher) {
                 Ok(keep_going) => keep_going,
                 Err(error) => {
                     failure = Some(error);
                     false
                 }
-            },
-        )
+            }
+        })
         .map_err(image_error::<W>)?;
     failure.map_or(Ok(staged), Err)
 }
@@ -808,13 +810,14 @@ fn stage_chunk(
     scope: &Scope,
     staged: &mut Staged,
     time: &impl Clock,
+    hasher: &mut ChunkHasher,
 ) -> Result<bool, AppError> {
     let coord = ChunkCoord::new(key.dim, key.kind, chunk.x, chunk.z);
     if !scope.contains(coord) {
         return Ok(true);
     }
     let hash_started = time.timer();
-    let hash = chunk.normalized_hash().map_err(|source| match source {
+    let hash = hasher.hash(&chunk).map_err(|source| match source {
         sekai_anvil::ChunkHashError::Decompress(source) => AppError::Anvil(source),
         source => AppError::UnhashableChunk {
             coord,

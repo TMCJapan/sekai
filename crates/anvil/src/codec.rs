@@ -45,6 +45,18 @@ const MAX_DECOMPRESSED: usize = 1 << 26;
 /// `payload` consists of the one-byte compression type followed by the
 /// encoded chunk body. `out` is cleared before decoding.
 pub fn decompress_into(payload: &[u8], out: &mut Vec<u8>) -> Result<Compression, AnvilError> {
+    let mut infl = zlib_rs::Inflate::new(true, 15);
+    decompress_into_with(payload, out, &mut infl)
+}
+
+/// [`decompress_into`] over a caller-owned inflate state, so a hot loop can
+/// reuse one decompressor and one output buffer across many payloads instead
+/// of allocating both per chunk.
+pub(crate) fn decompress_into_with(
+    payload: &[u8],
+    out: &mut Vec<u8>,
+    infl: &mut zlib_rs::Inflate,
+) -> Result<Compression, AnvilError> {
     out.clear();
 
     let (kind, body) = payload.split_first().ok_or(AnvilError::EmptyPayload)?;
@@ -59,7 +71,7 @@ pub fn decompress_into(payload: &[u8], out: &mut Vec<u8>) -> Result<Compression,
 
             out.extend_from_slice(body);
         }
-        Compression::Zlib => *out = inflate_zlib_capped(body)?,
+        Compression::Zlib => inflate_zlib_into(body, out, infl)?,
         Compression::Gzip => gunzip_capped(body, out)?,
         Compression::Lz4 => unlz4(body, out)?,
     }
@@ -67,11 +79,36 @@ pub fn decompress_into(payload: &[u8], out: &mut Vec<u8>) -> Result<Compression,
     Ok(codec)
 }
 
-fn inflate_zlib_capped(body: &[u8]) -> Result<Vec<u8>, AnvilError> {
-    match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(body, MAX_DECOMPRESSED) {
-        Ok(out) => Ok(out),
-        Err(err) if err.status == TINFLStatus::HasMoreOutput => Err(AnvilError::OutputTooLarge),
-        Err(_) => Err(AnvilError::Zlib),
+/// Stream a zlib-wrapped deflate body into `out`, reusing its allocation.
+///
+/// Parses the zlib header and inflates to the limit, stopping at the end of
+/// the deflate stream; zlib-rs verifies the adler32 trailer at `StreamEnd`.
+fn inflate_zlib_into(
+    body: &[u8],
+    out: &mut Vec<u8>,
+    infl: &mut zlib_rs::Inflate,
+) -> Result<(), AnvilError> {
+    use zlib_rs::{InflateFlush, Status};
+
+    infl.reset(true);
+    loop {
+        if out.len() >= MAX_DECOMPRESSED {
+            return Err(AnvilError::OutputTooLarge);
+        }
+        let base = out.len();
+        out.resize((base + 64 * 1024).min(MAX_DECOMPRESSED), 0);
+        let consumed = usize::try_from(infl.total_in()).map_err(|_| AnvilError::Zlib)?;
+        let input = body.get(consumed..).ok_or(AnvilError::Zlib)?;
+        let status = infl
+            .decompress(input, &mut out[base..], InflateFlush::Finish)
+            .map_err(|_| AnvilError::Zlib)?;
+        let written = usize::try_from(infl.total_out()).map_err(|_| AnvilError::Zlib)?;
+        out.truncate(written);
+        match status {
+            Status::StreamEnd => return Ok(()),
+            // Output filled before the stream ended: grow and continue.
+            Status::Ok | Status::BufError => {}
+        }
     }
 }
 

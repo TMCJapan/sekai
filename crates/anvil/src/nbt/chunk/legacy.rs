@@ -126,6 +126,12 @@ impl LegacyChunkPayload<'_> {
     /// content can never normalize equal: a format conversion is a real
     /// change, not a silent no-op.
     pub fn normalized_hash(&self) -> Result<ChunkHash, nanonbt::Error> {
+        let mut scratch = Vec::new();
+        self.normalized_hash_into(&mut scratch)
+    }
+
+    /// [`Self::normalized_hash`] encoding into a caller-owned buffer.
+    pub fn normalized_hash_into(&self, scratch: &mut Vec<u8>) -> Result<ChunkHash, nanonbt::Error> {
         let normalized = NormalizedLegacyChunkPayload {
             data_version: self.data_version,
             x_pos: self.level.x_pos,
@@ -138,8 +144,9 @@ impl LegacyChunkPayload<'_> {
             block_ticks: &self.level.block_ticks,
             fluid_ticks: &self.level.fluid_ticks,
         };
-        let bytes = nanonbt::to_bytes(&normalized)?;
-        Ok(ChunkHash::new(sekai_util::hash_bytes(&bytes)))
+        scratch.clear();
+        nanonbt::to_writer(scratch, &normalized)?;
+        Ok(ChunkHash::new(sekai_util::hash_bytes(scratch)))
     }
 }
 
