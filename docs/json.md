@@ -338,19 +338,21 @@ written or deleted; the payload shape is unchanged.
 ```
 
 `branch` is the full refname HEAD names after the run, and `commit` the
-commit the world now holds. The counts and the `total_ms`/`phases` block
-(the latter only with `--timing`) are checkout's: a switch is a strict
-whole-world checkout of the branch, and HEAD moves only once it has
-finished. Uncommitted world changes are overwritten, not checked for.
+commit that branch names, `null` while it is unborn. The counts and the
+`total_ms`/`phases` block (the latter only with `--timing`) are
+checkout's: a switch is a strict whole-world checkout of the branch, and
+HEAD moves only once it has finished, so with `switched` `true` the
+world holds `commit`. Uncommitted world changes are overwritten, not
+checked for.
 
 A switch to HEAD's own branch touches nothing: `switched` is `false`,
 the counts are `0`, there is no timing block even with `--timing`, and
-`commit` is `null` while the branch is unborn. A branch that does not
-exist (`invalid reference: <branch>`), or that another worktree's HEAD
-names, is an `error` envelope, and neither the world nor HEAD changes.
-If the store refuses to move HEAD after the rebuild, because another
-write moved HEAD or the branch in between, the envelope says the world
-was rebuilt and HEAD was not switched.
+the world is left as it was, so it need not hold `commit`. A branch that
+does not exist (`invalid reference: <branch>`), or that another
+worktree's HEAD names, is an `error` envelope, and neither the world nor
+HEAD changes. If the store refuses to move HEAD after the rebuild,
+because another write moved HEAD or the branch in between, the envelope
+says the world was rebuilt and HEAD was not switched.
 
 `<branch>` is a branch's short name, never a revision: `~<n>`, `HEAD`,
 and a commit ID are usage errors (exit 2), and `heads/main` names the
