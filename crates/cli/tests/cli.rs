@@ -210,7 +210,7 @@ fn parses_progress_flag() {
 
 #[test]
 fn parses_no_cache_flag() {
-    // Default: the pre-commit cache update pass runs.
+    // Default: cache population runs with the commit.
     let cli = Cli::try_parse_from(["sekai", "commit", "world"]).expect("commit parses");
     assert!(matches!(
         cli.command,

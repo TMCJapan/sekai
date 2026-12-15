@@ -18,10 +18,11 @@
 //!
 //! Crash order mirrors the core contract: every blob is flushed to CAS
 //! *before* the single metadata batch commits, so a torn commit leaves at
-//! most orphan blobs, never dangling references. Commit records history
-//! only: the region-image cache is populated by the separate
-//! [`WorldHandleMut::update_cache`] pass, which `sekai commit` runs before
-//! recording (ADR-0034).
+//! most orphan blobs, never dangling references. A plain commit records
+//! history only: the region-image cache is populated by the separate
+//! [`WorldHandleMut::update_cache`] pass (ADR-0034), or fused into the same
+//! ingest for a whole-world commit through
+//! [`WorldHandleMut::commit_with_cache`] (ADR-0051).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
@@ -34,11 +35,16 @@ use sekai_anvil::ChunkHasher;
 use sekai_core::staging::{Assembled, Ingested, Plan, Previous, assemble};
 use sekai_platform::thread::{JobSet as _, ThreadRunner};
 use sekai_platform::time::{Clock, Timer as _};
-use sekai_storage::{BlobStore, CommitError, MetaStore, RegionNode, SekaiStore};
-use sekai_util::{ApplyOutcome, CommitEntry, CommitId, RegionKey, Scope, chunk_coord::ChunkCoord};
+use sekai_storage::{
+    BlobStore, CommitError, MetaStore, RegionNode, SekaiStore, tree::file_region_hash,
+};
+use sekai_util::{
+    ApplyOutcome, CommitEntry, CommitId, McaHash, RegionHash, RegionKey, Scope,
+    chunk_coord::ChunkCoord, hash_bytes,
+};
 use sekai_world::{Region, RegionFile, WorldTree, lock::WorldLockMode};
 
-use crate::cache::prove_regions_unchanged;
+use crate::cache::{CacheOutcome, CacheUpdateReport, CacheUpdateTimings, prove_regions_unchanged};
 use crate::error::{AppError, commit_error, image_error, world_error};
 use crate::instance::{WorldGuard, WorldHandle, WorldHandleMut};
 use crate::progress::{BuildProgress, Progress};
@@ -281,8 +287,10 @@ where
     /// additionally returning per-phase timings.
     ///
     /// History only: no region-image cache entry is written. Population is
-    /// the separate [`WorldHandleMut::update_cache`] pass, which callers
-    /// run before recording when they want a warm cache (ADR-0034).
+    /// the separate [`WorldHandleMut::update_cache`] pass (ADR-0034), or
+    /// fused into the same ingest by
+    /// [`WorldHandleMut::commit_with_cache`] for a whole-world scope
+    /// (ADR-0051).
     ///
     /// The recorded timestamp is read after ingestion, when the metadata
     /// write begins.
@@ -310,6 +318,7 @@ where
             walk,
             discover,
             universe_load,
+            ..
         } = prepare(
             store,
             &self.instance.runner,
@@ -317,6 +326,7 @@ where
             self.world,
             &scope,
             progress_builder,
+            false,
             false,
             &guard,
         )
@@ -347,6 +357,113 @@ where
         };
         Ok((report, timings))
     }
+
+    /// Record a commit and populate the region-image cache in a single pass
+    /// over the world (ADR-0051).
+    ///
+    /// `sekai commit` composes the cache update and the record (ADR-0034);
+    /// running them as two passes reads, decompresses, and hashes every file
+    /// twice. For a whole-world scope this fuses them: each file is read and
+    /// hashed once, its blobs reach the CAS, and the same image keys its cache
+    /// entry, with all cache rows written in one metadata transaction before
+    /// the blob sync (ADR-0053). The returned `CommitTimings.total` spans the
+    /// whole run; the `CacheUpdateTimings.total` is the cache-put subset of
+    /// it.
+    ///
+    /// A partial scope falls back to the two-pass composition: a scoped ingest
+    /// records only in-scope chunks, so it cannot key a fully covered file's
+    /// cache node, and the standalone update pass caches the whole world.
+    pub async fn commit_with_cache(
+        &mut self,
+        options: CommitOptions,
+        scope: Scope,
+        progress_builder: &impl BuildProgress,
+    ) -> Result<
+        (
+            CommitReport,
+            CommitTimings,
+            CacheUpdateReport,
+            CacheUpdateTimings,
+        ),
+        AppError,
+    > {
+        if scope != Scope::World {
+            let time = self.instance.time.clone();
+            let total = time.timer();
+            let (update_report, update_timings) = self
+                .update_cache(
+                    crate::cache::CacheUpdateOptions::default(),
+                    progress_builder,
+                )
+                .await?;
+            let (report, mut timings) = self.commit(options, scope, progress_builder).await?;
+            timings.total = total.stop();
+            return Ok((report, timings, update_report, update_timings));
+        }
+
+        let total = self.instance.time.timer();
+        let guard = WorldGuard::acquire(self.world, WorldLockMode::Shared)?;
+        let store = &mut self.instance.store;
+
+        let Prepared {
+            previous,
+            staged,
+            walk,
+            discover,
+            universe_load,
+            mut cache,
+        } = prepare(
+            store,
+            &self.instance.runner,
+            &self.instance.time,
+            self.world,
+            &scope,
+            progress_builder,
+            false,
+            true,
+            &guard,
+        )
+        .await?;
+
+        // Cache rows are derived state written in one metadata transaction
+        // before the blob sync, matching the update pass order (ADR-0053).
+        let put_started = self.instance.time.timer();
+        let inserted = store.meta_mut().put_mca_hashes(&cache.entries).await?;
+        cache.put = put_started.stop();
+        cache.report.entries = inserted;
+        cache.report.existing = cache.entries.len().saturating_sub(inserted);
+
+        let created_at_ms = now_ms(&self.instance.time)?;
+        // Same crash order as `commit`: blobs synced before the metadata.
+        let sync_started = self.instance.time.timer();
+        store.blob_mut().sync().await?;
+        let dir_sync = sync_started.stop();
+        let db_started = self.instance.time.timer();
+        let report = record_commit(store.meta_mut(), &previous, &staged, created_at_ms).await?;
+        let db_apply = db_started.stop();
+
+        let timings = CommitTimings {
+            total: total.stop(),
+            discover,
+            universe_load,
+            region_open: walk.region_open,
+            ingest: walk.ingest,
+            hash: walk.hash,
+            cas_put: walk.cas + dir_sync,
+            db_apply,
+            regions: walk.regions,
+        };
+        // The cache work shares the ingest read/hash; only its puts are a
+        // distinct cost, reported as the cache phase.
+        let update_timings = CacheUpdateTimings {
+            total: cache.put,
+            discover: Duration::ZERO,
+            ingest: Duration::ZERO,
+            hash: Duration::ZERO,
+            cache: cache.put,
+        };
+        Ok((report, timings, cache.report, update_timings))
+    }
 }
 
 /// Everything a commit records and a status preview counts, before the
@@ -357,6 +474,7 @@ struct Prepared {
     walk: IngestTimings,
     discover: Duration,
     universe_load: Duration,
+    cache: CacheOutcome,
 }
 
 /// Discover the world, plan against the previous commit, and ingest the
@@ -377,6 +495,7 @@ async fn prepare<W: WorldTree, S: SekaiStore>(
     scope: &Scope,
     progress_builder: &impl BuildProgress,
     dry_run: bool,
+    populate_cache: bool,
     guard: &Arc<WorldGuard<W::Lock>>,
 ) -> Result<Prepared, AppError>
 where
@@ -417,9 +536,10 @@ where
         .filter_map(|key| regions.remove_entry(key))
         .collect();
 
-    let (ingested, walk) = ingest_changed::<W, S>(
+    let (ingested, walk, cache) = ingest_changed::<W, S>(
         changed,
         store.blob().clone(),
+        populate_cache,
         runner,
         time,
         scope.clone(),
@@ -437,6 +557,7 @@ where
         walk,
         discover,
         universe_load,
+        cache,
     })
 }
 
@@ -503,6 +624,7 @@ where
         &scope,
         progress_builder,
         true,
+        false,
         guard,
     )
     .await?;
@@ -605,13 +727,18 @@ struct IngestTimings {
 /// and step at once; `progress` steps as each remaining file is stored.
 ///
 /// Each file's whole batch of blobs reaches the CAS in one
-/// [`BlobStore::put_batch`] call instead of a blocking-pool hop per chunk.
+/// [`BlobStore::put_batch`] call on the caller's executor while the pool
+/// keeps reading and hashing other files, so the fan-out stays bounded by
+/// the runner's worker count rather than the file count. When
+/// `populate_cache` is set, the same pass also collects the region-image cache
+/// entry from the image it already read (the fused commit, ADR-0051).
 // The proof map joins the existing ingest inputs rather than splitting the
 // shared commit/status pipeline into two functions.
 #[allow(clippy::too_many_arguments)]
 async fn ingest_changed<W: WorldTree, S: SekaiStore>(
     changed: Vec<(RegionKey, W::Region)>,
     mut cas: S::Blobs,
+    populate_cache: bool,
     runner: &impl ThreadRunner,
     time: &impl Clock,
     scope: Scope,
@@ -619,7 +746,7 @@ async fn ingest_changed<W: WorldTree, S: SekaiStore>(
     progress_builder: &impl BuildProgress,
     dry_run: bool,
     guard: &Arc<WorldGuard<W::Lock>>,
-) -> Result<(Ingested, IngestTimings), AppError>
+) -> Result<(Ingested, IngestTimings, CacheOutcome), AppError>
 where
     W::Error: Send + Sync + 'static,
 {
@@ -627,6 +754,14 @@ where
     let mut walk = RegionWalk {
         timings: Vec::with_capacity(changed.len()),
         ..Default::default()
+    };
+    let mut cache_outcome = CacheOutcome {
+        report: CacheUpdateReport {
+            files: if populate_cache { changed.len() } else { 0 },
+            ..Default::default()
+        },
+        entries: Vec::with_capacity(if populate_cache { changed.len() } else { 0 }),
+        put: Duration::ZERO,
     };
     let mut spawnable = Vec::with_capacity(changed.len());
     for (key, region) in changed {
@@ -642,17 +777,14 @@ where
     let mut jobs = runner.run(spawnable, move |(key, region)| {
         let _guard = Arc::clone(&stage_guard);
         let location = region.to_string();
-        (
-            key,
-            location,
-            stage_file::<W>(&region, key, &scope, &stage_time),
-        )
+        let staged = stage_file::<W>(&region, key, &scope, &stage_time, populate_cache);
+        (key, location, staged)
     });
     // Completion order surfaces a failed file at once; returning drops the
     // set, which stops the files still queued.
     while let Some(joined) = jobs.join_next().await {
         let (key, location, staged) = joined.map_err(worker_error("ingest worker"))?;
-        let staged = staged?;
+        let mut staged = staged?;
         // Store pass: the whole file's payloads reach the CAS in one
         // batched call. A preview probes existence instead of storing.
         let started = time.timer();
@@ -665,8 +797,7 @@ where
         } else if staged.writes.is_empty() {
             0
         } else {
-            let writes: Vec<(sekai_util::ChunkHash, Vec<u8>)> = staged
-                .writes
+            let writes: Vec<(sekai_util::ChunkHash, Vec<u8>)> = core::mem::take(&mut staged.writes)
                 .into_iter()
                 .map(|write| (write.hash, write.payload))
                 .collect();
@@ -674,6 +805,20 @@ where
         };
         let cas_elapsed = started.stop();
         progress.step();
+        if populate_cache {
+            cache_outcome.report.chunks += staged.chunks;
+            if staged.chunks == 0 {
+                cache_outcome.report.empty += 1;
+            }
+        }
+        // Cache pass: the image read for ingest keys its own cache entry.
+        let cache_entry = staged
+            .cache
+            .take()
+            .and_then(|payload| payload.region.map(|region| (region, payload.mca_hash)));
+        if let Some(entry) = cache_entry {
+            cache_outcome.entries.push(entry);
+        }
         merge_outcome(
             &mut walk,
             FileOutcome {
@@ -696,7 +841,8 @@ where
     // The identity is the stable key, not the file's location text: a
     // tree spells its locations as it sees fit.
     walk.timings.sort_by_key(|(key, _)| *key);
-    Ok(walk.into_parts())
+    let (ingested, timings) = walk.into_parts();
+    Ok((ingested, timings, cache_outcome))
 }
 
 fn merge_outcome(walk: &mut RegionWalk, outcome: FileOutcome) {
@@ -767,6 +913,10 @@ struct Staged {
     chunks: usize,
     open: Duration,
     hash: Duration,
+    /// The file's cache payload, present only when the run populates the
+    /// region-image cache (a fused commit). `None` for a history-only commit
+    /// or a preview.
+    cache: Option<CachePayload>,
 }
 
 /// One chunk payload waiting for its CAS write.
@@ -775,12 +925,26 @@ struct ChunkWrite {
     payload: Vec<u8>,
 }
 
+/// The proof a file contributes to the region cache: the region node its
+/// chunks produce and the content hash of the image read.
+struct CachePayload {
+    /// Region node the file's chunks produce; `None` when it holds none.
+    region: Option<RegionHash>,
+    /// Content hash of the raw image.
+    mca_hash: McaHash,
+}
+
 /// Open the region file, then hash and stage every in-scope chunk.
+///
+/// When `populate_cache` is set, the whole image is retained for the cache and
+/// keyed under the region node its chunks produce, exactly as the cache-update
+/// pass does - the fused commit reads and hashes each file once for both ends.
 fn stage_file<W: WorldTree>(
     region: &W::Region,
     key: RegionKey,
     scope: &Scope,
     time: &impl Clock,
+    populate_cache: bool,
 ) -> Result<Staged, AppError>
 where
     W::Error: Send + Sync + 'static,
@@ -804,7 +968,16 @@ where
             }
         })
         .map_err(image_error::<W>)?;
-    failure.map_or(Ok(staged), Err)
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    if populate_cache {
+        staged.cache = Some(CachePayload {
+            region: file_region_hash(&staged.entries),
+            mca_hash: McaHash::new(hash_bytes(image.image())),
+        });
+    }
+    Ok(staged)
 }
 
 /// Hash one raw chunk and stage its snapshot change.

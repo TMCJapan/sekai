@@ -13,11 +13,13 @@
 //! region unproven and the caller falls back to its per-chunk path. It
 //! never writes to the cache.
 //!
-//! The population side ([`WorldHandleMut::update_cache`]) is the only
-//! writer: it keys each file under the region node its own chunks produce,
-//! so the entry is sound by construction and ready for the next commit
-//! that names it. Commit itself records history only; `sekai commit` runs
-//! the update pass before recording (ADR-0034).
+//! The population side ([`WorldHandleMut::update_cache`] and the fused
+//! whole-world path through `commit_with_cache`) keys each file under the
+//! region node its own chunks produce, so the entry is sound by construction
+//! and ready for the next commit that names it. A plain commit records
+//! history only; `sekai commit` fuses population with recording for a
+//! whole-world scope and falls back to running the update pass before
+//! recording for a partial scope (ADR-0034, ADR-0051).
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
@@ -124,6 +126,18 @@ where
         .collect()
 }
 
+/// What a cache-population pass contributed: entry counts, collected rows and
+/// put time.
+#[derive(Default)]
+pub(crate) struct CacheOutcome {
+    /// Populated-entry counts for the cache-update report.
+    pub(crate) report: CacheUpdateReport,
+    /// Rows awaiting the batched cache write.
+    pub(crate) entries: Vec<(RegionHash, McaHash)>,
+    /// Time spent in cache puts.
+    pub(crate) put: Duration,
+}
+
 /// Cache-update behavior knobs.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CacheUpdateOptions {}
@@ -163,9 +177,9 @@ where
     W::Error: Send + Sync + 'static,
 {
     /// Populate the region-image cache from the live world without
-    /// recording a commit (ADR-0033). This is the cache's only population
-    /// path: commit records history only, and `sekai commit` runs this
-    /// pass before recording (ADR-0034).
+    /// recording a commit (ADR-0033). This is the standalone population
+    /// pass: a plain commit records history only, and the fused whole-world
+    /// commit fuses this population into its ingest (ADR-0051).
     ///
     /// Every discovered file is read and its chunks normalized exactly as
     /// commit ingest does, but nothing reaches the CAS or recorded history:

@@ -112,11 +112,32 @@ pub trait ThreadRunner: Sized {
         F: Fn(T) -> Fut,
         Fut: Future<Output = R>,
     {
+        self.run_async_with_capacity(items, f, self.parallelism())
+    }
+
+    /// [`Self::run_async`] with an explicit in-flight cap, decoupled from the
+    /// runner's thread parallelism.
+    ///
+    /// A pipeline whose per-item work has two stages with different optimal
+    /// concurrency (CPU-bound file work vs. a contended store write) can hold
+    /// more items in flight than there are worker threads, so the fast stage
+    /// keeps running while the slow stage drains at its own bounded rate.
+    fn run_async_with_capacity<I, F, Fut, T, R>(
+        &self,
+        items: I,
+        f: F,
+        capacity: usize,
+    ) -> impl JobSet<R>
+    where
+        I: IntoIterator<Item = T>,
+        F: Fn(T) -> Fut,
+        Fut: Future<Output = R>,
+    {
         AsyncJobs {
             items: items.into_iter(),
             f,
             active: VecDeque::new(),
-            capacity: self.parallelism(),
+            capacity: capacity.max(1),
             stopped: false,
             _output: PhantomData,
         }
@@ -453,6 +474,58 @@ mod tests {
         ));
         assert_eq!(started.get(), 3);
         assert_eq!(drain(&mut jobs).len(), 9);
+    }
+
+    #[test]
+    fn run_async_with_capacity_exceeds_runner_parallelism() {
+        use alloc::rc::Rc;
+        use core::cell::Cell;
+
+        let started = Rc::new(Cell::new(0));
+        let count = Rc::clone(&started);
+        let runner = Fixed::new(1);
+        let mut jobs = runner.run_async_with_capacity(
+            0..10,
+            move |x| {
+                count.set(count.get() + 1);
+                async move { x }
+            },
+            3,
+        );
+        // The explicit capacity decouples the in-flight count from the
+        // runner's single worker.
+        assert_eq!(started.get(), 0);
+        assert!(matches!(
+            poll_once(jobs.join_next()),
+            Poll::Ready(Some(Ok(0)))
+        ));
+        assert_eq!(started.get(), 3);
+        assert_eq!(drain(&mut jobs).len(), 9);
+    }
+
+    #[test]
+    fn run_async_with_capacity_zero_still_makes_progress() {
+        use alloc::rc::Rc;
+        use core::cell::Cell;
+
+        let started = Rc::new(Cell::new(0));
+        let count = Rc::clone(&started);
+        let runner = Fixed::new(2);
+        let mut jobs = runner.run_async_with_capacity(
+            0..3,
+            move |x| {
+                count.set(count.get() + 1);
+                async move { x }
+            },
+            0,
+        );
+        // Zero clamps to one in-flight future instead of stalling the set.
+        assert!(matches!(
+            poll_once(jobs.join_next()),
+            Poll::Ready(Some(Ok(0)))
+        ));
+        assert_eq!(started.get(), 1);
+        assert_eq!(drain(&mut jobs), vec![1, 2]);
     }
 
     #[test]

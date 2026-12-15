@@ -57,6 +57,18 @@ requires this output from a release build; see
 `.github/ISSUE_TEMPLATE/perf.yaml` for the required conditions
 (cold/warm, runs, world size).
 
+Initial-commit reference (ADR-0051): a 13 GiB world (12,331 region files,
+2.32M chunks) on a 6-core/12-thread laptop with a virtual disk went from
+~525 s to ~55 s for `commit --jobs 16` (warm page cache, release build with
+the x86_64 AVX2 flags). The wins, in order of impact: fusing the cache
+update and the record into one ingest pass; storing only the 32-byte cache
+content hash instead of a second copy of every image; one batched CAS write
+per file instead of a blocking-pool hop per chunk; `zlib-rs` inflate and
+reused hash buffers; and AVX2 dispatch for blake3/zlib-rs. The remaining
+cost is dominated by the sled blob write path (log reservations serialize
+concurrent writers) and chunk normalization, which overlap but contend for
+the same cores; numbers vary with CPU temperature and disk cache state.
+
 ## CI
 
 `bench.yaml` runs the suites on schedule and manual dispatch (never as

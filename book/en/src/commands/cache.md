@@ -34,10 +34,12 @@ from the world and the snapshot tree.
   ```
 
   It reads and hashes every chunk exactly as a commit would, but writes
-  only cache entries — no blobs, no history metadata, no commit. `sekai commit`
-  runs this same pass before recording; use the standalone command to
-  warm the cache after `cache clean`, or before the first commit, so
-  `diff` and `status` can prove unchanged regions right away. `--world`
+  only cache entries — no blobs, no history metadata, no commit. `sekai
+  commit` fuses this same cache population into its ingest for a whole-world
+  scope, and falls back to running this pass first for a partial scope; use
+  the standalone command to warm the cache after `cache clean`, or before
+  the first commit, so `diff` and `status` can prove unchanged regions right
+  away. `--world`
   defaults to the current directory; `--jobs` sets the hashing worker
   count (`0` means one per CPU). The whole world is hashed: a corrupt or
   unsupported chunk fails the run loudly and writes no new entries.
