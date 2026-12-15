@@ -120,6 +120,25 @@ impl BlobStore for SledBlob {
         .await
     }
 
+    /// One blocking-pool hop for the whole batch, then a tight insert loop.
+    /// `insert` returns the previous value, so novelty is exact without a
+    /// separate probe: half the tree navigations and log reservations of a
+    /// probe-then-insert. A duplicate writes identical bytes (content-addressed),
+    /// which is harmless; owned payloads move into sled without a copy.
+    async fn put_batch(&mut self, writes: Vec<(ChunkHash, Vec<u8>)>) -> Result<usize, Self::Error> {
+        blocking(self.db.clone(), move |db| {
+            let mut inserted = 0;
+            for (hash, payload) in writes {
+                let key = *hash.as_bytes();
+                if db.insert(key, payload).map_err(db_err)?.is_none() {
+                    inserted += 1;
+                }
+            }
+            Ok(inserted)
+        })
+        .await
+    }
+
     /// Batched durability barrier: fsync sled's log.
     ///
     /// `put` only appends to the log, so this is what makes the blobs

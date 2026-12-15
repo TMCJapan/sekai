@@ -603,6 +603,9 @@ struct IngestTimings {
 ///
 /// Proven-unchanged files stage straight from their committed region node
 /// and step at once; `progress` steps as each remaining file is stored.
+///
+/// Each file's whole batch of blobs reaches the CAS in one
+/// [`BlobStore::put_batch`] call instead of a blocking-pool hop per chunk.
 // The proof map joins the existing ingest inputs rather than splitting the
 // shared commit/status pipeline into two functions.
 #[allow(clippy::too_many_arguments)]
@@ -650,20 +653,24 @@ where
     while let Some(joined) = jobs.join_next().await {
         let (key, location, staged) = joined.map_err(worker_error("ingest worker"))?;
         let staged = staged?;
-        let mut new_blobs = 0usize;
-        let mut cas_elapsed = Duration::ZERO;
-        // Store pass: every staged payload reaches the CAS. Stops at the
-        // first failure; the rows it staged are discarded with the error.
-        for write in staged.writes {
-            let started = time.timer();
-            let stored = if dry_run {
-                cas.contains(&write.hash).await.map(|exists| !exists)
-            } else {
-                cas.put(&write.hash, &write.payload).await
-            };
-            cas_elapsed += started.stop();
-            new_blobs += usize::from(stored?);
-        }
+        // Store pass: the whole file's payloads reach the CAS in one
+        // batched call. A preview probes existence instead of storing.
+        let started = time.timer();
+        let writes: Vec<(sekai_util::ChunkHash, Vec<u8>)> = staged
+            .writes
+            .into_iter()
+            .map(|write| (write.hash, write.payload))
+            .collect();
+        let new_blobs = if dry_run {
+            let mut fresh = 0;
+            for (hash, _) in &writes {
+                fresh += usize::from(!cas.contains(hash).await?);
+            }
+            fresh
+        } else {
+            cas.put_batch(writes).await?
+        };
+        let cas_elapsed = started.stop();
         progress.step();
         merge_outcome(
             &mut walk,
