@@ -2056,45 +2056,6 @@ mod tests {
         );
     }
 
-    /// The refusals name what failed, in order; the behavior itself is
-    /// the shared `switch_flow` conformance flow.
-    #[tokio::test]
-    async fn a_switch_names_why_it_was_refused() {
-        let mut meta = memory_meta().await;
-        let root = meta.create_commit(500, &[]).await.unwrap();
-        let other = meta.create_commit(600, &[root]).await.unwrap();
-        for name in ["dev", "held"] {
-            meta.create_ref(&branch(name), root).await.unwrap();
-        }
-        meta.add_worktree(&key("/worlds/held"), on_branch("held"))
-            .await
-            .unwrap();
-        let to = |raw| RefName::parse(raw).unwrap();
-
-        let err = meta
-            .switch_head(&on_branch("dev"), &to("dev"), root)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, StorageError::HeadMoved), "{err}");
-        let err = meta
-            .switch_head(&on_branch("main"), &to("gone"), root)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, StorageError::UnknownRef { ref name } if *name == branch("gone")));
-        let err = meta
-            .switch_head(&on_branch("main"), &to("dev"), other)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, StorageError::BranchMoved { ref name } if *name == branch("dev")));
-        let err = meta
-            .switch_head(&on_branch("main"), &to("held"), root)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, StorageError::BranchCheckedOut { ref name } if *name == branch("held"))
-        );
-    }
-
     #[tokio::test]
     async fn a_switch_attaches_an_unborn_or_detached_head() {
         let mut meta = memory_meta().await;
