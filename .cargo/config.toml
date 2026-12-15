@@ -1,5 +1,17 @@
 [build]
 rustflags = ["-D", "warnings"]
 
+# x86_64 release builds target AVX2 + BMI2 (every x86_64 CPU since ~2013 has
+# them). blake3 and zlib-rs dispatch to their SIMD paths at compile time in
+# `no_std`, so this is what unlocks the fast chunk-hashing path (ADR-0051).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-D", "warnings", "-C", "target-feature=+avx2,+bmi1,+bmi2"]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-D", "warnings", "-C", "target-feature=+avx2,+bmi1,+bmi2"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-D", "warnings", "-C", "target-feature=+avx2,+bmi1,+bmi2"]
+
 [env]
 RUST_BACKTRACE = "1"
