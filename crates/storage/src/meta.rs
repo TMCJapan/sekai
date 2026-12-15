@@ -150,6 +150,23 @@ pub trait MetaStore {
         nodes: &TreeNodes,
     ) -> impl Future<Output = Result<ApplyOutcome, Self::Error>> + Send;
 
+    /// Record received snapshot trees and commits without moving any ref
+    /// or HEAD.
+    ///
+    /// This is the detached receive port used by sync: objects arrive from
+    /// another repository and must land without disturbing the local
+    /// worktree. `commits` must list every parent before its children, and
+    /// each parent must already exist in the store or appear earlier in the
+    /// slice. Every commit ID must equal the canonical [`commit_hash`] of
+    /// its contents. Nodes are verified and inserted before the commits in
+    /// one transaction; already stored objects are left untouched, so
+    /// re-receiving an object stream is idempotent.
+    fn receive_objects(
+        &mut self,
+        commits: &[Commit],
+        nodes: &TreeNodes,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
     /// Apply fresh entries to the parent snapshot, insert the resulting
     /// nodes, and record the commit atomically.
     fn apply_commit_incremental(

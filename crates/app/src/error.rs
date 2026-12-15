@@ -132,6 +132,9 @@ pub enum AppError {
     /// Remote client operation failed.
     #[error(transparent)]
     Remote(#[from] sekai_remote_client::RemoteError),
+    /// Remote sync planning or object validation failed.
+    #[error("{0}")]
+    Fetch(String),
     /// Region image failed to parse or build.
     #[error(transparent)]
     Anvil(#[from] sekai_anvil::AnvilError),

@@ -151,6 +151,14 @@ pub enum StorageError {
         /// Requested commit ID.
         id: CommitId,
     },
+    /// A received commit's ID does not match the canonical hash of its
+    /// contents.
+    CommitHashMismatch {
+        /// ID claimed by the received commit.
+        id: CommitId,
+        /// ID derived from the commit's parents, time, and root.
+        derived: CommitId,
+    },
     /// Database schema version is not supported.
     UnsupportedSchema {
         /// Version found in the store.
@@ -216,6 +224,9 @@ impl fmt::Display for StorageError {
             Self::InvalidTimestamp(millis) => write!(f, "timestamp out of range: {millis}"),
             Self::InvalidSize(size) => write!(f, "region size out of range: {size}"),
             Self::UnknownCommit { id } => write!(f, "unknown commit: {id}"),
+            Self::CommitHashMismatch { id, derived } => {
+                write!(f, "commit {id} does not match its content hash {derived}")
+            }
             Self::UnsupportedSchema { found, supported } => write!(
                 f,
                 "unsupported schema version: {found}, this binary supports {supported} (recreate the store; pre-release stores are not migrated)"
