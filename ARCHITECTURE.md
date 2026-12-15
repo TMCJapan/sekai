@@ -471,20 +471,21 @@ the history: each commit continues its own HEAD, not the newest commit
 in the store.
 
 A switch points the opened worktree's HEAD at another branch, as
-`git switch <branch>` does; besides a commit, it is the only thing that
-moves a HEAD. The branch must exist and no other worktree's HEAD may
-name it. `app` takes the world lock and reads HEAD under it, checks both
-before it touches the world, rebuilds the whole world from the branch's
-commit, and only then moves HEAD, still under that lock: moving HEAD
-first would leave it on the new branch over the old world if the rebuild
-failed, and the next commit would record that world on the new branch.
-The store moves HEAD as a compare-and-set against the HEAD `app` read and
-the commit it rebuilt from, which the branch must still name, and repeats
-the branch checks, in one transaction. A commit or a switch of that world
-moves HEAD only under its lock, so only a write that does not take it,
-such as a ref operation or another worktree's switch, can fail the
-compare-and-set. A HEAD that leaves an unborn branch leaves nothing of
-it, since an unborn branch has no ref.
+`git switch <branch>` does; besides a commit and a branch rename, it is
+the only thing that moves a HEAD. The branch must exist and no other
+worktree's HEAD may name it. `app` takes the world lock and reads HEAD
+under it, checks both before it touches the world, rebuilds the whole
+world from the branch's commit, and only then moves HEAD, still under
+that lock: moving HEAD first would leave it on the new branch over the
+old world if the rebuild failed, and the next commit would record that
+world on the new branch. The store moves HEAD as a compare-and-set
+against the HEAD `app` read and the commit it rebuilt from, which the
+branch must still name, and repeats the branch checks, in one
+transaction. A commit or a switch of that world moves HEAD only under
+its lock, so only a write that does not take it, such as a ref
+operation or another worktree's switch, can fail the compare-and-set.
+A HEAD that leaves an unborn branch leaves nothing of it, since an
+unborn branch has no ref.
 
 Refs point at commit hashes. Like Git, identity is derived from content;
 a recorded commit is immutable, so a ref's target keeps resolving to the

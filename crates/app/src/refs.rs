@@ -106,10 +106,12 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     }
 
     /// Refuse a branch another worktree's HEAD names, reporting the store's
-    /// [`StorageError::BranchCheckedOut`]. The caller checks the opened
-    /// worktree first ([`AppError::CheckedOut`]); this runs before a start
-    /// point is resolved or a ref looked up, so the refusal keeps its
-    /// precedence. Every write repeats the check in its transaction.
+    /// [`StorageError::BranchCheckedOut`]. The caller handles the opened
+    /// worktree's own HEAD first (a ref operation refuses it with
+    /// [`AppError::CheckedOut`]) and decides where this refusal ranks among
+    /// its other checks: a ref operation runs it before a start point is
+    /// resolved or a ref looked up, a switch once the branch is found.
+    /// Every write repeats the check in its transaction.
     pub(crate) async fn refuse_checked_out(&self, name: &Ref) -> Result<(), AppError> {
         if self.store.meta().checked_out(name).await? {
             return Err(AppError::Storage(StorageError::BranchCheckedOut {

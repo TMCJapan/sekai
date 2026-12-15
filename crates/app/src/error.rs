@@ -250,8 +250,9 @@ pub enum AppError {
     /// the branch, or checked it out in another worktree in between. The
     /// world holds the branch's commit while HEAD stays where it was, so a
     /// commit now would record that world on HEAD's branch. Rebuild the
-    /// world from HEAD with a checkout first, or retry the switch; a switch
-    /// to HEAD's own branch rebuilds nothing.
+    /// world from HEAD with a checkout first, or retry the switch.
+    /// Switching back to HEAD's branch does not repair the world: HEAD
+    /// already names that branch, so the switch changes nothing.
     #[error("the world was rebuilt from branch '{branch}', but HEAD was not switched to it")]
     SwitchIncomplete {
         /// The branch switched to.

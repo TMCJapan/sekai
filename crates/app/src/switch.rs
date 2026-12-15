@@ -74,10 +74,10 @@ where
     /// overwrites them. See
     /// [`WorldHandleMut::checkout`](crate::instance::WorldHandleMut::checkout)
     /// for the rebuild's failure and cancellation guarantees. HEAD stays
-    /// where it was when the rebuild fails, and when the switch is
-    /// cancelled, even once the rebuild has finished: the world may then
-    /// hold the branch while HEAD still names the old one, and switching
-    /// again rebuilds the world and moves HEAD.
+    /// where it was when the rebuild fails or is cancelled. A switch
+    /// cancelled once the rebuild has finished may or may not have moved
+    /// HEAD: the world may then hold the branch while HEAD still names the
+    /// old one, and switching again rebuilds the world and moves HEAD.
     pub async fn switch(
         &mut self,
         branch: RefName,
