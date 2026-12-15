@@ -38,6 +38,4 @@ sekai-anvil.workspace = true
 # The in-memory keyring fake lets the login flow's unit tests run without a
 # platform secret store (headless CI has none).
 sekai-credential-local = { workspace = true, features = ["testing"] }
-# Builds the store refusal an incomplete switch carries.
-sekai-storage.workspace = true
 tempfile.workspace = true

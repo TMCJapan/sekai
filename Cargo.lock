@@ -2354,7 +2354,6 @@ dependencies = [
  "sekai-credential-local",
  "sekai-platform",
  "sekai-remote-client-local",
- "sekai-storage",
  "sekai-storage-local",
  "sekai-util",
  "sekai-world-local",

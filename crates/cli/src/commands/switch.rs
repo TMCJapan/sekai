@@ -169,7 +169,7 @@ mod tests {
     fn hints_at_a_way_out_only_for_an_incomplete_switch() {
         let incomplete = AppError::SwitchIncomplete {
             branch: "dev".to_owned(),
-            source: sekai_storage::StorageError::HeadMoved,
+            source: sekai_app::StorageError::HeadMoved,
         };
         assert_eq!(
             hint(&incomplete).as_deref(),
