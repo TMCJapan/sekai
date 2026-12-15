@@ -15,6 +15,16 @@ pub enum Head {
     Detached(CommitId),
 }
 
+impl Head {
+    /// The branch HEAD names, born or unborn; `None` when detached.
+    pub const fn branch(&self) -> Option<&RefName> {
+        match self {
+            Self::Branch(branch) => Some(branch),
+            Self::Detached(_) => None,
+        }
+    }
+}
+
 /// A HEAD resolved against the refs: what [`Head`] stores, plus whether
 /// the branch it names has a commit yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +75,13 @@ impl HeadState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_head_reports_its_branch() {
+        let main = RefName::parse("main").unwrap();
+        assert_eq!(Head::Branch(main.clone()).branch(), Some(&main));
+        assert_eq!(Head::Detached(CommitId([1; 32])).branch(), None);
+    }
 
     #[test]
     fn a_resolved_head_reports_its_commit_and_branch() {
