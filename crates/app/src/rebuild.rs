@@ -1,5 +1,6 @@
 //! World rebuilds: resolve a commit's restore set, then rebuild world
-//! files from it. Checkout and restore are entries over this one engine.
+//! files from it. Checkout, restore, and switch are entries over this one
+//! engine.
 //!
 //! Rationale: [`plan_rebuild`] resolves the restore set (which blobs each
 //! region file needs) straight from the store traits; what only this layer
