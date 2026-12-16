@@ -97,17 +97,24 @@ fn inflate_zlib_into(
         }
         let base = out.len();
         out.resize((base + 64 * 1024).min(MAX_DECOMPRESSED), 0);
-        let consumed = usize::try_from(infl.total_in()).map_err(|_| AnvilError::Zlib)?;
-        let input = body.get(consumed..).ok_or(AnvilError::Zlib)?;
-        let status = infl
-            .decompress(input, &mut out[base..], InflateFlush::Finish)
-            .map_err(|_| AnvilError::Zlib)?;
+        let before_in = infl.total_in();
+        let input = body
+            .get(usize::try_from(before_in).map_err(|_| AnvilError::Zlib)?..)
+            .ok_or(AnvilError::Zlib)?;
+        let before_out = infl.total_out();
+        let status = infl.decompress(input, &mut out[base..], InflateFlush::Finish);
         let written = usize::try_from(infl.total_out()).map_err(|_| AnvilError::Zlib)?;
         out.truncate(written);
-        match status {
+        match status.map_err(|_| AnvilError::Zlib)? {
             Status::StreamEnd => return Ok(()),
-            // Output filled before the stream ended: grow and continue.
-            Status::Ok | Status::BufError => {}
+            // `Finish` reports `BufError` for any incomplete stream, including
+            // one whose input is exhausted. A call that moved neither counter
+            // can never make progress: the body is truncated.
+            Status::Ok | Status::BufError => {
+                if infl.total_in() == before_in && infl.total_out() == before_out {
+                    return Err(AnvilError::Zlib);
+                }
+            }
         }
     }
 }
@@ -512,6 +519,43 @@ mod tests {
 
         assert_eq!(decompress_into(&coded, &mut out), Ok(Compression::Lz4),);
         assert_eq!(out, b"hello");
+    }
+
+    /// A zlib body that ends before the stream does has no complete output;
+    /// the decoder must reject it instead of retrying the exhausted input
+    /// forever. Cuts cover the empty body, the bare header, partial deflate
+    /// data, and a missing adler32 trailer.
+    #[test]
+    fn zlib_rejects_truncated_bodies() {
+        let good = zlib_body(b"nbt-body");
+
+        for cut in [1, 2, 3, good.len() / 2, good.len() - 1] {
+            let mut out = Vec::new();
+            assert_eq!(
+                decompress_into(&good[..cut], &mut out),
+                Err(AnvilError::Zlib),
+                "accepted a body cut at {cut}"
+            );
+        }
+    }
+
+    /// The inflate state is reused across chunks, so a rejected body must
+    /// leave it ready for the next one.
+    #[test]
+    fn zlib_state_recovers_after_a_truncated_body() {
+        let good = zlib_body(b"nbt-body");
+        let mut infl = zlib_rs::Inflate::new(true, 15);
+        let mut out = Vec::new();
+
+        assert_eq!(
+            decompress_into_with(&good[..good.len() - 1], &mut out, &mut infl),
+            Err(AnvilError::Zlib)
+        );
+        assert_eq!(
+            decompress_into_with(&good, &mut out, &mut infl),
+            Ok(Compression::Zlib)
+        );
+        assert_eq!(out, b"nbt-body");
     }
 
     #[test]
