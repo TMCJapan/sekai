@@ -26,11 +26,18 @@ use serde::{Deserialize, Serialize};
 /// ring's provider constructor is deprecated because ring lacks
 /// post-quantum key exchange; ring stays because `aws-lc-rs` needs cmake
 /// on every release target.
+///
+/// Connections time out after 10 seconds and each read after 30 seconds of
+/// inactivity. There is no total-request deadline: a healthy bulk fetch may
+/// legitimately transfer a large closure over a slow link.
 #[expect(deprecated, reason = "ring is kept for cc-only builds; see ADR-0042")]
 pub fn http_client() -> Result<reqwest::Client, RemoteError> {
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+    const READ_TIMEOUT: Duration = Duration::from_secs(30);
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
         .build()
         .map_err(|err| RemoteError::Local {
             message: format!("failed to build the HTTP client: {err}"),
@@ -79,19 +86,42 @@ fn now_unix_ms() -> Result<i64, RemoteError> {
     })
 }
 
+/// Attach an unexpired bearer token when one is stored. Public endpoints
+/// still proceed anonymously when the stored credential expired; returning
+/// its expiry lets a 401 turn into the sign-in hint for private endpoints.
 fn authorize_optional(
     request: reqwest::RequestBuilder,
     credential: Option<&Credential>,
-) -> Result<reqwest::RequestBuilder, RemoteError> {
+) -> Result<(reqwest::RequestBuilder, Option<i64>), RemoteError> {
     let Some(credential) = credential else {
-        return Ok(request);
+        return Ok((request, None));
     };
     let now_ms = now_unix_ms()?;
     if credential.expires_at_ms > now_ms {
-        Ok(request.bearer_auth(&credential.token))
+        Ok((request.bearer_auth(&credential.token), None))
     } else {
-        Ok(request)
+        Ok((request, Some(credential.expires_at_ms)))
     }
+}
+
+fn expired_credential_error(base: &Url, expires_at_ms: i64) -> RemoteError {
+    RemoteError::ExpiredCredential {
+        remote: sekai_credential_local::remote_key(base),
+        expires_at: format_time_ms(expires_at_ms),
+    }
+}
+
+fn check_expired_optional(
+    response: &reqwest::Response,
+    expired_at_ms: Option<i64>,
+    base: &Url,
+) -> Result<(), RemoteError> {
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        && let Some(expires_at_ms) = expired_at_ms
+    {
+        return Err(expired_credential_error(base, expires_at_ms));
+    }
+    Ok(())
 }
 
 fn authorize_required(
@@ -105,10 +135,7 @@ fn authorize_required(
     };
     let now_ms = now_unix_ms()?;
     if credential.expires_at_ms <= now_ms {
-        return Err(RemoteError::ExpiredCredential {
-            remote,
-            expires_at: format_time_ms(credential.expires_at_ms),
-        });
+        return Err(expired_credential_error(base, credential.expires_at_ms));
     }
     Ok(request.bearer_auth(&credential.token))
 }
@@ -213,7 +240,7 @@ impl RemoteClient for LocalRemoteClient {
             .http
             .get(info_url)
             .header(reqwest::header::ACCEPT, "application/json");
-        let request = authorize_optional(request, self.credential.as_ref())?;
+        let (request, expired_at_ms) = authorize_optional(request, self.credential.as_ref())?;
         let response = request
             .send()
             .await
@@ -222,6 +249,7 @@ impl RemoteClient for LocalRemoteClient {
                 target: display_url.clone(),
                 detail: err.to_string(),
             })?;
+        check_expired_optional(&response, expired_at_ms, &self.base)?;
         let advertisement: wire::Advertisement = response_json(response, &operation).await?;
         wire::parse_advertisement(advertisement).map_err(|message| RemoteError::Protocol {
             operation: operation.clone(),
@@ -246,7 +274,7 @@ impl RemoteClient for LocalRemoteClient {
             .post(fetch_url)
             .header(reqwest::header::ACCEPT, "application/octet-stream")
             .json(&request);
-        let request = authorize_optional(request, self.credential.as_ref())?;
+        let (request, expired_at_ms) = authorize_optional(request, self.credential.as_ref())?;
         let response = request
             .send()
             .await
@@ -255,11 +283,8 @@ impl RemoteClient for LocalRemoteClient {
                 target: display_url.clone(),
                 detail: err.to_string(),
             })?;
-        let body = response_bytes(response, &operation).await?;
-        wire::decode_stream(&body).map_err(|message| RemoteError::Protocol {
-            operation: operation.clone(),
-            message,
-        })
+        check_expired_optional(&response, expired_at_ms, &self.base)?;
+        decode_fetch_response(response, &operation).await
     }
 
     async fn create_repo(
@@ -331,18 +356,57 @@ impl RemoteClient for LocalRemoteClient {
     }
 }
 
+fn response_too_large(operation: &str) -> RemoteError {
+    RemoteError::Protocol {
+        operation: operation.to_owned(),
+        message: format!(
+            "response body exceeds the {} byte cap",
+            wire::MAX_RESPONSE_LEN
+        ),
+    }
+}
+
+fn max_response_len_u64() -> u64 {
+    u64::try_from(wire::MAX_RESPONSE_LEN).unwrap_or(u64::MAX)
+}
+
+/// Read a bounded response body as chunks without a full-body copy.
+async fn read_response_body(
+    mut response: reqwest::Response,
+    operation: &str,
+) -> Result<Vec<u8>, RemoteError> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_response_len_u64())
+    {
+        return Err(response_too_large(operation));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| RemoteError::Protocol {
+            operation: operation.to_owned(),
+            message: format!("got an unreadable response: {err}"),
+        })?
+    {
+        let next_len = body.len().checked_add(chunk.len());
+        if next_len.is_none_or(|len| len > wire::MAX_RESPONSE_LEN) {
+            return Err(response_too_large(operation));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// Decode a successful response body, or turn the remote's error body
 /// into the client's error surface.
 async fn response_json<T: DeserializeOwned>(
     response: reqwest::Response,
     operation: &str,
 ) -> Result<T, RemoteError> {
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(http_error(operation, status.as_u16(), &body));
-    }
-    response.json().await.map_err(|err| RemoteError::Protocol {
+    let body = response_bytes(response, operation).await?;
+    serde_json::from_slice(&body).map_err(|err| RemoteError::Protocol {
         operation: operation.to_owned(),
         message: format!("got an unreadable response: {err}"),
     })
@@ -353,18 +417,51 @@ async fn response_bytes(
     operation: &str,
 ) -> Result<Vec<u8>, RemoteError> {
     let status = response.status();
-    let body = response
-        .bytes()
-        .await
-        .map_err(|err| RemoteError::Protocol {
-            operation: operation.to_owned(),
-            message: format!("got an unreadable response: {err}"),
-        })?;
+    let body = read_response_body(response, operation).await?;
     if !status.is_success() {
         let text = String::from_utf8_lossy(&body);
         return Err(http_error(operation, status.as_u16(), &text));
     }
-    Ok(body.to_vec())
+    Ok(body)
+}
+
+/// Stream and verify a fetch response without buffering the whole body.
+async fn decode_fetch_response(
+    mut response: reqwest::Response,
+    operation: &str,
+) -> Result<Vec<RemoteObject>, RemoteError> {
+    let status = response.status();
+    if !status.is_success() {
+        let body = read_response_body(response, operation).await?;
+        let text = String::from_utf8_lossy(&body);
+        return Err(http_error(operation, status.as_u16(), &text));
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_response_len_u64())
+    {
+        return Err(response_too_large(operation));
+    }
+    let mut decoder = wire::ObjectStreamDecoder::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| RemoteError::Protocol {
+            operation: operation.to_owned(),
+            message: format!("got an unreadable response: {err}"),
+        })?
+    {
+        decoder
+            .push(&chunk)
+            .map_err(|message| RemoteError::Protocol {
+                operation: operation.to_owned(),
+                message,
+            })?;
+    }
+    decoder.finish().map_err(|message| RemoteError::Protocol {
+        operation: operation.to_owned(),
+        message,
+    })
 }
 
 fn http_error(operation: &str, status: u16, body: &str) -> RemoteError {
@@ -486,6 +583,31 @@ mod tests {
             .to_string();
         assert!(err.contains("expired"), "{err}");
         assert!(err.contains("sekai auth login"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn optional_auth_skips_an_expired_credential_without_failing_public_reads() {
+        let expired = Credential {
+            expires_at_ms: 0,
+            ..credential()
+        };
+        let (builder, skipped) = authorize_optional(request(), Some(&expired)).unwrap();
+        let built = builder.build().unwrap();
+        assert_eq!(skipped, Some(0));
+        assert!(
+            built
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .is_none()
+        );
+
+        let (builder, skipped) = authorize_optional(request(), Some(&credential())).unwrap();
+        let built = builder.build().unwrap();
+        assert_eq!(skipped, None);
+        assert_eq!(
+            built.headers().get(reqwest::header::AUTHORIZATION).unwrap(),
+            "Bearer session-token"
+        );
     }
 
     #[test]

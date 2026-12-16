@@ -14,6 +14,9 @@ use serde::Deserialize;
 /// Largest single object payload accepted from a remote.
 const MAX_OBJECT_LEN: u64 = 512 * 1024 * 1024;
 
+/// Largest complete response body accepted from a remote.
+pub(crate) const MAX_RESPONSE_LEN: usize = 1024 * 1024 * 1024;
+
 /// Internal wire decoding failure; the caller attaches the operation.
 pub(crate) type WireError = String;
 
@@ -48,7 +51,137 @@ impl RecordKind {
     }
 }
 
+const RECORD_HEADER_LEN: usize = 1 + 32 + 8;
+
+struct RecordHeader {
+    kind: RecordKind,
+    hash: [u8; 32],
+    len: usize,
+}
+
+fn parse_record_header(header: &[u8; RECORD_HEADER_LEN]) -> Result<RecordHeader, WireError> {
+    let kind = RecordKind::from_byte(header[0])?;
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&header[1..33]);
+    let mut len_bytes = [0u8; 8];
+    len_bytes.copy_from_slice(&header[33..41]);
+    let len = u64::from_be_bytes(len_bytes);
+    if len > MAX_OBJECT_LEN {
+        return Err(format!(
+            "object payload too large: {len} bytes exceeds cap {MAX_OBJECT_LEN}"
+        ));
+    }
+    let len = usize::try_from(len).map_err(|_| String::from("object payload length overflow"))?;
+    Ok(RecordHeader { kind, hash, len })
+}
+
+struct PendingRecord {
+    kind: RecordKind,
+    hash: [u8; 32],
+    len: usize,
+    payload: Vec<u8>,
+}
+
+/// Incremental verifier for one fetch object stream.
+///
+/// Network chunks are fed in arbitrary boundaries; each complete record is
+/// verified before its payload is moved into the returned object, so a
+/// single record is buffered at a time and the full response is never
+/// copied or retained.
+pub(crate) struct ObjectStreamDecoder {
+    header: [u8; RECORD_HEADER_LEN],
+    header_len: usize,
+    record: Option<PendingRecord>,
+    objects: Vec<RemoteObject>,
+    received: usize,
+}
+
+impl ObjectStreamDecoder {
+    /// Start decoding a response stream.
+    pub(crate) const fn new() -> Self {
+        Self {
+            header: [0; RECORD_HEADER_LEN],
+            header_len: 0,
+            record: None,
+            objects: Vec::new(),
+            received: 0,
+        }
+    }
+
+    /// Accept the next chunk of response bytes.
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), WireError> {
+        let total = self
+            .received
+            .checked_add(chunk.len())
+            .ok_or_else(|| String::from("response body length overflow"))?;
+        if total > MAX_RESPONSE_LEN {
+            return Err(format!(
+                "response body of {total} bytes exceeds cap {MAX_RESPONSE_LEN}"
+            ));
+        }
+        self.received = total;
+        let mut input = chunk;
+        while !input.is_empty() {
+            if let Some(record) = self.record.as_mut() {
+                let remaining = record.len - record.payload.len();
+                let take = remaining.min(input.len());
+                record.payload.extend_from_slice(&input[..take]);
+                input = &input[take..];
+                if record.payload.len() == record.len
+                    && let Some(record) = self.record.take()
+                {
+                    let object = decode_record(record.kind, record.hash, record.payload)?;
+                    self.objects.push(object);
+                }
+                continue;
+            }
+            let remaining = RECORD_HEADER_LEN - self.header_len;
+            let take = remaining.min(input.len());
+            let end = self.header_len + take;
+            self.header[self.header_len..end].copy_from_slice(&input[..take]);
+            self.header_len = end;
+            input = &input[take..];
+            if self.header_len == RECORD_HEADER_LEN {
+                let header = self.header;
+                self.header_len = 0;
+                let RecordHeader { kind, hash, len } = parse_record_header(&header)?;
+                if len == 0 {
+                    let object = decode_record(kind, hash, Vec::new())?;
+                    self.objects.push(object);
+                } else {
+                    self.record = Some(PendingRecord {
+                        kind,
+                        hash,
+                        len,
+                        payload: Vec::new(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Finish decoding and return every verified object in stream order.
+    pub(crate) fn finish(self) -> Result<Vec<RemoteObject>, WireError> {
+        if let Some(record) = self.record {
+            return Err(format!(
+                "truncated object payload: need {} bytes, only {} remain",
+                record.len,
+                record.payload.len()
+            ));
+        }
+        if self.header_len != 0 {
+            return Err(format!(
+                "truncated object stream header: {} bytes remain, expected {RECORD_HEADER_LEN}",
+                self.header_len
+            ));
+        }
+        Ok(self.objects)
+    }
+}
+
 /// One length-prefixed record borrowed from an object stream.
+#[cfg(test)]
 pub(crate) struct Record<'a> {
     /// Record kind.
     pub(crate) kind: RecordKind,
@@ -59,11 +192,13 @@ pub(crate) struct Record<'a> {
 }
 
 /// Cursor over an object-stream body.
+#[cfg(test)]
 pub(crate) struct ObjectReader<'a> {
     bytes: &'a [u8],
     offset: usize,
 }
 
+#[cfg(test)]
 impl<'a> ObjectReader<'a> {
     /// Start reading `bytes`.
     pub(crate) const fn new(bytes: &'a [u8]) -> Self {
@@ -72,31 +207,19 @@ impl<'a> ObjectReader<'a> {
 
     /// Read the next complete record, or `None` at the end.
     pub(crate) fn next_record(&mut self) -> Result<Option<Record<'a>>, WireError> {
-        const HEADER_LEN: usize = 1 + 32 + 8;
         if self.offset == self.bytes.len() {
             return Ok(None);
         }
         let remaining = self.bytes.len() - self.offset;
-        if remaining < HEADER_LEN {
+        if remaining < RECORD_HEADER_LEN {
             return Err(format!(
-                "truncated object stream header: {remaining} bytes remain, expected {HEADER_LEN}"
+                "truncated object stream header: {remaining} bytes remain, expected {RECORD_HEADER_LEN}"
             ));
         }
-        let header = &self.bytes[self.offset..self.offset + HEADER_LEN];
-        let kind = RecordKind::from_byte(header[0])?;
-        let mut hash = [0u8; 32];
-        hash.copy_from_slice(&header[1..33]);
-        let mut len_bytes = [0u8; 8];
-        len_bytes.copy_from_slice(&header[33..41]);
-        let len = u64::from_be_bytes(len_bytes);
-        if len > MAX_OBJECT_LEN {
-            return Err(format!(
-                "object payload too large: {len} bytes exceeds cap {MAX_OBJECT_LEN}"
-            ));
-        }
-        let len =
-            usize::try_from(len).map_err(|_| String::from("object payload length overflow"))?;
-        let start = self.offset + HEADER_LEN;
+        let mut header = [0u8; RECORD_HEADER_LEN];
+        header.copy_from_slice(&self.bytes[self.offset..self.offset + RECORD_HEADER_LEN]);
+        let RecordHeader { kind, hash, len } = parse_record_header(&header)?;
+        let start = self.offset + RECORD_HEADER_LEN;
         let end = start
             .checked_add(len)
             .ok_or_else(|| String::from("object stream offset overflow"))?;
@@ -143,27 +266,35 @@ struct RawRef {
 pub(crate) fn parse_advertisement(
     advertisement: Advertisement,
 ) -> Result<Vec<RemoteRef>, WireError> {
-    if let Some(protocol) = advertisement.protocol
+    let Advertisement {
+        protocol,
+        hash,
+        active,
+        refs: raw_refs,
+    } = advertisement;
+    if let Some(protocol) = protocol
         && protocol != 1
     {
         return Err(format!(
             "unsupported remote protocol {protocol}; this client speaks protocol 1"
         ));
     }
-    if let Some(hash) = advertisement.hash.as_deref()
+    if let Some(hash) = hash.as_deref()
         && hash != "blake3-256"
     {
         return Err(format!("unsupported remote hash algorithm {hash:?}"));
     }
-    let mut refs = Vec::with_capacity(advertisement.refs.len());
-    for raw in advertisement.refs {
-        let name = normalize_ref_name(
-            &raw.name,
-            raw.kind.as_deref(),
-            advertisement.active.as_deref(),
-            raw.active,
-        )
-        .map_err(|message| format!("invalid advertised ref name {:?}: {message}", raw.name))?;
+    let advertised_active = active
+        .as_deref()
+        .map(|raw| {
+            normalize_ref_name(raw, None)
+                .map_err(|message| format!("invalid active ref name {raw:?}: {message}"))
+        })
+        .transpose()?;
+    let mut refs = Vec::with_capacity(raw_refs.len());
+    for raw in raw_refs {
+        let name = normalize_ref_name(&raw.name, raw.kind.as_deref())
+            .map_err(|message| format!("invalid advertised ref name {:?}: {message}", raw.name))?;
         let commit = CommitId::from_str(&raw.commit).map_err(|err| {
             format!(
                 "invalid commit id {:?} for advertised ref {name}: {err}",
@@ -171,21 +302,15 @@ pub(crate) fn parse_advertisement(
             )
         })?;
         refs.push(RemoteRef {
+            active: raw.active || advertised_active.as_ref() == Some(&name),
             name,
             commit,
-            active: raw.active,
         });
     }
     Ok(refs)
 }
 
-fn normalize_ref_name(
-    raw: &str,
-    kind: Option<&str>,
-    advertisement_active: Option<&str>,
-    entry_active: bool,
-) -> Result<Ref, WireError> {
-    let _ = (advertisement_active, entry_active);
+fn normalize_ref_name(raw: &str, kind: Option<&str>) -> Result<Ref, WireError> {
     if let Ok(full) = Ref::from_full(raw) {
         return Ok(full);
     }
@@ -252,6 +377,11 @@ pub(crate) fn decode_commit(hash: [u8; 32], payload: &[u8]) -> Result<Commit, Wi
     for bytes in payload[offset..offset + parents_len].as_chunks::<32>().0 {
         parents.push(CommitId(*bytes));
     }
+    if parents.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(String::from(
+            "commit parents must be strictly ascending (sorted and unique)",
+        ));
+    }
     offset += parents_len;
     let mut time_bytes = [0u8; 8];
     time_bytes.copy_from_slice(&payload[offset..offset + 8]);
@@ -297,11 +427,13 @@ pub(crate) fn decode_region(hash: [u8; 32], payload: &[u8]) -> Result<RegionHash
 /// Verify a chunk blob against its normalized chunk hash.
 ///
 /// The record stream does not carry the region kind, so the payload is
-/// accepted when any legal family's normalization produces the key: the
-/// server applies the same rule with the kind it stored under.
+/// accepted when either legal rule's normalization produces the key: the
+/// region-family normalized digest, or the validated raw NBT digest shared by
+/// the entities and poi families. The server applies the same rule with the
+/// kind it stored under.
 pub(crate) fn verify_blob(hash: ChunkHash, payload: &[u8]) -> Result<(), WireError> {
     let mut last_mismatch = None;
-    for kind in [RegionKind::Region, RegionKind::Entities, RegionKind::Poi] {
+    for kind in [RegionKind::Region, RegionKind::Entities] {
         match Chunk::new(kind, 0, 0, payload).normalized_hash() {
             Ok(actual) if actual == hash => return Ok(()),
             Ok(actual) => last_mismatch = Some(actual),
@@ -314,53 +446,45 @@ pub(crate) fn verify_blob(hash: ChunkHash, payload: &[u8]) -> Result<(), WireErr
     )
 }
 
-/// Decode and verify one complete fetch object stream.
-pub(crate) fn decode_stream(body: &[u8]) -> Result<Vec<RemoteObject>, WireError> {
-    let mut reader = ObjectReader::new(body);
-    let mut objects = Vec::new();
-    while let Some(record) = reader.next_record()? {
-        match record.kind {
-            RecordKind::Commands => {
-                return Err(String::from(
-                    "fetch response carried a push-only commands record",
-                ));
-            }
-            RecordKind::Blob => {
-                let hash = ChunkHash::new(record.hash);
-                verify_blob(hash, record.payload)?;
-                objects.push(RemoteObject::Blob {
-                    hash,
-                    payload: record.payload.to_vec(),
-                });
-            }
-            RecordKind::Root => {
-                let hash = decode_root(record.hash, record.payload)?;
-                objects.push(RemoteObject::Root {
-                    hash,
-                    payload: record.payload.to_vec(),
-                });
-            }
-            RecordKind::Dim => {
-                let hash = decode_dim(record.hash, record.payload)?;
-                objects.push(RemoteObject::Dim {
-                    hash,
-                    payload: record.payload.to_vec(),
-                });
-            }
-            RecordKind::Region => {
-                let hash = decode_region(record.hash, record.payload)?;
-                objects.push(RemoteObject::Region {
-                    hash,
-                    payload: record.payload.to_vec(),
-                });
-            }
-            RecordKind::Commit => {
-                let commit = decode_commit(record.hash, record.payload)?;
-                objects.push(RemoteObject::Commit(commit));
-            }
+fn decode_record(
+    kind: RecordKind,
+    hash: [u8; 32],
+    payload: Vec<u8>,
+) -> Result<RemoteObject, WireError> {
+    match kind {
+        RecordKind::Commands => Err(String::from(
+            "fetch response carried a push-only commands record",
+        )),
+        RecordKind::Blob => {
+            let hash = ChunkHash::new(hash);
+            verify_blob(hash, &payload)?;
+            Ok(RemoteObject::Blob { hash, payload })
+        }
+        RecordKind::Root => {
+            let hash = decode_root(hash, &payload)?;
+            Ok(RemoteObject::Root { hash, payload })
+        }
+        RecordKind::Dim => {
+            let hash = decode_dim(hash, &payload)?;
+            Ok(RemoteObject::Dim { hash, payload })
+        }
+        RecordKind::Region => {
+            let hash = decode_region(hash, &payload)?;
+            Ok(RemoteObject::Region { hash, payload })
+        }
+        RecordKind::Commit => {
+            let commit = decode_commit(hash, &payload)?;
+            Ok(RemoteObject::Commit(commit))
         }
     }
-    Ok(objects)
+}
+
+/// Decode and verify one complete fetch object stream.
+#[cfg(test)]
+pub(crate) fn decode_stream(body: &[u8]) -> Result<Vec<RemoteObject>, WireError> {
+    let mut decoder = ObjectStreamDecoder::new();
+    decoder.push(body)?;
+    decoder.finish()
 }
 
 #[cfg(test)]
@@ -418,5 +542,95 @@ mod tests {
         let payload = b"not a chunk";
         let raw = ChunkHash::new(hash_bytes(payload));
         assert!(verify_blob(raw, payload).is_err());
+    }
+
+    #[test]
+    fn rejects_non_canonical_commit_parents() {
+        let root = RootHash::new([3u8; 32]);
+        let first = CommitId([1u8; 32]);
+        let second = CommitId([2u8; 32]);
+        let payload = |parents: &[CommitId]| {
+            let mut payload = Vec::new();
+            payload.extend_from_slice(&(parents.len() as u64).to_be_bytes());
+            for parent in parents {
+                payload.extend_from_slice(&parent.0);
+            }
+            payload.extend_from_slice(&42u64.to_be_bytes());
+            payload.extend_from_slice(root.as_bytes());
+            payload
+        };
+        let canonical = commit_hash(&[first, second], 42, root);
+        let valid = payload(&[first, second]);
+        assert!(decode_commit(canonical.0, &valid).is_ok());
+
+        let err = decode_commit(canonical.0, &payload(&[second, first])).unwrap_err();
+        assert!(err.contains("ascending"), "{err}");
+
+        let duplicated = commit_hash(&[first], 42, root);
+        let err = decode_commit(duplicated.0, &payload(&[first, first])).unwrap_err();
+        assert!(err.contains("ascending"), "{err}");
+    }
+
+    #[test]
+    fn honors_the_envelope_active_ref() {
+        let advertisement = Advertisement {
+            protocol: Some(1),
+            hash: Some("blake3-256".to_owned()),
+            active: Some("main".to_owned()),
+            refs: vec![
+                RawRef {
+                    name: "main".to_owned(),
+                    commit: CommitId([1u8; 32]).to_string(),
+                    active: false,
+                    kind: None,
+                },
+                RawRef {
+                    name: "other".to_owned(),
+                    commit: CommitId([2u8; 32]).to_string(),
+                    active: false,
+                    kind: None,
+                },
+                RawRef {
+                    name: "dev".to_owned(),
+                    commit: CommitId([3u8; 32]).to_string(),
+                    active: true,
+                    kind: None,
+                },
+            ],
+        };
+        let refs = parse_advertisement(advertisement).unwrap();
+        assert_eq!(
+            refs.iter().map(|r| r.active).collect::<Vec<_>>(),
+            [true, false, true]
+        );
+        assert_eq!(refs[0].name, Ref::branch(RefName::parse("main").unwrap()));
+    }
+
+    #[test]
+    fn streams_records_across_chunk_boundaries() {
+        let root = RootHash::new([3u8; 32]);
+        let id = commit_hash(&[], 42, root);
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&0u64.to_be_bytes());
+        payload.extend_from_slice(&42u64.to_be_bytes());
+        payload.extend_from_slice(root.as_bytes());
+        let mut body = vec![5u8];
+        body.extend_from_slice(&id.0);
+        body.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        body.extend_from_slice(&payload);
+
+        let mut decoder = ObjectStreamDecoder::new();
+        for chunk in body.chunks(7) {
+            decoder.push(chunk).unwrap();
+        }
+        let objects = decoder.finish().unwrap();
+        assert_eq!(objects.len(), 1);
+        match &objects[0] {
+            RemoteObject::Commit(commit) => assert_eq!(commit.id, id),
+            other => panic!("unexpected object: {other:?}"),
+        }
+
+        let err = decode_stream(&body[..body.len() - 1]).unwrap_err();
+        assert!(err.contains("truncated object payload"), "{err}");
     }
 }

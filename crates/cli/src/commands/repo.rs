@@ -51,7 +51,7 @@ async fn create(
     let client = LocalRemoteClient::server(remote.as_str(), credential)
         .with_context(|| format!("repo create of {address} failed to configure {remote}"))?;
     let record = client.create_repo(address, description).await?;
-    let record = RepoRecordJson::from(&record);
+    let record = RepoRecordJson::from(record);
     if json {
         println!("{}", envelope_ok("repo", &record)?);
         return Ok(());
@@ -86,7 +86,7 @@ async fn list(
     let client = LocalRemoteClient::server(remote.as_str(), None)
         .with_context(|| format!("repo list from {remote} failed to configure the remote"))?;
     let records = client.list_repos(organization, limit).await?;
-    let records: Vec<RepoSummaryJson> = records.iter().map(RepoSummaryJson::from).collect();
+    let records: Vec<RepoSummaryJson> = records.into_iter().map(RepoSummaryJson::from).collect();
     if json {
         println!("{}", envelope_ok("repo", &records)?);
         return Ok(());
@@ -111,12 +111,13 @@ struct RepoRecordJson {
     created: bool,
 }
 
-impl From<&RepoRecord> for RepoRecordJson {
-    fn from(record: &RepoRecord) -> Self {
+/// The repository record the remote reports, consumed into the JSON shape.
+impl From<RepoRecord> for RepoRecordJson {
+    fn from(record: RepoRecord) -> Self {
         Self {
-            organization: record.organization.clone(),
-            name: record.name.clone(),
-            description: record.description.clone(),
+            organization: record.organization,
+            name: record.name,
+            description: record.description,
             created: record.created,
         }
     }
@@ -129,8 +130,9 @@ impl RepoRecordJson {
     }
 }
 
-/// One repository in the `GET /v1/repos` listing (ADR-0043). Unlike
-/// [`RepoRecordJson`], it carries no create-only `created` flag.
+/// One repository in the `GET /v1/repos` listing (ADR-0043), consumed into
+/// the JSON shape. Unlike [`RepoRecordJson`], it carries no create-only
+/// `created` flag.
 #[derive(Serialize)]
 struct RepoSummaryJson {
     organization: String,
@@ -138,12 +140,12 @@ struct RepoSummaryJson {
     description: Option<String>,
 }
 
-impl From<&RepoSummary> for RepoSummaryJson {
-    fn from(record: &RepoSummary) -> Self {
+impl From<RepoSummary> for RepoSummaryJson {
+    fn from(record: RepoSummary) -> Self {
         Self {
-            organization: record.organization.clone(),
-            name: record.name.clone(),
-            description: record.description.clone(),
+            organization: record.organization,
+            name: record.name,
+            description: record.description,
         }
     }
 }
