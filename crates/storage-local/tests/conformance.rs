@@ -191,8 +191,8 @@ async fn blob_database_is_created() {
 }
 
 /// The cache keyspace is a sled directory beside `meta.sqlite`, the image
-/// in the default tree and its hash in a side tree so a hash lookup never
-/// reads image bytes.
+/// content hash in the default tree (the image bytes themselves are never
+/// stored, ADR-0052).
 #[tokio::test]
 async fn cache_database_is_created() {
     let (dir, _guard) = tempdir("cache-created");
@@ -200,27 +200,18 @@ async fn cache_database_is_created() {
     let region = RegionHash::new([7; 32]);
     let image = b"mca image";
     let mca_hash = sekai_util::hash_bytes(image);
-    assert!(
-        store
-            .cache_mut()
-            .put(region, mca_hash, image)
-            .await
-            .unwrap()
-    );
+    assert!(store.cache_mut().put(region, mca_hash).await.unwrap());
     store.cache_mut().sync().await.unwrap();
     drop(store);
 
     let cache_path = dir.join("cache");
     assert!(cache_path.is_dir());
     let db = sled::open(&cache_path).unwrap();
-    assert_eq!(db.get(region.as_bytes()).unwrap().unwrap().as_ref(), image);
-    let hashes = db.open_tree("mca_hashes").unwrap();
     assert_eq!(
-        hashes.get(region.as_bytes()).unwrap().unwrap().as_ref(),
+        db.get(region.as_bytes()).unwrap().unwrap().as_ref(),
         &mca_hash[..]
     );
-    assert_eq!(db.tree_names().len(), 2);
-    drop(hashes);
+    assert_eq!(db.tree_names().len(), 1);
     drop(db);
     let _store = LocalStore::open(&dir).await.unwrap();
 }
@@ -236,7 +227,7 @@ async fn cache_clear_keeps_the_keyspace_openable() {
     assert!(
         store
             .cache_mut()
-            .put(region, sekai_util::hash_bytes(image), image)
+            .put(region, sekai_util::hash_bytes(image))
             .await
             .unwrap()
     );

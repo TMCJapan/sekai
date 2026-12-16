@@ -435,42 +435,30 @@ where
 
     // A cold cache answers absence, never an error.
     assert_eq!(cache.mca_hash(region).await.unwrap(), None);
-    let mut out = vec![1u8, 2, 3];
-    assert!(!cache.fetch_image(region, &mut out).await.unwrap());
-    assert!(out.is_empty(), "a miss clears the buffer");
 
-    assert!(cache.put(region, mca_hash, image).await.unwrap());
+    assert!(cache.put(region, mca_hash).await.unwrap());
     assert_eq!(cache.mca_hash(region).await.unwrap(), Some(mca_hash));
-    assert!(cache.fetch_image(region, &mut out).await.unwrap());
-    assert_eq!(out, image);
-    // `fetch_image` clears the buffer first.
-    assert!(cache.fetch_image(region, &mut out).await.unwrap());
-    assert_eq!(out, image);
 
-    // First image wins: a different raw file normalizing to the same
-    // region node must not replace the stored pair.
+    // First entry wins: a different raw file normalizing to the same
+    // region node must not replace the stored hash.
     let other = b"a different raw image";
     assert!(
         !cache
-            .put(region, sekai_util::hash_bytes(other), other)
+            .put(region, sekai_util::hash_bytes(other))
             .await
             .unwrap()
     );
     assert_eq!(cache.mca_hash(region).await.unwrap(), Some(mca_hash));
-    assert!(cache.fetch_image(region, &mut out).await.unwrap());
-    assert_eq!(out, image);
 
     // A wipe removes every entry and reports the count; the cache stays
     // cold-but-usable, and an empty wipe is a zero, never an error.
     let second = RegionHash::new([0x43; 32]);
-    assert!(cache.put(second, mca_hash, image).await.unwrap());
+    assert!(cache.put(second, mca_hash).await.unwrap());
     assert_eq!(cache.clear().await.unwrap(), 2);
     assert_eq!(cache.mca_hash(region).await.unwrap(), None);
     assert_eq!(cache.mca_hash(second).await.unwrap(), None);
-    assert!(!cache.fetch_image(region, &mut out).await.unwrap());
-    assert!(out.is_empty(), "a miss clears the buffer");
     assert_eq!(cache.clear().await.unwrap(), 0);
-    assert!(cache.put(region, mca_hash, image).await.unwrap());
+    assert!(cache.put(region, mca_hash).await.unwrap());
     assert_eq!(cache.mca_hash(region).await.unwrap(), Some(mca_hash));
 
     cache.sync().await.unwrap();

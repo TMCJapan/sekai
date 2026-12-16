@@ -304,13 +304,16 @@ migration or blob re-indexing. See
 ## Region Image Cache
 
 The cache is a third keyspace (`cache/`) beside `blobs/`, mapping a region
-node hash (the `region_tree` primary key) to the undecomposed `.mca` image
-that produced it plus that image's content hash. It exists for the
-file-level change check ADR-0023 left open: given a commit's region hash, a
-caller reads the cached content hash without touching the image bytes,
-hashes the live file, and compares - proving a fully covered region
-unchanged without decompressing or normalizing a single chunk. A mismatch
-or a miss falls back to the full per-chunk path.
+node hash (the `region_tree` primary key) to the content hash of the
+undecomposed `.mca` image that produced it. It exists for the file-level
+change check ADR-0023 left open: given a commit's region hash, a caller
+reads the cached content hash, hashes the live file, and compares - proving
+a fully covered region unchanged without decompressing or normalizing a
+single chunk. A mismatch or a miss falls back to the full per-chunk path.
+Only the 32-byte hash is stored, never the image itself: the proof re-reads
+the live file, so the image bytes are never consulted, and storing them
+would write a second copy of the whole world into derived state nothing
+reads (ADR-0052).
 
 The cache is derived state, never truth. Entries are keyed by
 construction - the region node hash the file's own chunks produce - so
@@ -318,26 +321,25 @@ the cache records no absence and never decides a commit on its own, and
 every entry can be recomputed from the world. A torn write or a wiped
 cache therefore costs performance only, and `sync` is advisory rather
 than a crash-order barrier - the opposite of the blob store, whose `sync`
-guards the commit. The image and its hash are written as one atomic pair,
-and the first image wins for a given region hash (different raw files can
-normalize to the same region node). `sekai cache clean` exposes the wipe
-as a capacity-reduction operation: it removes every entry, keeps the
-keyspace format, and reports the count; a later update pass rebuilds what
-callers need.
-See [ADR-0029](docs/adr/0029-region-image-cache.md).
+guards the commit. The first entry wins for a given region hash (different
+raw files can normalize to the same region node). `sekai cache clean`
+exposes the wipe as a capacity-reduction operation: it removes every entry,
+keeps the keyspace format, and reports the count; a later update pass
+rebuilds what callers need.
+See [ADR-0029](docs/adr/0029-region-image-cache.md) and
+[ADR-0052](docs/adr/0052-hash-only-region-cache.md).
 
 `WorldHandleMut::update_cache` is the only population path: it reads and
-normalizes every discovered file exactly as commit ingest does, retains
-each image from the read through its cache write, and puts the (image,
-hash) pair under the file's own region node - no committed tree is needed
-to confirm it, and the pass works on an unborn store. It fails loudly on
-an unhashable payload or a cache write failure, since updating the cache
-is its whole point. Commit itself records history only; `sekai commit`
-composes the two operations, running the update pass before recording, so
-a stable world leaves the commit naming exactly the hashes just cached.
-`sekai commit --no-cache` skips the update pass and records history only,
-leaving the cache untouched (the same history-only choice a library caller
-makes by calling `commit` without `update_cache`).
+normalizes every discovered file exactly as commit ingest does and puts
+the image content hash under the file's own region node - no committed
+tree is needed to confirm it, and the pass works on an unborn store. It
+fails loudly on an unhashable payload or a cache write failure, since
+updating the cache is its whole point. Commit itself records history only;
+`sekai commit` composes the two operations, running the update pass before
+recording, so a stable world leaves the commit naming exactly the hashes
+just cached. `sekai commit --no-cache` skips the update pass and records
+history only, leaving the cache untouched (the same history-only choice a
+library caller makes by calling `commit` without `update_cache`).
 See [ADR-0033](docs/adr/0033-cache-update-commit-free-population.md) and
 [ADR-0034](docs/adr/0034-commit-as-cache-update-plus-record.md).
 

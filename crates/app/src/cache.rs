@@ -239,9 +239,7 @@ where
             let hashed = joined.map_err(worker_error("cache update worker"))??;
             let (inserted, put) = if let Some(region_hash) = hashed.region {
                 let started = time.timer();
-                let inserted = adapter
-                    .put(region_hash, hashed.mca_hash, &hashed.image)
-                    .await?;
+                let inserted = adapter.put(region_hash, hashed.mca_hash).await?;
                 (inserted, started.stop())
             } else {
                 (false, Duration::ZERO)
@@ -277,15 +275,12 @@ where
     }
 }
 
-/// One file read, hashed, and retained for its cache write.
+/// One file read and hashed for its cache write.
 struct HashedRegion {
     /// Region node the file's own chunks produce; `None` when it holds none.
     region: Option<RegionHash>,
     /// Content hash of the raw image.
     mca_hash: [u8; 32],
-    /// The undecomposed bytes, kept so the cache stores exactly what was
-    /// hashed - no verifying re-read is needed without a commit barrier.
-    image: Vec<u8>,
     /// Chunks hashed.
     chunks: usize,
     /// File open time.
@@ -346,7 +341,6 @@ where
     Ok(HashedRegion {
         region,
         mca_hash,
-        image: image.image().to_vec(),
         chunks,
         open,
         hash,
