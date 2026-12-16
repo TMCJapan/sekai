@@ -39,6 +39,17 @@ impl Chunk<'_> {
             Self::Legacy(payload) => payload.normalized_hash(),
         }
     }
+
+    /// [`Self::normalized_hash`] encoding into a caller-owned buffer.
+    pub fn normalized_hash_into(
+        &self,
+        scratch: &mut Vec<u8>,
+    ) -> Result<sekai_util::ChunkHash, nanonbt::Error> {
+        match self {
+            Self::Modern(payload) => payload.normalized_hash_into(scratch),
+            Self::Legacy(payload) => payload.normalized_hash_into(scratch),
+        }
+    }
 }
 
 /// A 1.18+ level chunk, fields in the order of the Minecraft Wiki's
@@ -132,6 +143,16 @@ impl ChunkPayload<'_> {
     /// Everything except the volatile `InhabitedTime`/`LastUpdate` tags is
     /// encoded; the view is defined next to this impl.
     pub fn normalized_hash(&self) -> Result<sekai_util::ChunkHash, nanonbt::Error> {
+        let mut scratch = Vec::new();
+        self.normalized_hash_into(&mut scratch)
+    }
+
+    /// [`Self::normalized_hash`] encoding into a caller-owned buffer, so a hot
+    /// loop reuses one allocation across chunks.
+    pub fn normalized_hash_into(
+        &self,
+        scratch: &mut Vec<u8>,
+    ) -> Result<sekai_util::ChunkHash, nanonbt::Error> {
         let normalized = NormalizedChunkPayload {
             data_version: self.data_version,
             x_pos: self.x_pos,
@@ -148,8 +169,9 @@ impl ChunkPayload<'_> {
             structures: self.structures,
             is_light_on: self.is_light_on,
         };
-        let bytes = nanonbt::to_bytes(&normalized)?;
-        Ok(ChunkHash::new(sekai_util::hash_bytes(&bytes)))
+        scratch.clear();
+        nanonbt::to_writer(scratch, &normalized)?;
+        Ok(ChunkHash::new(sekai_util::hash_bytes(scratch)))
     }
 }
 

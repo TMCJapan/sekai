@@ -56,6 +56,49 @@ impl<'a> Chunk<'a> {
     }
 }
 
+/// A reusable chunk-hashing state: one decompressor and two scratch buffers
+/// shared across many chunks.
+///
+/// [`Chunk::normalized_hash`] is the one-shot form; a hot loop that hashes a
+/// whole region (or world) constructs one of these and calls [`Self::hash`]
+/// per chunk, so the inflate state and the decompressed/normalized buffers
+/// are allocated once instead of per chunk. The digest is identical to the
+/// one-shot path - the same normalization and the same Blake3 primitive.
+pub struct ChunkHasher {
+    raw_nbt: Vec<u8>,
+    normalized: Vec<u8>,
+    infl: zlib_rs::Inflate,
+}
+
+impl Default for ChunkHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChunkHasher {
+    /// A fresh hashing state.
+    pub fn new() -> Self {
+        Self {
+            raw_nbt: Vec::new(),
+            normalized: Vec::new(),
+            infl: zlib_rs::Inflate::new(true, 15),
+        }
+    }
+
+    /// Hashes one chunk through its normalized view, reusing the decompress
+    /// buffer, the normalize buffer, and the inflate state. See
+    /// [`Chunk::normalized_hash`] for the identity rules.
+    ///
+    /// # Errors
+    ///
+    /// As [`Chunk::normalized_hash`].
+    pub fn hash(&mut self, chunk: &Chunk<'_>) -> Result<ChunkHash, ChunkHashError> {
+        crate::codec::decompress_into_with(chunk.payload, &mut self.raw_nbt, &mut self.infl)?;
+        crate::nbt::chunk_key_into(chunk.kind, &self.raw_nbt, &mut self.normalized)
+    }
+}
+
 /// Parsed `.mca` image.
 ///
 /// The image owns its backing bytes and exposes chunks only as borrows.

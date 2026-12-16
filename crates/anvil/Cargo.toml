@@ -17,6 +17,7 @@ miniz_oxide.workspace = true
 nanonbt.workspace = true
 sekai-util.workspace = true
 twox-hash.workspace = true
+zlib-rs.workspace = true
 
 [[bench]]
 name = "codec"

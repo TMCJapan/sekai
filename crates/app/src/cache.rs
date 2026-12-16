@@ -311,12 +311,13 @@ where
     let mca_hash = hash_bytes(image.image());
 
     let mut entries = Vec::new();
+    let mut hasher = sekai_anvil::ChunkHasher::new();
     let mut failure = None;
     let hash_started = time.timer();
     image
         .visit_chunks(|chunk| {
             let coord = ChunkCoord::new(key.dim, key.kind, chunk.x, chunk.z);
-            match chunk.normalized_hash() {
+            match hasher.hash(&chunk) {
                 Ok(hash) => {
                     entries.push(CommitEntry::new(coord, Some(hash)));
                     true
