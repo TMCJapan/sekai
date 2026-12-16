@@ -15,7 +15,7 @@
 //!
 //! Only the 32-byte content hash is stored, never the image itself: the proof
 //! re-reads the live file and compares digests, so the image bytes are never
-//! consulted (ADR-0051). Storing them would double a whole-world commit's
+//! consulted (ADR-0052). Storing them would double a whole-world commit's
 //! write volume for data nothing reads.
 //!
 //! Backends that perform blocking work (filesystem or database calls) must

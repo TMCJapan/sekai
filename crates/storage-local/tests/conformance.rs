@@ -192,7 +192,7 @@ async fn blob_database_is_created() {
 
 /// The cache keyspace is a sled directory beside `meta.sqlite`, the image
 /// content hash in the default tree (the image bytes themselves are never
-/// stored, ADR-0051).
+/// stored, ADR-0052).
 #[tokio::test]
 async fn cache_database_is_created() {
     let (dir, _guard) = tempdir("cache-created");

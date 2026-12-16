@@ -313,7 +313,7 @@ single chunk. A mismatch or a miss falls back to the full per-chunk path.
 Only the 32-byte hash is stored, never the image itself: the proof re-reads
 the live file, so the image bytes are never consulted, and storing them
 would write a second copy of the whole world into derived state nothing
-reads (ADR-0051).
+reads (ADR-0052).
 
 The cache is derived state, never truth. Entries are keyed by
 construction - the region node hash the file's own chunks produce - so
@@ -327,7 +327,7 @@ exposes the wipe as a capacity-reduction operation: it removes every entry,
 keeps the keyspace format, and reports the count; a later update pass
 rebuilds what callers need.
 See [ADR-0029](docs/adr/0029-region-image-cache.md) and
-[ADR-0051](docs/adr/0051-fused-commit-cache-population.md).
+[ADR-0052](docs/adr/0052-hash-only-region-cache.md).
 
 `WorldHandleMut::update_cache` is the only population path: it reads and
 normalizes every discovered file exactly as commit ingest does and puts

@@ -3,7 +3,7 @@
 //! Entries map a region node hash (the `region_tree` primary key) to the
 //! content hash of the undecomposed `.mca` image that produced it. Only the
 //! 32-byte hash is stored: the file-level change check re-reads the live file
-//! and compares digests, so the image bytes are never consulted (ADR-0051).
+//! and compares digests, so the image bytes are never consulted (ADR-0052).
 //! Dropping them keeps a whole-world commit from writing a second copy of the
 //! world into derived state nothing reads.
 //!
