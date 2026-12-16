@@ -8,6 +8,7 @@ mod commit;
 mod config;
 mod diff;
 mod diff_render;
+mod fetch;
 mod init;
 mod log;
 mod progress;
@@ -159,6 +160,7 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
         Command::Config(args) => config::run(&cli.store, args).await,
         Command::Repo { action } => repo::run(action, style).await,
         Command::Remote { action } => remotes::run(&cli.store, action, style).await,
+        Command::Fetch(args) => fetch::run(&cli.store, args, style).await,
         Command::Auth { action } => auth::run(action, style).await,
     }
 }
