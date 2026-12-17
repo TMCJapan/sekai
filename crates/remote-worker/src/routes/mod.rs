@@ -3,13 +3,15 @@
 //! One module per resource: a handler lives next to its wire types, and
 //! new endpoints register here. `auth` serves the static site's account
 //! pages, `organizations` owns the namespace and membership, `repos` owns
-//! the repository registry, detail, and stars, and `users` owns the public
-//! profile pages; the sync push/pull surface grows as ADR-0041 lands.
+//! the repository registry, detail, and stars, `sync` owns the fetch sync
+//! endpoints, and `users` owns the public profile pages; the sync push
+//! surface grows as ADR-0041 lands.
 
 mod auth;
 mod health;
 mod organizations;
 mod repos;
+mod sync;
 mod users;
 
 #[cfg(test)]
@@ -83,6 +85,8 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
         .get_async("/v1/repos/:organization/:name", repos::detail)
+        .get_async("/v1/repos/:organization/:name/info/refs", sync::info_refs)
+        .post_async("/v1/repos/:organization/:name/fetch", sync::fetch)
         .get_async(
             "/v1/repos/:organization/:name/stargazers",
             repos::stargazers,

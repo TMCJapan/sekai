@@ -14,8 +14,9 @@ for wasm, so the wire codec and verification rules can be shared with
 the native `remote` crate.
 
 `GET /health`, `/v1/organizations`, `GET /v1/repos`, `POST /v1/repos`,
-repository detail, repository stars, the public stargazer listing, and the
-public user profile are implemented so far. An
+repository detail, repository stars, the public stargazer listing, the
+public user profile, and the sync read endpoints (`info/refs` and `fetch`)
+are implemented so far. An
 organization owns a namespace and records its members:
 `POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
@@ -83,6 +84,8 @@ anonymous:
 | GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles with account ids |
 | POST   | `/v1/repos/:organization/:name/star` | Star the repository (signed in, idempotent) |
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
+| GET    | `/v1/repos/:organization/:name/info/refs` | Advertise the repository's refs (sync entry point) |
+| POST   | `/v1/repos/:organization/:name/fetch` | Stream the wanted object closure minus what the client has |
 | GET    | `/v1/users/:id`       | Public profile, organizations, and starred repositories |
 
 `GET /api/auth/session` refreshes the cookie so its lifetime slides with
@@ -384,8 +387,10 @@ One-time setup:
   `0003_organization_members.sql` joins the two,
   `0004_device_auth.sql` adds the CLI device flow,
   `0005_repository_stars.sql` adds stars, `0006_commits.sql` adds the
-  content-addressed commit graph, and `0007_refs.sql` adds per-repository
-  refs. A repository is born into a `histories` namespace; a fork shares
+  content-addressed commit graph, `0007_refs.sql` adds per-repository
+  refs, and `0008_objects.sql` adds commit root hashes plus the
+  history-scoped snapshot-tree and blob tables. A repository is born into a
+  `histories` namespace; a fork shares
   its source's history so the network stores each commit once, while
   unrelated repositories stay isolated (ADR-0050). The schema is
   pre-release: databases that applied an older migration version must be
