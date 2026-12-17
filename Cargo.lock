@@ -2415,6 +2415,7 @@ dependencies = [
 name = "sekai-storage-local"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "sekai-storage",
  "sekai-util",
  "serde",
@@ -2423,6 +2424,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
