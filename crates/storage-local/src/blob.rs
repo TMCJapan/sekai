@@ -38,6 +38,164 @@ const fn missing(hash: &ChunkHash) -> StorageError {
     StorageError::BlobMissing { hex: *hash }
 }
 
+/// Cap on the blob page cache, and budget when total RAM is unknown.
+const CACHE_CAPACITY_CAP: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Host physical memory in bytes, or `None` when it cannot be determined.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn host_memory() -> Option<u64> {
+    // SAFETY: `sysconf` queries host configuration and takes no pointers.
+    let (pages, page_size) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGE_SIZE),
+        )
+    };
+    let pages = u64::try_from(pages).ok()?;
+    let page_size = u64::try_from(page_size).ok()?;
+    if pages == 0 || page_size == 0 {
+        return None;
+    }
+    pages.checked_mul(page_size)
+}
+
+/// Host physical memory in bytes, or `None` when it cannot be determined.
+#[cfg(target_os = "macos")]
+fn host_memory() -> Option<u64> {
+    let mut bytes: u64 = 0;
+    let mut len = std::mem::size_of::<u64>();
+    // SAFETY: `bytes` and `len` are valid out-parameters for the `u64`
+    // `hw.memsize` sysctl; the remaining arguments are null/zero.
+    let ok = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut bytes).cast::<std::ffi::c_void>(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (ok == 0 && bytes > 0).then_some(bytes)
+}
+
+/// Host physical memory in bytes, or `None` when it cannot be determined.
+#[cfg(windows)]
+fn host_memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?,
+        ..Default::default()
+    };
+    // SAFETY: `status` is initialized and its `dwLength` names its size,
+    // as the API requires.
+    let ok = unsafe { GlobalMemoryStatusEx(&raw mut status) };
+    (ok != 0).then_some(status.ullTotalPhys)
+}
+
+/// Host physical memory in bytes, or `None` when it cannot be determined.
+#[cfg(not(any(unix, windows)))]
+fn host_memory() -> Option<u64> {
+    None
+}
+
+/// Parse a cgroup memory limit file (`max`/unparsable means unlimited).
+#[cfg(target_os = "linux")]
+fn parse_memory_limit(contents: &str) -> Option<u64> {
+    let bytes: u64 = contents.trim().parse().ok()?;
+    (bytes > 0).then_some(bytes)
+}
+
+/// Read a cgroup memory limit file, ignoring unlimited or missing files.
+#[cfg(target_os = "linux")]
+fn read_memory_limit(path: impl AsRef<Path>) -> Option<u64> {
+    parse_memory_limit(&std::fs::read_to_string(path).ok()?)
+}
+
+/// Smallest memory limit along `relative` and its ancestors under `root`.
+///
+/// Cgroup limits are hierarchical, so any ancestor's narrower limit also
+/// applies to this process.
+#[cfg(target_os = "linux")]
+fn cgroup_path_limit(root: impl AsRef<Path>, relative: &str, file: &str) -> Option<u64> {
+    let root = root.as_ref();
+    let mut dir = root.join(relative);
+    let mut limit = None;
+    loop {
+        if let Some(bytes) = read_memory_limit(dir.join(file)) {
+            limit = Some(limit.map_or(bytes, |current: u64| current.min(bytes)));
+        }
+        if dir == root || !dir.pop() {
+            break;
+        }
+    }
+    limit
+}
+
+/// Memory limit from one `/proc/self/cgroup` entry.
+#[cfg(target_os = "linux")]
+fn cgroup_entry_limit(line: &str) -> Option<u64> {
+    let mut fields = line.splitn(3, ':');
+    fields.next()?;
+    let controllers = fields.next()?;
+    let relative = fields.next()?.trim_start_matches('/');
+    if controllers.is_empty() {
+        // cgroup v2 unified hierarchy.
+        cgroup_path_limit(Path::new("/sys/fs/cgroup"), relative, "memory.max")
+    } else if controllers.split(',').any(|name| name == "memory") {
+        // cgroup v1 memory controller.
+        cgroup_path_limit(
+            Path::new("/sys/fs/cgroup/memory"),
+            relative,
+            "memory.limit_in_bytes",
+        )
+    } else {
+        None
+    }
+}
+
+/// Container memory limit from cgroup v1/v2, or `None` when unlimited/absent.
+#[cfg(target_os = "linux")]
+fn cgroup_memory_limit() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/cgroup")
+        .ok()?
+        .lines()
+        .filter_map(cgroup_entry_limit)
+        .min()
+}
+
+/// Memory available to the process: host RAM clamped by any container limit,
+/// or `None` when neither can be reported.
+fn total_memory() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        match (host_memory(), cgroup_memory_limit()) {
+            (Some(host), Some(limit)) => Some(host.min(limit)),
+            (host, limit) => host.or(limit),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        host_memory()
+    }
+}
+
+/// Page-cache budget: a quarter of total RAM, capped at 4 GiB.
+const fn cache_capacity_for(total_memory: u64) -> u64 {
+    let quarter = total_memory / 4;
+    if quarter < CACHE_CAPACITY_CAP {
+        quarter
+    } else {
+        CACHE_CAPACITY_CAP
+    }
+}
+
+/// Page-cache capacity from the host's total RAM.
+fn cache_capacity() -> u64 {
+    total_memory().map_or(CACHE_CAPACITY_CAP, cache_capacity_for)
+}
+
 /// Run one blocking sled operation on the runtime's blocking pool.
 async fn blocking<T, F>(db: sled::Db, f: F) -> Result<T, StorageError>
 where
@@ -74,7 +232,19 @@ impl SledBlob {
         }
         let opened = path.clone();
         let db = tokio::task::spawn_blocking(move || {
-            sled::Config::new().path(opened).open().map_err(db_err)
+            sled::Config::new()
+                .path(opened)
+                // A whole-world CAS grows to millions of keys; budget a
+                // quarter of host RAM (capped at 4 GiB) for the page cache
+                // so probe reads stay memory-resident without starving the
+                // world's own pages.
+                .cache_capacity(cache_capacity())
+                // A longer background flush interval batches fsyncs; the
+                // commit's own `sync` remains the durability barrier before
+                // metadata.
+                .flush_every_ms(Some(2000))
+                .open()
+                .map_err(db_err)
         })
         .await
         .map_err(join_err)??;
@@ -179,5 +349,53 @@ impl BlobStore for SledBlob {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CACHE_CAPACITY_CAP, cache_capacity, cache_capacity_for, total_memory};
+
+    #[cfg(target_os = "linux")]
+    use super::parse_memory_limit;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cgroup_memory_limit_parses_bytes_and_ignores_unlimited() {
+        assert_eq!(parse_memory_limit("536870912\n"), Some(536_870_912));
+        assert_eq!(parse_memory_limit("max\n"), None);
+        assert_eq!(parse_memory_limit("0\n"), None);
+        assert_eq!(parse_memory_limit("not-a-number"), None);
+    }
+
+    #[test]
+    fn cache_capacity_for_scales_with_ram_and_caps_at_four_gib() {
+        assert_eq!(cache_capacity_for(0), 0);
+        assert_eq!(
+            cache_capacity_for(4 * 1024 * 1024 * 1024),
+            1024 * 1024 * 1024
+        );
+        assert_eq!(
+            cache_capacity_for(8 * 1024 * 1024 * 1024),
+            2 * 1024 * 1024 * 1024
+        );
+        assert_eq!(
+            cache_capacity_for(16 * 1024 * 1024 * 1024),
+            CACHE_CAPACITY_CAP
+        );
+        assert_eq!(cache_capacity_for(u64::MAX), CACHE_CAPACITY_CAP);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn host_reports_total_memory() {
+        assert!(total_memory().is_some_and(|bytes| bytes > 0));
+    }
+
+    #[test]
+    fn cache_capacity_stays_within_the_cap() {
+        let capacity = cache_capacity();
+        assert!(capacity > 0);
+        assert!(capacity <= CACHE_CAPACITY_CAP);
     }
 }
