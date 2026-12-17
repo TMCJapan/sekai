@@ -18,9 +18,9 @@
 //! it hands out: [`WorldHandle`](crate::instance::WorldHandle) for read-only
 //! work (`status`, `diff_world_*`) and
 //! [`WorldHandleMut`](crate::instance::WorldHandleMut) for runs that write
-//! the store or the world (`commit`, `checkout`, `update_cache`).
-//! [`SekaiInstance::restore`] composes a source resolution with a scoped
-//! checkout under git-restore defaults.
+//! the store or the world (`commit`, `checkout`, `restore`, `update_cache`).
+//! Checkout and restore are entries over one rebuild engine; restore adds
+//! a source resolution and git-restore defaults.
 //!
 //! A world is any [`WorldTree`](sekai_world::WorldTree): the operations reach
 //! its region files through [`RegionFile`](sekai_world::RegionFile) handles,
@@ -32,12 +32,12 @@
 extern crate alloc;
 
 mod cache;
-mod checkout;
 mod commit;
 mod diff;
 mod error;
 pub mod instance;
 mod progress;
+mod rebuild;
 mod refs;
 mod regions;
 mod remotes;
@@ -47,10 +47,6 @@ mod time;
 mod workers;
 
 pub use cache::{CacheUpdateOptions, CacheUpdateReport, CacheUpdateTimings};
-pub use checkout::{
-    CheckoutError, CheckoutOptions, CheckoutReport, CheckoutTimings, MissingBlobPolicy,
-    MissingFilePolicy,
-};
 pub use commit::{
     CommitOptions, CommitReport, CommitTimings, RegionTiming, StatusOptions, StatusReport,
     StatusTimings,
@@ -59,6 +55,10 @@ pub use diff::{ChunkDiff, DiffTimings, world_chunk_coords};
 pub use error::{AppError, Lookup, NameKind, RefOperation};
 pub use instance::SekaiInstance;
 pub use progress::{BuildProgress, Progress};
+pub use rebuild::{
+    MissingBlobPolicy, MissingFilePolicy, RebuildError, RebuildOptions, RebuildReport,
+    RebuildTimings,
+};
 pub use refs::{ListedBranch, RenamedBranch};
 pub use restore::RestoreOptions;
 pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener};

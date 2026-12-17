@@ -12,6 +12,7 @@ mod fetch;
 mod init;
 mod log;
 mod progress;
+mod rebuild;
 mod remote;
 mod remotes;
 mod repo;

@@ -382,7 +382,7 @@ async fn scoped_checkout_leaves_other_dimensions_untouched() {
         .world_mut(&mut world)
         .checkout(
             commits[0].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             Scope::dimension(Dimension::OVERWORLD),
             &(),
         )
@@ -399,7 +399,7 @@ async fn scoped_checkout_leaves_other_dimensions_untouched() {
         .world_mut(&mut world)
         .checkout(
             commits[0].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             Scope::dimension(Dimension::NETHER),
             &(),
         )
@@ -417,7 +417,7 @@ async fn scoped_checkout_leaves_other_dimensions_untouched() {
         .world_mut(&mut world)
         .checkout(
             commits[0].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             Scope::dimension(Dimension::OVERWORLD),
             &(),
         )
@@ -459,7 +459,7 @@ async fn strict_checkout_removes_post_commit_files() {
         .world_mut(&mut world)
         .checkout(
             commits[1].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &(),
         )
@@ -476,7 +476,7 @@ async fn strict_checkout_removes_post_commit_files() {
         .world_mut(&mut world)
         .checkout(
             commits[0].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &(),
         )
@@ -490,7 +490,7 @@ async fn strict_checkout_removes_post_commit_files() {
 
 #[tokio::test]
 async fn keep_options_preserve_post_commit_data() {
-    use sekai_app::CheckoutOptions;
+    use sekai_app::RebuildOptions;
     let (root, _guard) = tempdir("keep-post");
     let world_path = root.join("world");
     let mut world = HostWorldTree::new(&world_path).unwrap();
@@ -514,10 +514,10 @@ async fn keep_options_preserve_post_commit_data() {
     );
     write_region(&added, &[(32, 0, chunk_nbt("marker-3"))]);
 
-    let keep = CheckoutOptions {
+    let keep = RebuildOptions {
         keep_post_commit_files: true,
         keep_post_commit_chunks: true,
-        ..CheckoutOptions::default()
+        ..RebuildOptions::default()
     };
     let (checked_out, _) = instance
         .world_mut(&mut world)
@@ -535,7 +535,7 @@ async fn keep_options_preserve_post_commit_data() {
 
 #[tokio::test]
 async fn keep_tombstoned_chunks_preserves_live_bytes() {
-    use sekai_app::CheckoutOptions;
+    use sekai_app::RebuildOptions;
     let (root, _guard) = tempdir("keep-tomb");
     let world_path = root.join("world");
     let mut world = HostWorldTree::new(&world_path).unwrap();
@@ -573,7 +573,7 @@ async fn keep_tombstoned_chunks_preserves_live_bytes() {
         .world_mut(&mut world)
         .checkout(
             commits[1].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &(),
         )
@@ -588,9 +588,9 @@ async fn keep_tombstoned_chunks_preserves_live_bytes() {
         &region,
         &[(0, 0, chunk_nbt("marker-9")), (1, 0, chunk_nbt("marker-8"))],
     );
-    let keep = CheckoutOptions {
+    let keep = RebuildOptions {
         keep_tombstoned_chunks: true,
-        ..CheckoutOptions::default()
+        ..RebuildOptions::default()
     };
     let (checked_out, _) = instance
         .world_mut(&mut world)
@@ -605,7 +605,7 @@ async fn keep_tombstoned_chunks_preserves_live_bytes() {
 
 #[tokio::test]
 async fn keep_tombstoned_chunks_leaves_fully_tombstoned_files() {
-    use sekai_app::CheckoutOptions;
+    use sekai_app::RebuildOptions;
     let (root, _guard) = tempdir("keep-tomb-file");
     let world_path = root.join("world");
     let mut world = HostWorldTree::new(&world_path).unwrap();
@@ -630,9 +630,9 @@ async fn keep_tombstoned_chunks_leaves_fully_tombstoned_files() {
 
     // Live recreates the chunk afterwards.
     write_region(&region, &[(0, 0, chunk_nbt("marker-7"))]);
-    let keep = CheckoutOptions {
+    let keep = RebuildOptions {
         keep_tombstoned_chunks: true,
-        ..CheckoutOptions::default()
+        ..RebuildOptions::default()
     };
     let (checked_out, _) = instance
         .world_mut(&mut world)
@@ -648,7 +648,7 @@ async fn keep_tombstoned_chunks_leaves_fully_tombstoned_files() {
         .world_mut(&mut world)
         .checkout(
             commits[1].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &(),
         )
@@ -660,7 +660,7 @@ async fn keep_tombstoned_chunks_leaves_fully_tombstoned_files() {
 
 #[tokio::test]
 async fn missing_blob_abort_is_default_and_skip_recovers() {
-    use sekai_app::{CheckoutOptions, MissingBlobPolicy};
+    use sekai_app::{MissingBlobPolicy, RebuildOptions};
     let (root, _guard) = tempdir("missing-blob");
     let world_path = root.join("world");
     let mut world = HostWorldTree::new(&world_path).unwrap();
@@ -689,7 +689,7 @@ async fn missing_blob_abort_is_default_and_skip_recovers() {
         .world_mut(&mut world)
         .checkout(
             commits[0].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &(),
         )
@@ -705,9 +705,9 @@ async fn missing_blob_abort_is_default_and_skip_recovers() {
     assert_eq!(read_coords(&region), vec![(0, 0)]);
 
     // Skip policy rebuilds the file without the missing chunk.
-    let skip = CheckoutOptions {
+    let skip = RebuildOptions {
         on_missing_blob: MissingBlobPolicy::SkipChunk,
-        ..CheckoutOptions::default()
+        ..RebuildOptions::default()
     };
     let (checked_out, _) = instance
         .world_mut(&mut world)
@@ -721,7 +721,7 @@ async fn missing_blob_abort_is_default_and_skip_recovers() {
 
 #[tokio::test]
 async fn missing_file_error_policy_refuses_to_guess() {
-    use sekai_app::{CheckoutOptions, MissingFilePolicy};
+    use sekai_app::{MissingFilePolicy, RebuildOptions};
     let (root, _guard) = tempdir("missing-file");
     let world_path = root.join("world");
     let mut world = HostWorldTree::new(&world_path).unwrap();
@@ -744,7 +744,7 @@ async fn missing_file_error_policy_refuses_to_guess() {
         .world_mut(&mut world)
         .checkout(
             commits[0].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &(),
         )
@@ -755,9 +755,9 @@ async fn missing_file_error_policy_refuses_to_guess() {
 
     // Error policy fails loudly instead, and writes nothing.
     std::fs::remove_file(&region).unwrap();
-    let strict = CheckoutOptions {
+    let strict = RebuildOptions {
         on_missing_file: MissingFilePolicy::Error,
-        ..CheckoutOptions::default()
+        ..RebuildOptions::default()
     };
     let error = instance
         .world_mut(&mut world)
@@ -771,9 +771,9 @@ async fn missing_file_error_policy_refuses_to_guess() {
     assert!(!region.exists());
 
     // Derived-only policy recreates it at the derived path as well.
-    let derived = CheckoutOptions {
+    let derived = RebuildOptions {
         on_missing_file: MissingFilePolicy::DerivedOnly,
-        ..CheckoutOptions::default()
+        ..RebuildOptions::default()
     };
     let (checked_out, _) = instance
         .world_mut(&mut world)
@@ -791,7 +791,7 @@ async fn missing_file_error_policy_refuses_to_guess() {
 /// as it went would have finished some of them before reaching the refusal.
 #[tokio::test]
 async fn missing_file_refusal_leaves_the_world_untouched() {
-    use sekai_app::{CheckoutOptions, MissingFilePolicy};
+    use sekai_app::{MissingFilePolicy, RebuildOptions};
     const PRESENT: i32 = 40;
     let (root, _guard) = tempdir("missing-file-untouched");
     let world_path = root.join("world");
@@ -815,9 +815,9 @@ async fn missing_file_refusal_leaves_the_world_untouched() {
     let missing = region(PRESENT);
     std::fs::remove_file(&missing).unwrap();
 
-    let strict = CheckoutOptions {
+    let strict = RebuildOptions {
         on_missing_file: MissingFilePolicy::Error,
-        ..CheckoutOptions::default()
+        ..RebuildOptions::default()
     };
     let error = instance
         .world_mut(&mut world)
@@ -956,14 +956,14 @@ async fn errors_surface_loudly() {
         .world_mut(&mut world)
         .checkout(
             CommitId([99; 32]),
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &(),
         )
         .await
         .unwrap_err();
     assert!(
-        matches!(error, sekai_app::AppError::Checkout(_)),
+        matches!(error, sekai_app::AppError::Rebuild(_)),
         "unexpected error: {error:?}"
     );
 }
@@ -996,7 +996,7 @@ async fn progress_events_cover_checkout_and_diff() {
         .world_mut(&mut world)
         .checkout(
             commits[0].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &recorded,
         )
@@ -1072,7 +1072,7 @@ async fn checkout_progress_completes_for_tombstone_only_region() {
         .world_mut(&mut world)
         .checkout(
             commit_id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &recorded,
         )
@@ -1623,7 +1623,7 @@ async fn all_kinds_round_trip() {
             .world_mut(&mut world)
             .checkout(
                 commits[0].id,
-                sekai_app::CheckoutOptions::default(),
+                sekai_app::RebuildOptions::default(),
                 sekai_app::Scope::World,
                 &(),
             )
@@ -1777,7 +1777,7 @@ async fn real_world_corpus_round_trip() {
         .world_mut(&mut world)
         .checkout(
             commits[0].id,
-            sekai_app::CheckoutOptions::default(),
+            sekai_app::RebuildOptions::default(),
             sekai_app::Scope::World,
             &(),
         )
@@ -1894,7 +1894,7 @@ async fn randomized_commit_checkout_round_trip() {
                 .world_mut(&mut world)
                 .checkout(
                     commit.id,
-                    sekai_app::CheckoutOptions::default(),
+                    sekai_app::RebuildOptions::default(),
                     Scope::World,
                     &(),
                 )

@@ -15,7 +15,7 @@ mod runner;
 use fixtures::chunk_nbt;
 
 use sekai_app::{
-    CheckoutOptions, ChunkHash, CommitId, CommitOptions, Dimension, Rect, RegionFingerprint,
+    ChunkHash, CommitId, CommitOptions, Dimension, RebuildOptions, Rect, RegionFingerprint,
     RegionKey, RegionKind, Scope, ScopeName, SekaiInstance, SekaiStore, StatusOptions,
 };
 use sekai_platform::thread::ThreadRunner as _;
@@ -233,7 +233,7 @@ impl Op {
                 .map(drop),
             Self::Checkout => instance
                 .world_mut(&mut fx.world)
-                .checkout(id, CheckoutOptions::default(), Scope::World, &())
+                .checkout(id, RebuildOptions::default(), Scope::World, &())
                 .await
                 .map(drop),
             Self::WorldChunkCoords => sekai_app::world_chunk_coords(&fx.world).map(drop),
@@ -304,7 +304,7 @@ async fn a_cancelled_checkout_keeps_the_world_locked_until_its_files_finish() {
     };
 
     let mut handle = fx.instance.world_mut(&mut world);
-    let checkout = handle.checkout(fx.commit, CheckoutOptions::default(), Scope::World, &());
+    let checkout = handle.checkout(fx.commit, RebuildOptions::default(), Scope::World, &());
     let mut checkout = Box::pin(checkout);
     poll_until(&mut checkout, || gate.arrived() > 0).await;
     drop(checkout);
