@@ -36,6 +36,33 @@ pub trait BlobStore {
         payload: &[u8],
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
+    /// Store many blobs in one backend call, returning how many were newly
+    /// inserted (the rest deduplicated).
+    ///
+    /// The batch form of [`put`](BlobStore::put): a backend that pays a fixed
+    /// cost per call (a blocking-pool hop, a round trip) amortizes it over the
+    /// whole batch instead of per blob. Payloads are owned so the backend can
+    /// move them into its write path without a copy. The default loops `put`;
+    /// backends override it for speed. The same idempotence and crash-order
+    /// rules as `put` apply, and [`sync`](BlobStore::sync) remains the barrier.
+    fn put_batch(
+        &mut self,
+        writes: Vec<(ChunkHash, Vec<u8>)>,
+    ) -> impl Future<Output = Result<usize, Self::Error>> + Send
+    where
+        Self: Send,
+    {
+        async move {
+            let mut inserted = 0;
+            for (hash, payload) in writes {
+                if self.put(&hash, &payload).await? {
+                    inserted += 1;
+                }
+            }
+            Ok(inserted)
+        }
+    }
+
     /// Make stored blobs crash-durable before metadata commit.
     ///
     /// Backends that already sync every [`put`](BlobStore::put) may treat

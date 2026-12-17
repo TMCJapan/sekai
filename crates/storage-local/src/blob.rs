@@ -120,6 +120,30 @@ impl BlobStore for SledBlob {
         .await
     }
 
+    /// One blocking-pool hop for the whole batch, then an insert-if-absent
+    /// loop. The compare-and-swap from absent keeps the never-rewrite
+    /// contract (ADR-0024): an existing hash reports deduplicated without
+    /// changing its bytes, in the same single tree navigation as a
+    /// probe-then-insert.
+    async fn put_batch(&mut self, writes: Vec<(ChunkHash, Vec<u8>)>) -> Result<usize, Self::Error> {
+        if writes.is_empty() {
+            return Ok(0);
+        }
+        blocking(self.db.clone(), move |db| {
+            let mut inserted = 0;
+            for (hash, payload) in writes {
+                let key = *hash.as_bytes();
+                let newly_inserted = db
+                    .compare_and_swap(key, None::<&[u8]>, Some(payload))
+                    .map_err(db_err)?
+                    .is_ok();
+                inserted += usize::from(newly_inserted);
+            }
+            Ok(inserted)
+        })
+        .await
+    }
+
     /// Batched durability barrier: fsync sled's log.
     ///
     /// `put` only appends to the log, so this is what makes the blobs
