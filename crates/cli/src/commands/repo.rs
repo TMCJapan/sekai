@@ -121,8 +121,8 @@ struct RepoRecordJson {
 impl From<RepoRecord> for RepoRecordJson {
     fn from(record: RepoRecord) -> Self {
         Self {
-            organization: record.organization,
-            name: record.name,
+            organization: record.organization.as_str().to_owned(),
+            name: record.name.as_str().to_owned(),
             description: record.description,
             created: record.created,
         }
@@ -149,8 +149,8 @@ struct RepoSummaryJson {
 impl From<RepoSummary> for RepoSummaryJson {
     fn from(record: RepoSummary) -> Self {
         Self {
-            organization: record.organization,
-            name: record.name,
+            organization: record.organization.as_str().to_owned(),
+            name: record.name.as_str().to_owned(),
             description: record.description,
         }
     }

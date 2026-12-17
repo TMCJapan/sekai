@@ -350,11 +350,9 @@ impl RemoteClient for LocalRemoteClient {
                 detail: err.to_string(),
             })?;
         let record: RepoRecordJson = response_json(response, &operation).await?;
-        Ok(RepoRecord {
-            organization: record.organization,
-            name: record.name,
-            description: record.description,
-            created: record.created,
+        repo_record_from_json(record).map_err(|message| RemoteError::Protocol {
+            operation: operation.clone(),
+            message: format!("got an invalid repository record: {message}"),
         })
     }
 
@@ -384,12 +382,12 @@ impl RemoteClient for LocalRemoteClient {
         let records: Vec<RepoSummaryJson> = response_json(response, &operation).await?;
         let mut summaries: Vec<RepoSummary> = records
             .into_iter()
-            .map(|record| RepoSummary {
-                organization: record.organization,
-                name: record.name,
-                description: record.description,
-            })
-            .collect();
+            .map(repo_summary_from_json)
+            .collect::<Result<_, String>>()
+            .map_err(|message| RemoteError::Protocol {
+                operation: operation.clone(),
+                message: format!("got an invalid repository summary: {message}"),
+            })?;
         if limit > 0 {
             summaries.truncate(limit);
         }
@@ -592,6 +590,33 @@ struct RepoSummaryJson {
     description: Option<String>,
 }
 
+fn repo_names_from_json(organization: &str, name: &str) -> Result<(RepoName, RepoName), String> {
+    let organization = RepoName::parse(organization)
+        .map_err(|err| format!("invalid organization {organization:?}: {err}"))?;
+    let name =
+        RepoName::parse(name).map_err(|err| format!("invalid repository name {name:?}: {err}"))?;
+    Ok((organization, name))
+}
+
+fn repo_record_from_json(record: RepoRecordJson) -> Result<RepoRecord, String> {
+    let (organization, name) = repo_names_from_json(&record.organization, &record.name)?;
+    Ok(RepoRecord {
+        organization,
+        name,
+        description: record.description,
+        created: record.created,
+    })
+}
+
+fn repo_summary_from_json(record: RepoSummaryJson) -> Result<RepoSummary, String> {
+    let (organization, name) = repo_names_from_json(&record.organization, &record.name)?;
+    Ok(RepoSummary {
+        organization,
+        name,
+        description: record.description,
+    })
+}
+
 /// The remote's error body: HTTP status plus one `{"code", "message"}`
 /// shape (ADR-0041).
 #[derive(Deserialize)]
@@ -715,6 +740,55 @@ mod tests {
             server.join().unwrap().authorization.as_deref(),
             Some("Bearer session-token")
         );
+    }
+
+    #[tokio::test]
+    async fn decodes_valid_repository_summaries_and_applies_the_limit() {
+        let body = r#"[{"organization":"o1","name":"r1","description":"d"},
+                      {"organization":"o2","name":"r2"}]"#;
+        let (url, server) = mock_response(200, body);
+        let client = LocalRemoteClient::server(url, None).unwrap();
+        let summaries = client.list_repos(None, 1).await.unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].organization.as_str(), "o1");
+        assert_eq!(summaries[0].name.as_str(), "r1");
+        assert_eq!(summaries[0].description.as_deref(), Some("d"));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_an_invalid_repository_record() {
+        let body = r#"{"organization":"bad org","name":"repo","description":null,"created":true}"#;
+        let (url, server) = mock_response(200, body);
+        let client = LocalRemoteClient::server(url, Some(credential())).unwrap();
+        let address = RepoAddress::parse("my-org/my-project").unwrap();
+        let err = client.create_repo(&address, None).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                RemoteError::Protocol { ref message, .. }
+                    if message.contains("invalid organization")
+            ),
+            "{err}"
+        );
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_an_invalid_repository_summary() {
+        let body = r#"[{"organization":"my-org","name":"../escape","description":null}]"#;
+        let (url, server) = mock_response(200, body);
+        let client = LocalRemoteClient::server(url, None).unwrap();
+        let err = client.list_repos(None, 0).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                RemoteError::Protocol { ref message, .. }
+                    if message.contains("invalid repository name")
+            ),
+            "{err}"
+        );
+        server.join().unwrap();
     }
 
     #[tokio::test]

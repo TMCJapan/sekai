@@ -74,9 +74,9 @@ pub enum RemoteObject {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoRecord {
     /// Organization namespace.
-    pub organization: String,
+    pub organization: RepoName,
     /// Repository name.
-    pub name: String,
+    pub name: RepoName,
     /// Optional human description.
     pub description: Option<String>,
     /// Whether this call created the repository.
@@ -87,9 +87,9 @@ pub struct RepoRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoSummary {
     /// Organization namespace.
-    pub organization: String,
+    pub organization: RepoName,
     /// Repository name.
-    pub name: String,
+    pub name: RepoName,
     /// Optional human description.
     pub description: Option<String>,
 }
@@ -203,6 +203,9 @@ pub trait RemoteClient: Send + Sync {
     /// Despite the Git-style name, the response is the complete validated
     /// object stream needed to install the wanted commits: commits, snapshot
     /// tree nodes, and chunk blobs.
+    ///
+    /// The closure is returned in one `Vec`, so peak memory is proportional
+    /// to the closure size; transports bound the encoded response size.
     fn get_commits(
         &self,
         want: &[CommitId],
@@ -217,6 +220,10 @@ pub trait RemoteClient: Send + Sync {
     ) -> impl Future<Output = Result<RepoRecord, RemoteError>> + Send;
 
     /// List repositories on the remote, optionally filtered by organization.
+    ///
+    /// `limit` caps the returned list, keeping the remote's order; `0` means
+    /// no limit. The cap is applied after fetching the collection because the
+    /// hosted API has no pagination yet (ADR-0043).
     fn list_repos(
         &self,
         organization: Option<&RepoName>,
