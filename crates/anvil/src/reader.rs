@@ -54,6 +54,15 @@ impl<'a> Chunk<'a> {
         crate::codec::decompress_into(self.payload, &mut raw_nbt)?;
         crate::nbt::chunk_key(self.kind, &raw_nbt)
     }
+
+    /// Hashes an already-decompressed payload for this chunk's kind.
+    ///
+    /// `raw_nbt` must be the output of [`crate::decompress_into`] for this
+    /// chunk's stored payload, letting a caller that already decompressed it
+    /// avoid a second pass. The result matches [`Self::normalized_hash`].
+    pub fn normalized_hash_from_nbt(&self, raw_nbt: &[u8]) -> Result<ChunkHash, ChunkHashError> {
+        crate::nbt::chunk_key(self.kind, raw_nbt)
+    }
 }
 
 /// Parsed `.mca` image.
@@ -653,6 +662,30 @@ mod tests {
         assert_eq!(
             base.normalized_hash().unwrap(),
             varied.normalized_hash().unwrap()
+        );
+    }
+
+    #[test]
+    fn normalized_hash_from_nbt_matches_the_stored_payload() {
+        let chunk = crate::nbt::chunk::ChunkPayload {
+            inhabited_time: 7,
+            ..crate::nbt::chunk::ChunkPayload::empty_full()
+        };
+        let nbt = nanonbt::to_bytes(&chunk).unwrap();
+        let mut payload = alloc::vec![3];
+        payload.extend_from_slice(&nbt);
+        let chunk = Chunk::new(RegionKind::Region, 0, 0, &payload);
+        assert_eq!(
+            chunk.normalized_hash_from_nbt(&nbt).unwrap(),
+            chunk.normalized_hash().unwrap()
+        );
+
+        let sparse = [10u8, 0, 0, 0]; // Empty root compound.
+        let payload = [&[3u8] as &[_], &sparse].concat();
+        let chunk = Chunk::new(RegionKind::Entities, 0, 0, &payload);
+        assert_eq!(
+            chunk.normalized_hash_from_nbt(&sparse).unwrap(),
+            chunk.normalized_hash().unwrap()
         );
     }
 

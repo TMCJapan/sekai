@@ -3,11 +3,12 @@
 
 use std::str::FromStr as _;
 
-use sekai_anvil::Chunk;
+use sekai_anvil::{Chunk, decompress_into};
 use sekai_remote_client::{RemoteObject, RemoteRef};
 use sekai_storage::{DimNode, RegionNode, RootNode, commit_hash};
 use sekai_util::{
     ChunkHash, Commit, CommitId, DimHash, Ref, RefName, RegionHash, RegionKind, RootHash,
+    hash_bytes,
 };
 use serde::Deserialize;
 
@@ -428,22 +429,29 @@ pub(crate) fn decode_region(hash: [u8; 32], payload: &[u8]) -> Result<RegionHash
 ///
 /// The record stream does not carry the region kind, so the payload is
 /// accepted when either legal rule's normalization produces the key: the
-/// region-family normalized digest, or the validated raw NBT digest shared by
-/// the entities and poi families. The server applies the same rule with the
-/// kind it stored under.
+/// validated raw NBT digest shared by the entities and poi families, or the
+/// region-family normalized digest. The payload is decompressed once, and a
+/// raw digest that already matches skips the level-chunk parse. The server
+/// applies the same rule with the kind it stored under.
 pub(crate) fn verify_blob(hash: ChunkHash, payload: &[u8]) -> Result<(), WireError> {
-    let mut last_mismatch = None;
-    for kind in [RegionKind::Region, RegionKind::Entities] {
-        match Chunk::new(kind, 0, 0, payload).normalized_hash() {
-            Ok(actual) if actual == hash => return Ok(()),
-            Ok(actual) => last_mismatch = Some(actual),
-            Err(_) => {}
-        }
+    let mut raw_nbt = Vec::new();
+    decompress_into(payload, &mut raw_nbt)
+        .map_err(|err| format!("blob {hash} is not a decodable chunk payload: {err}"))?;
+
+    let raw_hash = ChunkHash::new(hash_bytes(&raw_nbt));
+    if raw_hash == hash
+        && Chunk::new(RegionKind::Entities, 0, 0, payload)
+            .normalized_hash_from_nbt(&raw_nbt)
+            .is_ok_and(|actual| actual == hash)
+    {
+        return Ok(());
     }
-    last_mismatch.map_or_else(
-        || Err(format!("blob {hash} is not a decodable chunk payload")),
-        |actual| Err(format!("blob {hash} normalized to {actual}, not its key")),
-    )
+
+    match Chunk::new(RegionKind::Region, 0, 0, payload).normalized_hash_from_nbt(&raw_nbt) {
+        Ok(actual) if actual == hash => Ok(()),
+        Ok(actual) => Err(format!("blob {hash} normalized to {actual}, not its key")),
+        Err(_) => Err(format!("blob {hash} is not a decodable chunk payload")),
+    }
 }
 
 fn decode_record(
@@ -542,6 +550,22 @@ mod tests {
         let payload = b"not a chunk";
         let raw = ChunkHash::new(hash_bytes(payload));
         assert!(verify_blob(raw, payload).is_err());
+    }
+
+    #[test]
+    fn verifies_an_entities_blob_by_its_validated_raw_nbt() {
+        let nbt = [10u8, 0, 0, 0]; // Empty root compound.
+        let mut payload = vec![3u8];
+        payload.extend_from_slice(&nbt);
+        let hash = ChunkHash::new(hash_bytes(&nbt));
+        assert!(verify_blob(hash, &payload).is_ok());
+        assert!(verify_blob(ChunkHash::new([7; 32]), &payload).is_err());
+
+        let invalid = b"not nbt";
+        let mut payload = vec![3u8];
+        payload.extend_from_slice(invalid);
+        let hash = ChunkHash::new(hash_bytes(invalid));
+        assert!(verify_blob(hash, &payload).is_err());
     }
 
     #[test]
