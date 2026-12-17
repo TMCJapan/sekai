@@ -312,8 +312,12 @@ pub(crate) fn parse_advertisement(
 }
 
 fn normalize_ref_name(raw: &str, kind: Option<&str>) -> Result<Ref, WireError> {
-    if let Ok(full) = Ref::from_full(raw) {
-        return Ok(full);
+    match Ref::from_full(raw) {
+        Ok(full) => return Ok(full),
+        Err(err) if raw.starts_with("refs/") => {
+            return Err(format!("invalid full ref name {raw:?}: {err}"));
+        }
+        Err(_) => {}
     }
     if let Some(rest) = raw.strip_prefix("heads/") {
         return RefName::parse(rest)
@@ -628,6 +632,28 @@ mod tests {
             [true, false, true]
         );
         assert_eq!(refs[0].name, Ref::branch(RefName::parse("main").unwrap()));
+    }
+
+    #[test]
+    fn rejects_malformed_full_ref_names() {
+        for name in [
+            "refs/heads/HEAD",
+            "refs/tags/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ] {
+            let advertisement = Advertisement {
+                protocol: Some(1),
+                hash: None,
+                active: None,
+                refs: vec![RawRef {
+                    name: name.to_owned(),
+                    commit: CommitId([1u8; 32]).to_string(),
+                    active: false,
+                    kind: None,
+                }],
+            };
+            let err = parse_advertisement(advertisement).unwrap_err();
+            assert!(err.contains("invalid"), "{name}: {err}");
+        }
     }
 
     #[test]

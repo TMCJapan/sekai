@@ -236,6 +236,10 @@ fn a_remote_rejection_fails_with_an_error_envelope() {
     assert_eq!(envelope["command"], "repo");
     assert_eq!(envelope["status"], "error");
     let error = envelope["error"].as_str().unwrap();
+    assert!(
+        error.contains("repo create of my-org/my-project failed"),
+        "{error}"
+    );
     assert!(error.contains("HTTP 422"), "{error}");
     assert!(error.contains("invalid_name"), "{error}");
     assert!(
@@ -268,6 +272,14 @@ fn an_unreachable_remote_fails_with_an_error_envelope() {
     let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["command"], "repo");
     assert_eq!(envelope["status"], "error");
+    assert!(
+        envelope["error"]
+            .as_str()
+            .unwrap()
+            .contains("repo create of my-org/my-project failed"),
+        "{}",
+        envelope["error"]
+    );
     assert!(
         envelope["error"]
             .as_str()
@@ -359,6 +371,11 @@ fn a_listing_rejection_fails_with_an_error_envelope() {
     assert_eq!(envelope["command"], "repo");
     assert_eq!(envelope["status"], "error");
     let error = envelope["error"].as_str().unwrap();
+    let remote = reqwest::Url::parse(&url).unwrap();
+    assert!(
+        error.contains(&format!("repo list from {remote} failed")),
+        "{error}"
+    );
     assert!(error.contains("HTTP 503"), "{error}");
     assert!(error.contains("unavailable"), "{error}");
     assert!(error.contains("storage is not bound"), "{error}");
@@ -376,6 +393,15 @@ fn an_unreachable_remote_fails_a_listing() {
     let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["command"], "repo");
     assert_eq!(envelope["status"], "error");
+    let remote = reqwest::Url::parse(&url).unwrap();
+    assert!(
+        envelope["error"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("repo list from {remote} failed")),
+        "{}",
+        envelope["error"]
+    );
     assert!(
         envelope["error"]
             .as_str()

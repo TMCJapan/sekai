@@ -32,6 +32,10 @@ use serde::{Deserialize, Serialize};
 /// Connections time out after 10 seconds and each read after 30 seconds of
 /// inactivity. There is no total-request deadline: a healthy bulk fetch may
 /// legitimately transfer a large closure over a slow link.
+///
+/// Redirects are not followed: the API is a fixed endpoint set, and a
+/// same-origin redirect could otherwise carry the bearer token to a
+/// downgraded scheme.
 #[expect(deprecated, reason = "ring is kept for cc-only builds; see ADR-0042")]
 pub fn http_client() -> Result<reqwest::Client, RemoteError> {
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -40,6 +44,7 @@ pub fn http_client() -> Result<reqwest::Client, RemoteError> {
     reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|err| RemoteError::Local {
             message: format!("failed to build the HTTP client: {err}"),
@@ -470,7 +475,7 @@ async fn read_error_body(
             break;
         };
         let remaining = MAX_ERROR_BODY_LEN - body.len();
-        if chunk.len() > remaining {
+        if chunk.len() >= remaining {
             body.extend_from_slice(&chunk[..remaining]);
             truncated = true;
             break;
@@ -740,6 +745,55 @@ mod tests {
         assert!(message.len() < MAX_ERROR_BODY_LEN + 32, "{}", message.len());
         assert!(message.ends_with("… (truncated)"), "{message}");
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn marks_an_error_body_at_the_cap_as_truncated() {
+        let body = "x".repeat(MAX_ERROR_BODY_LEN);
+        let (url, server) = mock_response(503, body);
+        let client = LocalRemoteClient::server(url, None).unwrap();
+        let err = client.list_repos(None, 0).await.unwrap_err();
+        let RemoteError::Http { message, .. } = err else {
+            panic!("expected an HTTP error, got {err}");
+        };
+        assert!(message.ends_with("… (truncated)"), "{message}");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn does_not_follow_redirects_with_credentials() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header == "\r\n" || header == "\n" {
+                    break;
+                }
+            }
+            let mut stream = stream;
+            write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/v1/repos\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            stream.flush().unwrap();
+        });
+        let client = LocalRemoteClient::server(url, Some(credential())).unwrap();
+        let err = client.list_repos(None, 0).await.unwrap_err();
+        assert!(
+            matches!(err, RemoteError::Http { status: 302, .. }),
+            "{err}"
+        );
+        handle.join().unwrap();
     }
 
     #[tokio::test]

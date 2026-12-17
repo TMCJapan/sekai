@@ -50,7 +50,10 @@ async fn create(
     let credential = credentials.credential(remote).await?;
     let client = LocalRemoteClient::server(remote.as_str(), credential)
         .with_context(|| format!("repo create of {address} failed to configure {remote}"))?;
-    let record = client.create_repo(address, description).await?;
+    let record = client
+        .create_repo(address, description)
+        .await
+        .with_context(|| format!("repo create of {address} failed"))?;
     let record = RepoRecordJson::from(record);
     if json {
         println!("{}", envelope_ok("repo", &record)?);
@@ -85,7 +88,10 @@ async fn list(
 ) -> anyhow::Result<()> {
     let client = LocalRemoteClient::server(remote.as_str(), None)
         .with_context(|| format!("repo list from {remote} failed to configure the remote"))?;
-    let records = client.list_repos(organization, limit).await?;
+    let records = client
+        .list_repos(organization, limit)
+        .await
+        .with_context(|| format!("repo list from {remote} failed"))?;
     let records: Vec<RepoSummaryJson> = records.into_iter().map(RepoSummaryJson::from).collect();
     if json {
         println!("{}", envelope_ok("repo", &records)?);
