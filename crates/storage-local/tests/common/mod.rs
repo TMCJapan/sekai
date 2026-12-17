@@ -395,7 +395,7 @@ where
 /// CAS put/fetch/dedup/visit contract.
 pub async fn cas_roundtrip<C>(cas: &mut C)
 where
-    C: BlobStore,
+    C: BlobStore + Send,
     C::Error: core::fmt::Debug,
 {
     let hash = ChunkHash::new(sekai_util::hash_bytes(b"payload"));
@@ -403,12 +403,37 @@ where
     assert!(cas.put(&hash, b"payload").await.unwrap());
     assert!(!cas.put(&hash, b"payload").await.unwrap());
     assert!(cas.contains(&hash).await.unwrap());
+    // An existing hash is never rewritten, even if handed different bytes.
+    assert!(!cas.put(&hash, b"replacement").await.unwrap());
     let mut out = Vec::new();
     cas.fetch_into(&hash, &mut out).await.unwrap();
     assert_eq!(out, b"payload");
     // `fetch_into` clears the buffer first.
     cas.fetch_into(&hash, &mut out).await.unwrap();
     assert_eq!(out, b"payload");
+    // A batch counts only newly inserted hashes: existing hashes and
+    // duplicates within the batch are deduplicated and left untouched.
+    let other = ChunkHash::new(sekai_util::hash_bytes(b"other"));
+    let third = ChunkHash::new(sekai_util::hash_bytes(b"third"));
+    let inserted = cas
+        .put_batch(vec![
+            (hash, b"replacement".to_vec()),
+            (other, b"other".to_vec()),
+            (third, b"third".to_vec()),
+            (other, b"other".to_vec()),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(inserted, 2);
+    for (stored, payload) in [
+        (hash, &b"payload"[..]),
+        (other, &b"other"[..]),
+        (third, &b"third"[..]),
+    ] {
+        cas.fetch_into(&stored, &mut out).await.unwrap();
+        assert_eq!(out, payload);
+    }
+    assert_eq!(cas.put_batch(Vec::new()).await.unwrap(), 0);
     let mut count = 0;
     cas.visit_blobs(|_| {
         count += 1;
@@ -416,7 +441,7 @@ where
     })
     .await
     .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(count, 3);
 }
 
 /// Region-image cache contract: cold misses, put/fetch/hash roundtrip,

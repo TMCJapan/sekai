@@ -656,18 +656,20 @@ where
         // Store pass: the whole file's payloads reach the CAS in one
         // batched call. A preview probes existence instead of storing.
         let started = time.timer();
-        let writes: Vec<(sekai_util::ChunkHash, Vec<u8>)> = staged
-            .writes
-            .into_iter()
-            .map(|write| (write.hash, write.payload))
-            .collect();
         let new_blobs = if dry_run {
             let mut fresh = 0;
-            for (hash, _) in &writes {
-                fresh += usize::from(!cas.contains(hash).await?);
+            for write in &staged.writes {
+                fresh += usize::from(!cas.contains(&write.hash).await?);
             }
             fresh
+        } else if staged.writes.is_empty() {
+            0
         } else {
+            let writes: Vec<(sekai_util::ChunkHash, Vec<u8>)> = staged
+                .writes
+                .into_iter()
+                .map(|write| (write.hash, write.payload))
+                .collect();
             cas.put_batch(writes).await?
         };
         let cas_elapsed = started.stop();
