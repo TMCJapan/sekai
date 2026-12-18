@@ -5,8 +5,9 @@
  * The public organization detail and member listing live under
  * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`;
  * the public stargazer listing lives under
- * `GET /v1/repos/:organization/:name/stargazers`, and the public profile
- * under `GET /v1/users/:id`.
+ * `GET /v1/repos/:organization/:name/stargazers`, the history reads under
+ * `GET /v1/repos/:organization/:name/refs` and `.../commits`, and the public
+ * profile under `GET /v1/users/:id`.
  *
  * Keep these in sync with the Rust DTOs in
  * `crates/remote-worker/src/routes/auth/dto.rs`,
@@ -161,6 +162,22 @@ export interface RepositoryStargazer {
   userId: string;
   displayName: string;
   avatarUrl: string | null;
+}
+
+/** One advertised ref from `GET /v1/repos/:organization/:name/refs`. */
+export interface RepositoryRef {
+  /** Full Git refname, such as `refs/heads/main` or `refs/tags/v1`. */
+  name: string;
+  /** Commit the ref points at, as 64 lowercase hex digits. */
+  commit: string;
+  createdAtMs: number;
+}
+
+/** One commit in a `GET /v1/repos/:organization/:name/commits` page. */
+export interface RepositoryCommit {
+  /** Commit hash as 64 lowercase hex digits. */
+  id: string;
+  createdAtMs: number;
 }
 
 export const ORGANIZATION_ERROR = {
