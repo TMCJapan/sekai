@@ -35,7 +35,7 @@ async fn open_of_a_missing_store_fails_and_creates_nothing() {
     assert!(store.join("version").is_file());
     assert!(store.join("meta.sqlite").is_file());
     assert!(store.join("blobs/conf").is_file());
-    assert!(store.join("cache/conf").is_file());
+    assert!(!store.join("cache").exists());
     fixtures::open(&url).await.unwrap();
 }
 

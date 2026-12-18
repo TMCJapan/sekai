@@ -26,9 +26,9 @@ use core::time::Duration;
 
 use sekai_platform::thread::{JobSet as _, ThreadRunner};
 use sekai_platform::time::{Clock, Timer as _};
-use sekai_storage::{CacheStore, MetaStore as _, RegionNode, SekaiStore};
+use sekai_storage::{MetaStore as _, RegionNode, SekaiStore};
 use sekai_util::{
-    CommitEntry, CommitId, RegionHash, RegionKey, chunk_coord::ChunkCoord, hash_bytes,
+    CommitEntry, CommitId, McaHash, RegionHash, RegionKey, chunk_coord::ChunkCoord, hash_bytes,
 };
 use sekai_world::lock::{WorldLock, WorldLockMode};
 use sekai_world::{Region, RegionFile, WorldTree};
@@ -44,7 +44,7 @@ use crate::workers::worker_error;
 struct Candidate<R> {
     key: RegionKey,
     region: RegionHash,
-    mca_hash: [u8; 32],
+    mca_hash: McaHash,
     handle: R,
 }
 
@@ -77,7 +77,7 @@ where
     };
     let mut candidates = Vec::new();
     for (key, region) in hashes {
-        let Ok(Some(mca_hash)) = store.cache().mca_hash(region).await else {
+        let Ok(Some(mca_hash)) = store.meta().mca_hash(region).await else {
             continue;
         };
         let Some(handle) = regions.get(&key) else {
@@ -98,7 +98,7 @@ where
     let mut jobs = runner.run(candidates, move |candidate| {
         let _guard = Arc::clone(&proof_guard);
         let image = candidate.handle.read(candidate.key).ok()?;
-        (hash_bytes(image.image()) == candidate.mca_hash)
+        (McaHash::new(hash_bytes(image.image())) == candidate.mca_hash)
             .then_some((candidate.key, candidate.region))
     });
     let mut proven = Vec::new();
@@ -154,7 +154,7 @@ pub struct CacheUpdateTimings {
     pub ingest: Duration,
     /// Subset of `ingest` spent hashing chunks.
     pub hash: Duration,
-    /// Cache writes plus the advisory flush.
+    /// Cache writes.
     pub cache: Duration,
 }
 
@@ -168,22 +168,24 @@ where
     /// pass before recording (ADR-0034).
     ///
     /// Every discovered file is read and its chunks normalized exactly as
-    /// commit ingest does, but nothing reaches the CAS or the metadata: the
-    /// only writes are cache entries. Each file is keyed under the region
+    /// commit ingest does, but nothing reaches the CAS or recorded history:
+    /// the only writes are cache rows in the metadata store. Each file is
+    /// keyed under the region
     /// node its own chunks produce ([`file_region_hash`]), the same hash a
     /// full commit of the unchanged file would name, so the entry is sound
     /// by construction - no committed tree is needed to confirm it, and the
     /// run works on an unborn store too.
     ///
-    /// The image stays in hand from the read through the cache write: the
-    /// bytes hashed are the bytes stored and no verifying re-read is
-    /// needed. Memory stays bounded by the fan-out, one image per worker.
+    /// Each file's digest comes from the same image whose chunks produced
+    /// its region node, so no verifying re-read is needed. Memory stays
+    /// bounded by the fan-out, one image per worker.
     ///
-    /// The world stays stable for the read pass under a shared lock.
-    /// `progress_builder` counts files as they complete. Hashing a corrupt
-    /// or unsupported payload fails the run loudly, like ingest; a cache
-    /// write failure fails it too, since updating the cache is the whole
-    /// point of the command.
+    /// The world stays stable for the read pass under a shared lock, then
+    /// the lock drops before the collected rows are written in one metadata
+    /// transaction. `progress_builder` counts files as they complete.
+    /// Hashing a corrupt or unsupported payload fails the run loudly, like
+    /// ingest; a cache write failure fails it too, since updating the cache
+    /// is the whole point of the command.
     ///
     /// [`file_region_hash`]: sekai_storage::tree::file_region_hash
     pub async fn update_cache(
@@ -221,48 +223,38 @@ where
         let mut cache = Duration::ZERO;
 
         // Same bounded fan-out as ingest: a finished file frees its slot.
-        // Reads and hashing run on the runner's threads; the cache writes
-        // stay here on the caller's executor, interleaved with the joins.
-        // Puts are insert-if-absent, so the sequential writes never
-        // conflict with anything.
-        let mut adapter = store.cache().clone();
+        // Reads and hashing run on the runner's threads while the shared
+        // lock holds the world stable; the rows are collected here and
+        // written together once the lock can drop.
         let hash_guard = Arc::clone(&guard);
         let hash_time = time.clone();
         let mut jobs = runner.run(regions, move |(key, region)| {
             let _guard = Arc::clone(&hash_guard);
             hash_region::<W>(&region, key, &hash_time)
         });
+        let mut entries = Vec::with_capacity(report.files);
         // Completion order surfaces a failed file at once; returning drops
-        // the set, which stops the files still queued. Entries already
-        // written stay: the cache is append-only derived state.
+        // the set, which stops the files still queued, and writes no rows.
         while let Some(joined) = jobs.join_next().await {
             let hashed = joined.map_err(worker_error("cache update worker"))??;
-            let (inserted, put) = if let Some(region_hash) = hashed.region {
-                let started = time.timer();
-                let inserted = adapter.put(region_hash, hashed.mca_hash).await?;
-                (inserted, started.stop())
-            } else {
-                (false, Duration::ZERO)
-            };
             progress.step();
             report.chunks += hashed.chunks;
-            if hashed.region.is_none() {
-                report.empty += 1;
-            } else if inserted {
-                report.entries += 1;
+            if let Some(region_hash) = hashed.region {
+                entries.push((region_hash, hashed.mca_hash));
             } else {
-                report.existing += 1;
+                report.empty += 1;
             }
             ingest += hashed.open + hashed.hash;
             hash += hashed.hash;
-            cache += put;
         }
+        drop(jobs);
+        drop(guard);
 
-        // Advisory flush: the cache is derived, so this keeps the log small
-        // rather than guarding a crash order.
-        let sync_started = time.timer();
-        store.cache_mut().sync().await?;
-        cache += sync_started.stop();
+        let started = time.timer();
+        let inserted = store.meta_mut().put_mca_hashes(&entries).await?;
+        cache += started.stop();
+        report.entries = inserted;
+        report.existing = entries.len().saturating_sub(inserted);
 
         let timings = CacheUpdateTimings {
             total: total.stop(),
@@ -280,7 +272,7 @@ struct HashedRegion {
     /// Region node the file's own chunks produce; `None` when it holds none.
     region: Option<RegionHash>,
     /// Content hash of the raw image.
-    mca_hash: [u8; 32],
+    mca_hash: McaHash,
     /// Chunks hashed.
     chunks: usize,
     /// File open time.
@@ -303,7 +295,7 @@ where
     let opened = time.timer();
     let image = region.read(key).map_err(world_error::<W>)?;
     let open = opened.stop();
-    let mca_hash = hash_bytes(image.image());
+    let mca_hash = McaHash::new(hash_bytes(image.image()));
 
     let mut entries = Vec::new();
     let mut hasher = sekai_anvil::ChunkHasher::new();

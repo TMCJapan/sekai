@@ -25,10 +25,11 @@
 - **Tombstone**: an explicit "chunk absent" row. A chunk deleted between
   commits is recorded as a tombstone, not as silence — this is what lets
   checkout delete it again faithfully.
-- **No derived state table**: region fingerprints are not persisted. Every
-  commit rereads in-scope files and writes rows only for chunks whose blob
-  changed. The region-image cache is derived state outside the metadata
-  schema: wiping it costs performance only, never history correctness.
+- **No derived state in history**: region fingerprints are not persisted.
+  Every commit rereads in-scope files and writes rows only for chunks whose
+  blob changed. The region-image cache is a derived, rebuildable table in
+  the metadata database, separate from the history tables: wiping it costs
+  performance only, never history correctness.
   See [Cache](commands/cache.md).
 
 The authoritative definitions are in

@@ -9,7 +9,7 @@ This project is organized as a Cargo workspace under `crates/`:
     ├── anvil           # Pure Anvil sector codec, decompression, and normalized chunk hashing (no_std + alloc, ex-mca)
     ├── core            # Pure staging policy over shared types (no_std + alloc, depends on util only)
     ├── storage         # Backend-neutral store traits + generic tree/graph algorithms (no_std + alloc)
-    ├── storage-local   # Local backend: SQLite metadata (sqlx) + sled blobs + sled region-image cache + store config (std + tokio)
+    ├── storage-local   # Local backend: SQLite metadata/cache (sqlx) + sled blobs + store config (std + tokio)
     ├── world           # World access boundary (no_std + alloc): WorldTree trait,
     │                   # RegionFile handle, WorldLock primitives
     ├── world-local     # Host filesystem tree (std): HostWorldTree, layout detection,
@@ -71,11 +71,11 @@ Rules:
   itself names no runtime: its fan-outs run over the `ThreadRunner`
   composed into the instance, and `util`'s join futures are waker-driven
   signals, not executor dependencies.
-- `storage` owns backend-neutral boundaries (`blob` / `meta` / `cache` /
-  `tree` / `graph` / `refs` / `scopes` / `api` / `store`, plus the
-  feature-gated `testing` fake); concrete database backends live in sibling
-  crates such as `storage-local` and only communicate through the exported
-  traits. Backend crates must not reach into each other.
+- `storage` owns backend-neutral boundaries (`blob` / `meta` / `tree` /
+  `graph` / `refs` / `scopes` / `api` / `store`, plus the feature-gated
+  `testing` fake); concrete database backends live in sibling crates such
+  as `storage-local` and only communicate through the exported traits.
+  Backend crates must not reach into each other.
 
 ## Safety Invariants
 
@@ -93,10 +93,10 @@ any exception in the PR body.
   `default-features = false`.
 - **`core` is pure policy; `storage` is the trait hub**: `core` owns the
   store-free staging policy over shared `util` types and re-exports every
-  util type at its root; `storage` owns the async
-  `BlobStore`/`MetaStore`/`CacheStore` traits (RPITIT), the canonical
-  snapshot-tree codec, and the generic tree/graph algorithms over the
-  traits. `app` owns the store-touching orchestration (`plan_commit`,
+  util type at its root; `storage` owns the async `BlobStore`/`MetaStore`
+  traits (RPITIT; `MetaStore` includes the derived region-image cache),
+  the canonical snapshot-tree codec, and the generic tree/graph algorithms
+  over the traits. `app` owns the store-touching orchestration (`plan_commit`,
   `record_commit`, `plan_rebuild`) and composes `core` policy with the
   `anvil` codec for payload digests and diffs. Pluggability lives
   at the storage traits (implemented by backend crates) and at the `world`
@@ -123,10 +123,12 @@ any exception in the PR body.
 - **No server orchestration in libraries**: `save-off`/`save-all`, process
   control, and scheduling belong to the caller, never to library crates.
 - **No derived state in the source of truth**: commit decisions compare
-  chunk hashes through the snapshot tree, so the metadata schema holds no
-  cache that can drift. The region-image cache is derived but lives outside
-  that schema and is always rebuildable, so wiping it costs performance
-  only ([ADR-0029](docs/adr/0029-region-image-cache.md)).
+  chunk hashes through the snapshot tree, so the history tables hold no
+  cache that can drift. The region-image cache is a derived, rebuildable
+  table in the metadata database, separate from history and never consulted
+  for commit decisions, so wiping it costs performance only
+  ([ADR-0029](docs/adr/0029-region-image-cache.md),
+  [ADR-0053](docs/adr/0053-meta-store-region-cache.md)).
 - **Canonical snapshot trees**: every tree node is stored as the exact
   sorted entry array its hash covers, and a node may name only the level
   below it. Empty child nodes are never written; absence is the tombstone.
@@ -187,8 +189,8 @@ any exception in the PR body.
   file modes, the artifact wraps a `sekai-<target triple>.tar.gz` that keeps
   the binary executable.
 - **Storage backends**: this project ships one local backend, in the
-  `sekai-storage-local` crate (SQLite metadata via sqlx, blobs and the
-  region-image cache via sled).
+  `sekai-storage-local` crate (SQLite metadata and derived cache via sqlx,
+  blobs via sled).
   `sekai-storage` stays
   backend-neutral and owns the traits and locks; it holds no backend
   modules (the `testing` feature's in-memory fake is test-only and never
@@ -328,9 +330,10 @@ bare number in `<root>/version` and enforced before any database opens.
   `STORE_VERSION`, so bumping the constant is sufficient.
 - The project is pre-release: old stores are recreated, not migrated. Never
   silently reinterpret an unknown version.
-- The metadata schema keeps only source-of-truth history and snapshot
-  trees. Derived data (fingerprints, cached counts) stays out of it so no
-  rebuild path can drift; cover commit decisions with tests against the
-  tree tables themselves. The region-image cache is derived but lives in
-  its own keyspace, rebuildable and outside this schema
-  ([ADR-0029](docs/adr/0029-region-image-cache.md)).
+- The metadata schema's history tables keep only source-of-truth history
+  and snapshot trees. Derived data (fingerprints, cached counts) stays out
+  of them so no rebuild path can drift; cover commit decisions with tests
+  against the tree tables themselves. The region-image cache is derived
+  and rebuildable, stored in the separate `region_cache` table beside the
+  history tables and never consulted for commit decisions
+  ([ADR-0053](docs/adr/0053-meta-store-region-cache.md)).

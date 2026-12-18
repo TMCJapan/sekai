@@ -1,4 +1,5 @@
-//! Content hashes: the normalized chunk digest and its CAS key.
+//! Content hashes: the normalized chunk digest and its CAS key, and the
+//! undecomposed region-image digest.
 
 use super::error::HexError;
 
@@ -9,6 +10,27 @@ use super::error::HexError;
 /// `Chunk::normalized_hash`.
 pub fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
+}
+
+/// Blake3 content hash of an undecomposed `.mca` region image.
+///
+/// Distinct from [`ChunkHash`] and [`crate::RegionHash`] so a region cache entry's
+/// key and value cannot be swapped positionally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct McaHash([u8; 32]);
+
+impl McaHash {
+    /// Wrap a region-image digest.
+    #[inline]
+    pub const fn new(hash: [u8; 32]) -> Self {
+        Self(hash)
+    }
+
+    /// Raw 32 bytes (e.g. for binary DB columns).
+    #[inline]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 /// Incremental Blake3 over a stream of byte slices.

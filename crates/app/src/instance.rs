@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 use sekai_platform::thread::{Sequential, ThreadRunner};
 use sekai_platform::time::{Clock, Zero};
-use sekai_storage::{CacheStore as _, SekaiStore, SekaiStoreOpener};
+use sekai_storage::{MetaStore as _, SekaiStore, SekaiStoreOpener};
 use sekai_util::{Commit, CommitId, Revision, RevisionRange};
 use sekai_world::WorldTree;
 use sekai_world::lock::{WorldLock, WorldLockMode, WorldLockState};
@@ -162,8 +162,8 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     /// the entries it needs.
     pub async fn clean_cache(&mut self) -> Result<u64, AppError> {
         self.store
-            .cache_mut()
-            .clear()
+            .meta_mut()
+            .clear_mca_hashes()
             .await
             .map_err(AppError::Storage)
     }

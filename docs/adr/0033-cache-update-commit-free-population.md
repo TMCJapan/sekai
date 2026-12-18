@@ -36,21 +36,20 @@ report and per-phase timings.
   metadata; no commit is recorded. There are no scope flags: a partially
   covered file cannot be keyed soundly, since its own chunks do not
   produce the merged node a scoped commit would name.
-- **Retain the image from read through `put`.** There is no metadata
-  commit between hashing and writing, so the bytes hashed are the bytes
-  stored and no verifying re-read is needed. Retention is per file and
-  per worker - each image drops right after its put - so memory stays
-  bounded by the fan-out, unlike retention across the commit barrier
-  (ADR-0030's rejected alternative), which would hold every candidate at
-  once on top of the staged payloads.
+- **Retain the image from read through hashing.** Each file's digest comes
+  from the same image whose chunks produced its region node, so no verifying
+  re-read is needed. Retention is per file and per worker - each image drops
+  once its row is collected - so memory stays bounded by the fan-out, unlike
+  retention across the commit barrier (ADR-0030's rejected alternative),
+  which would hold every candidate at once on top of the staged payloads.
 - **Fail loudly.** Unlike the commit-time pass, this one is not
   best-effort: an unhashable payload fails the run with its coordinates,
-  exactly like ingest, and a cache write or sync failure fails it too -
-  updating the cache is the whole point of the command. Entries already
-  written stay (append-only derived state); files still in flight are
-  aborted.
+  exactly like ingest, and no new entries are written; a cache write failure
+  fails it too - updating the cache is the whole point of the command. Files
+  still in flight are aborted.
 - **Same concurrency shape as ingest.** A shared world lock keeps the
-  read pass stable; bounded fan-out with `--jobs 0` meaning one worker
+  read pass stable, then drops before the collected rows are written in one
+  metadata transaction; bounded fan-out with `--jobs 0` meaning one worker
   per CPU; progress counts files as they complete.
 
 The report carries `files`, `chunks`, `entries` (newly inserted),
@@ -58,7 +57,7 @@ The report carries `files`, `chunks`, `entries` (newly inserted),
 whose identical chunk content collapses to one node), and `empty` (files
 holding no chunks name no region node and cache nothing). Timings carry
 `total`, `discover`, `ingest`, `hash` (a subset of ingest), and `cache`
-(writes plus the advisory flush).
+(the batch write).
 
 ## Consequences
 

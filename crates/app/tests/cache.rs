@@ -16,7 +16,7 @@ use sekai_app::{
     Area, CacheUpdateOptions, CommitId, CommitOptions, Dimension, Rect, RegionHash, RegionKey,
     RegionKind, Scope, SekaiStore, StatusOptions,
 };
-use sekai_storage::{CacheStore as _, MetaStore as _, RegionEntry, RegionNode};
+use sekai_storage::{MetaStore as _, RegionEntry, RegionNode};
 use sekai_world_local::HostWorldTree;
 use std::path::Path;
 
@@ -96,10 +96,9 @@ fn file_region_hash(path: impl AsRef<Path>) -> RegionHash {
 
 /// Assert the cache holds the content hash of `image` under `hash`.
 async fn assert_cached<S: SekaiStore>(store: &S, hash: RegionHash, image: &[u8]) {
-    let cache = store.cache();
     assert_eq!(
-        cache.mca_hash(hash).await.unwrap(),
-        Some(sekai_util::hash_bytes(image))
+        store.meta().mca_hash(hash).await.unwrap(),
+        Some(sekai_util::McaHash::new(sekai_util::hash_bytes(image)))
     );
 }
 
@@ -128,7 +127,7 @@ async fn commit_records_history_without_writing_cache_entries() {
     let hash = committed_region_hash(instance.store(), report.commit, key)
         .await
         .unwrap();
-    assert_eq!(instance.store().cache().mca_hash(hash).await.unwrap(), None);
+    assert_eq!(instance.store().meta().mca_hash(hash).await.unwrap(), None);
 }
 
 /// The update pass before a full commit caches every fully covered
@@ -351,12 +350,7 @@ async fn partial_scope_does_not_cache_the_merged_region() {
     assert_ne!(first_hash, second_hash);
     assert_ne!(file_hash, second_hash);
     assert_eq!(
-        instance
-            .store()
-            .cache()
-            .mca_hash(second_hash)
-            .await
-            .unwrap(),
+        instance.store().meta().mca_hash(second_hash).await.unwrap(),
         None
     );
     // The file's own node is cached soundly, and the old entry stays.
@@ -426,7 +420,7 @@ async fn status_and_commit_write_no_cache_entries() {
     assert!(!report.clean);
     assert_eq!(instance.list_commits().await.unwrap(), []);
     assert_eq!(
-        instance.store().cache().mca_hash(expected).await.unwrap(),
+        instance.store().meta().mca_hash(expected).await.unwrap(),
         None
     );
 
@@ -442,7 +436,7 @@ async fn status_and_commit_write_no_cache_entries() {
         .unwrap();
     assert_eq!(hash, expected);
     assert_eq!(
-        instance.store().cache().mca_hash(expected).await.unwrap(),
+        instance.store().meta().mca_hash(expected).await.unwrap(),
         None
     );
 
@@ -479,10 +473,7 @@ async fn empty_region_is_not_cached() {
             .is_none()
     );
     let empty = RegionNode::new(Vec::new()).hash();
-    assert_eq!(
-        instance.store().cache().mca_hash(empty).await.unwrap(),
-        None
-    );
+    assert_eq!(instance.store().meta().mca_hash(empty).await.unwrap(), None);
 }
 
 /// `clean_cache` wipes every entry and reports the count; the store keeps
@@ -517,7 +508,7 @@ async fn clean_cache_wipes_entries_and_the_next_update_rebuilds_them() {
     assert_cached(instance.store(), hash, &image).await;
 
     assert_eq!(instance.clean_cache().await.unwrap(), 1);
-    assert_eq!(instance.store().cache().mca_hash(hash).await.unwrap(), None);
+    assert_eq!(instance.store().meta().mca_hash(hash).await.unwrap(), None);
     assert_eq!(instance.clean_cache().await.unwrap(), 0);
 
     // The commit graph is untouched: the same world state commits cleanly
@@ -547,8 +538,7 @@ async fn wiped_cache_is_rebuilt_on_the_next_update() {
     let (root, _guard) = tempdir("cache-wiped");
     let world_path = root.join("world");
     let mut world = HostWorldTree::new(&world_path).unwrap();
-    let store_dir = root.join("store");
-    let store = store_dir.to_string_lossy().into_owned();
+    let store = root.join("store").to_string_lossy().into_owned();
     let path = world_path.join("region/r.0.0.mca");
     write_region(&path, &[(0, 0, chunk_nbt("marker-1"))]);
     let image = std::fs::read(&path).unwrap();
@@ -570,10 +560,8 @@ async fn wiped_cache_is_rebuilt_on_the_next_update() {
         .unwrap();
     assert_cached(instance.store(), hash, &image).await;
 
-    drop(instance);
-    std::fs::remove_dir_all(store_dir.join("cache")).unwrap();
-    let mut instance = fixtures::init(&store).await.unwrap();
-    assert_eq!(instance.store().cache().mca_hash(hash).await.unwrap(), None);
+    assert_eq!(instance.clean_cache().await.unwrap(), 1);
+    assert_eq!(instance.store().meta().mca_hash(hash).await.unwrap(), None);
 
     instance
         .world_mut(&mut world)
@@ -699,10 +687,7 @@ async fn update_cache_skips_empty_region_files() {
     assert_eq!(report.entries, 0);
     assert_eq!(report.empty, 1);
     let empty = RegionNode::new(Vec::new()).hash();
-    assert_eq!(
-        instance.store().cache().mca_hash(empty).await.unwrap(),
-        None
-    );
+    assert_eq!(instance.store().meta().mca_hash(empty).await.unwrap(), None);
     assert_eq!(instance.list_commits().await.unwrap(), []);
 }
 

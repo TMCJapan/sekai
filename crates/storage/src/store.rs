@@ -2,16 +2,16 @@
 
 use core::future::Future;
 
-use crate::{BlobStore, CacheStore, MetaStore};
+use crate::{BlobStore, MetaStore};
 
 use crate::api::{StorageError, Store};
 
-/// One opened store: metadata, blobs, the cache, and the control operations
-/// around them.
+/// One opened store: metadata (including the derived region-image cache),
+/// blobs, and the control operations around them.
 ///
-/// A backend implements this through [`Store`] (metadata + blob + cache
-/// adapters), so a consumer such as `SekaiInstance` never names a concrete
-/// database or blob store.
+/// A backend implements this through [`Store`] (metadata + blob adapters),
+/// so a consumer such as `SekaiInstance` never names a concrete database or
+/// blob store.
 pub trait SekaiStore: Send + Sync + Sized + 'static {
     /// Metadata adapter.
     type Meta: MetaStore<Error = StorageError> + Send + Sync;
@@ -21,12 +21,6 @@ pub trait SekaiStore: Send + Sync + Sized + 'static {
     /// Cloned freely into concurrent ingest workers: the CAS is append-only,
     /// so writers never exclude each other.
     type Blobs: BlobStore<Error = StorageError> + Clone + Send + Sync + 'static;
-
-    /// Region-image cache adapter.
-    ///
-    /// Derived state, cloned like the blob adapter: concurrent workers may
-    /// populate it, and a missing entry only costs performance.
-    type Cache: CacheStore<Error = StorageError> + Clone + Send + Sync + 'static;
 
     /// Metadata adapter.
     fn meta(&self) -> &Self::Meta;
@@ -39,12 +33,6 @@ pub trait SekaiStore: Send + Sync + Sized + 'static {
 
     /// Mutable blob adapter.
     fn blob_mut(&mut self) -> &mut Self::Blobs;
-
-    /// Cache adapter.
-    fn cache(&self) -> &Self::Cache;
-
-    /// Mutable cache adapter.
-    fn cache_mut(&mut self) -> &mut Self::Cache;
 }
 
 /// Open or initialize a store of one concrete backend.
@@ -74,15 +62,13 @@ pub trait SekaiStoreOpener: SekaiStore {
     fn init(path: impl AsRef<Self::Path>) -> impl Future<Output = Result<Self, StorageError>>;
 }
 
-impl<M, C, K> SekaiStore for Store<M, C, K>
+impl<M, C> SekaiStore for Store<M, C>
 where
     M: MetaStore<Error = StorageError> + Clone + Send + Sync + 'static,
     C: BlobStore<Error = StorageError> + Clone + Send + Sync + 'static,
-    K: CacheStore<Error = StorageError> + Clone + Send + Sync + 'static,
 {
     type Meta = M;
     type Blobs = C;
-    type Cache = K;
 
     fn meta(&self) -> &Self::Meta {
         Self::meta(self)
@@ -98,13 +84,5 @@ where
 
     fn blob_mut(&mut self) -> &mut Self::Blobs {
         Self::blob_mut(self)
-    }
-
-    fn cache(&self) -> &Self::Cache {
-        Self::cache(self)
-    }
-
-    fn cache_mut(&mut self) -> &mut Self::Cache {
-        Self::cache_mut(self)
     }
 }
