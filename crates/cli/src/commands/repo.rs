@@ -2,12 +2,13 @@
 
 use anyhow::Context as _;
 use reqwest::Url;
+use sekai_app::{RemoteClient as _, RepoRecord, RepoSummary};
+use sekai_remote_client_local::LocalRemoteClient;
 use sekai_util::{RepoAddress, RepoName};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::cli::RepoCommand;
-use crate::commands::remote::{CredentialProvider, LocalCredentials, authorize, client, endpoint};
+use crate::commands::remote::{CredentialProvider, LocalCredentials};
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
 
@@ -46,18 +47,14 @@ async fn create(
     style: Styler,
     credentials: &impl CredentialProvider,
 ) -> anyhow::Result<()> {
-    let body = CreateRepoRequest {
-        organization: address.organization().as_str(),
-        name: address.name().as_str(),
-        description,
-    };
-    let request = client()?.post(endpoint(remote, "v1/repos")?).json(&body);
-    let response = authorize(request, remote, credentials)
-        .await?
-        .send()
+    let credential = credentials.credential(remote).await?;
+    let client = LocalRemoteClient::server(remote.as_str(), credential)
+        .with_context(|| format!("repo create of {address} failed to configure {remote}"))?;
+    let record = client
+        .create_repo(address, description)
         .await
-        .with_context(|| format!("repo create of {address} failed to reach {remote}"))?;
-    let record: RepoRecord = response_json(response, &format!("repo create of {address}")).await?;
+        .with_context(|| format!("repo create of {address} failed"))?;
+    let record = RepoRecordJson::from(record);
     if json {
         println!("{}", envelope_ok("repo", &record)?);
         return Ok(());
@@ -89,22 +86,13 @@ async fn list(
     json: bool,
     style: Styler,
 ) -> anyhow::Result<()> {
-    let mut endpoint = endpoint(remote, "v1/repos")?;
-    if let Some(organization) = organization {
-        endpoint
-            .query_pairs_mut()
-            .append_pair("organization", organization.as_str());
-    }
-    let response = client()?
-        .get(endpoint)
-        .send()
+    let client = LocalRemoteClient::server(remote.as_str(), None)
+        .with_context(|| format!("repo list from {remote} failed to configure the remote"))?;
+    let records = client
+        .list_repos(organization, limit)
         .await
-        .with_context(|| format!("repo list from {remote} failed to reach the remote"))?;
-    let mut records: Vec<RepoSummary> =
-        response_json(response, &format!("repo list from {remote}")).await?;
-    if limit > 0 {
-        records.truncate(limit);
-    }
+        .with_context(|| format!("repo list from {remote} failed"))?;
+    let records: Vec<RepoSummaryJson> = records.into_iter().map(RepoSummaryJson::from).collect();
     if json {
         println!("{}", envelope_ok("repo", &records)?);
         return Ok(());
@@ -119,78 +107,60 @@ async fn list(
     Ok(())
 }
 
-/// Decode a successful response body, or turn the remote's error body
-/// into the command's context chain.
-async fn response_json<T: DeserializeOwned>(
-    response: reqwest::Response,
-    operation: &str,
-) -> anyhow::Result<T> {
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        let message = match serde_json::from_str::<RemoteError>(&body) {
-            Ok(err) => format!("{} ({})", err.message, err.code),
-            Err(_) => body,
-        };
-        anyhow::bail!("{operation} failed (HTTP {status}): {message}");
-    }
-    response
-        .json()
-        .await
-        .with_context(|| format!("{operation} got an unreadable response"))
-}
-
-/// `POST /v1/repos` request body (ADR-0042). An absent description is
-/// omitted, not sent as null.
-#[derive(Serialize)]
-struct CreateRepoRequest<'a> {
-    organization: &'a str,
-    name: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<&'a str>,
-}
-
 /// The repository record the remote reports, passed through to the JSON
 /// envelope unchanged.
-#[derive(Deserialize, Serialize)]
-struct RepoRecord {
+#[derive(Serialize)]
+struct RepoRecordJson {
     organization: String,
     name: String,
-    #[serde(default)]
     description: Option<String>,
     created: bool,
 }
 
-impl RepoRecord {
+/// The repository record the remote reports, consumed into the JSON shape.
+impl From<RepoRecord> for RepoRecordJson {
+    fn from(record: RepoRecord) -> Self {
+        Self {
+            organization: record.organization.as_str().to_owned(),
+            name: record.name.as_str().to_owned(),
+            description: record.description,
+            created: record.created,
+        }
+    }
+}
+
+impl RepoRecordJson {
     /// The `organization/name` address for human output.
     fn address(&self) -> String {
         format!("{}/{}", self.organization, self.name)
     }
 }
 
-/// One repository in the `GET /v1/repos` listing (ADR-0043). Unlike
-/// [`RepoRecord`], it carries no create-only `created` flag.
-#[derive(Deserialize, Serialize)]
-struct RepoSummary {
+/// One repository in the `GET /v1/repos` listing (ADR-0043), consumed into
+/// the JSON shape. Unlike [`RepoRecordJson`], it carries no create-only
+/// `created` flag.
+#[derive(Serialize)]
+struct RepoSummaryJson {
     organization: String,
     name: String,
-    #[serde(default)]
     description: Option<String>,
 }
 
-impl RepoSummary {
+impl From<RepoSummary> for RepoSummaryJson {
+    fn from(record: RepoSummary) -> Self {
+        Self {
+            organization: record.organization.as_str().to_owned(),
+            name: record.name.as_str().to_owned(),
+            description: record.description,
+        }
+    }
+}
+
+impl RepoSummaryJson {
     /// The `organization/name` address for human output.
     fn address(&self) -> String {
         format!("{}/{}", self.organization, self.name)
     }
-}
-
-/// The remote's error body: HTTP status plus one `{"code", "message"}`
-/// shape (ADR-0041).
-#[derive(Deserialize)]
-struct RemoteError {
-    code: String,
-    message: String,
 }
 
 #[cfg(test)]
@@ -198,30 +168,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_create_request() {
-        let request = CreateRepoRequest {
-            organization: "my-org",
-            name: "my-project",
-            description: Some("My new repository"),
-        };
-        assert_eq!(
-            serde_json::to_string(&request).unwrap(),
-            r#"{"organization":"my-org","name":"my-project","description":"My new repository"}"#
-        );
-        let request = CreateRepoRequest {
-            organization: "my-org",
-            name: "my-project",
-            description: None,
-        };
-        assert_eq!(
-            serde_json::to_string(&request).unwrap(),
-            r#"{"organization":"my-org","name":"my-project"}"#
-        );
-    }
-
-    #[test]
     fn renders_repo_record() {
-        let record = RepoRecord {
+        let record = RepoRecordJson {
             organization: "my-org".to_owned(),
             name: "my-project".to_owned(),
             description: Some("My new repository".to_owned()),
@@ -236,7 +184,7 @@ mod tests {
 
     #[test]
     fn renders_repo_summary() {
-        let record = RepoSummary {
+        let record = RepoSummaryJson {
             organization: "my-org".to_owned(),
             name: "my-project".to_owned(),
             description: Some("My new repository".to_owned()),
@@ -246,7 +194,7 @@ mod tests {
             r#"{"organization":"my-org","name":"my-project","description":"My new repository"}"#
         );
         assert_eq!(record.address(), "my-org/my-project");
-        let record = RepoSummary {
+        let record = RepoSummaryJson {
             organization: "my-org".to_owned(),
             name: "my-project".to_owned(),
             description: None,
@@ -255,13 +203,5 @@ mod tests {
             serde_json::to_string(&record).unwrap(),
             r#"{"organization":"my-org","name":"my-project","description":null}"#
         );
-    }
-
-    #[test]
-    fn reads_the_remote_error_body() {
-        let err: RemoteError =
-            serde_json::from_str(r#"{"code":"invalid_name","message":"bad name"}"#).unwrap();
-        assert_eq!(err.code, "invalid_name");
-        assert_eq!(err.message, "bad name");
     }
 }

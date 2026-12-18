@@ -60,8 +60,9 @@ the backend.
 - `reqwest` 0.13 (default features off, `json` + `rustls-no-provider`)
   in the CLI only. The binary installs rustls' `ring` crypto provider:
   ring builds with cc alone on all six release targets, while the
-  aws-lc-rs default would add a cmake build dependency. Requests carry
-  a 30-second timeout.
+  aws-lc-rs default would add a cmake build dependency. Requests use a
+  10-second connect timeout and a 30-second read-inactivity timeout, with
+  no total deadline so bulk fetches can complete over slow links.
 - `rustls` 0.23 (`ring`, `std`, `tls12`) as the provider crate.
 - `deny.toml` gains ISC (ring is Apache-2.0 AND ISC) and
   CDLA-Permissive-2.0 (`webpki-root-certs`, the Mozilla root-store data

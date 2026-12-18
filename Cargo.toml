@@ -11,6 +11,8 @@ members = [
   "crates/cli",
   "crates/util",
   "crates/platform",
+  "crates/remote-client",
+  "crates/remote-client-local",
   "crates/remote-worker",
   "crates/credential-local",
 ]
@@ -30,6 +32,8 @@ sekai-storage = { path = "crates/storage" }
 sekai-storage-local = { path = "crates/storage-local" }
 sekai-util = { path = "crates/util" }
 sekai-platform = { path = "crates/platform" }
+sekai-remote-client = { path = "crates/remote-client" }
+sekai-remote-client-local = { path = "crates/remote-client-local" }
 sekai-world = { path = "crates/world" }
 sekai-world-local = { path = "crates/world-local" }
 

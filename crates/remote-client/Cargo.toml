@@ -1,0 +1,14 @@
+[package]
+name = "sekai-remote-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Backend-neutral remote client boundaries for Sekai"
+keywords = ["minecraft", "version-control", "remote"]
+
+[lints]
+workspace = true
+
+[dependencies]
+sekai-util.workspace = true

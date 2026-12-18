@@ -6,9 +6,9 @@ use sekai_storage_local::LocalStore;
 use serde::Serialize;
 
 use crate::cli::RemoteCommand;
-use crate::commands::remote::base_uri;
 use crate::envelope::envelope_ok;
 use crate::style::Styler;
+use sekai_remote_client_local::canonical_base_uri;
 
 type Instance = SekaiInstance<LocalStore>;
 
@@ -22,7 +22,7 @@ pub async fn run(store: &str, action: &RemoteCommand, style: Styler) -> anyhow::
             json,
         } => {
             let record = instance
-                .add_remote(name.clone(), repo.clone(), base_uri(remote))
+                .add_remote(name.clone(), repo.clone(), canonical_base_uri(remote))
                 .await?;
             if *json {
                 println!("{}", envelope_ok("remote", &RemoteJson::from(&record))?);

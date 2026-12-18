@@ -36,10 +36,14 @@ sekai (bin, thin: clap parse + print + exit code)
       -> sekai-anvil + sekai-core (types only)
     -> sekai-storage (no_std + alloc: store traits + canonical tree codec + generic algorithms)
       -> sekai-util
+    -> sekai-remote-client (no_std + alloc: RemoteClient trait + verified wire values + remote errors)
+      -> sekai-util
   -> sekai-world-local (std: host filesystem tree - discover/observe/swap, the world lock)
     -> sekai-world + sekai-anvil + sekai-core (types only)
   -> sekai-storage-local (std + tokio: SQLite metadata + sled blobs + sled region-image cache)
     -> sekai-storage + sekai-util
+  -> sekai-remote-client-local (std + tokio: LocalRemoteClient over reqwest + credential handling)
+    -> sekai-remote-client + sekai-storage + sekai-anvil + sekai-util
 sekai-util (no_std, no tokio dependency: coordinates, chunk hashes,
   history value types, the ThreadRunner/Clock boundaries) <- anvil,
   core, storage (world/app reach them through `core` re-exports)
@@ -48,10 +52,12 @@ sekai-util (no_std, no tokio dependency: coordinates, chunk hashes,
 | Crate                             | `std`                                 | `async`                                      | Role                                                                                                                                                                                                                                                                                                                                                                                                 |
 | --------------------------------- | ------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sekai-util`                      | `no_std`                              | join futures (RPITIT)                        | Shared value types: coordinates, the chunk digest (`ChunkHash`, `hash_bytes`, `BytesHasher`), region/history/commit records, hex errors. Pure data plus total validation only. Also owns the execution boundaries: the `ThreadRunner`/`JobSet` parallelism seam (the inline `Sequential` reference runner) and the `Clock`/`Timer` clock-and-timing seam (the timing-free `Zero` baseline), all `no_std`; a host embedding composes its own (the binary's `OsThread` pool and `OsTime` clock).                                                                                    |
-| `sekai-anvil`                     | `no_std` + `alloc`                    | no                                           | Pure Anvil sector codec including decompression and chunk NBT normalization. A stored sector payload becomes a `Chunk` whose `normalized_hash()` is the only public NBT-derived digest; the parser and normalized views stay internal. Owns `ChunkPayloadDiff`, the two-sided digest comparison diff flows report. Also builds `Vec<u8>` images. Compression framing is MCA spec knowledge, so it lives here. No `Path`, no `fs`. Names custom dimensions with util `Dimension`. |
+| `sekai-anvil`                     | `no_std` + `alloc`                    | no                                           | Pure Anvil sector codec including decompression and chunk NBT normalization. A stored sector payload becomes a `Chunk` whose `normalized_hash()` (or `normalized_hash_from_nbt()` when the caller already decompressed it) is the only public NBT-derived digest; the parser and normalized views stay internal. Owns `ChunkPayloadDiff`, the two-sided digest comparison diff flows report. Also builds `Vec<u8>` images. Compression framing is MCA spec knowledge, so it lives here. No `Path`, no `fs`. Names custom dimensions with util `Dimension`. |
 | `sekai-core`                      | `no_std` + `alloc`                    | no                                           | Pure staging policy (`Previous`/`Plan`/`Ingested`/`Assembled`, `stage_present`, `assemble`) over util types; no store access. Re-exports every util type at its root, so downstream paths stay stable. `app` composes it with `anvil` for payload digests and diffs.                                                                                                                                                                               |
 | `sekai-storage`                   | `no_std` + `alloc`                    | yes (RPITIT)                                 | Backend-neutral boundaries: async `BlobStore`/`MetaStore`/`CacheStore` traits, the canonical snapshot-tree codec they exchange, the generic tree/graph/ref/scope algorithms over `MetaStore`, the content-addressed `commit_hash` derivation, high-level `SekaiStore`/`SekaiStoreOpener` traits, and shared storage errors. A feature-gated `testing` module holds the in-memory fake. Depends on `util` only.                                                                                                                                                                  |
 | `sekai-storage-local`             | `std` + tokio                         | yes                                          | Concrete local backend: `SqliteMeta` over sqlx plus `SledBlob` and `SledCache` over sled, composed into `LocalStore`, the config version gate, the typed store config (`config.toml`, ADR-0040), and the openers. Implements the traits from `sekai-storage`. Other backends become sibling crates without touching `core`/`app`.                                                                                                                  |
+| `sekai-remote-client`             | `no_std` + `alloc`                    | yes (RPITIT)                                 | Backend-neutral remote boundary: the async `RemoteClient` trait (`list_refs`, `get_commits`, repository management), validated remote ref/object/repository values, and the shared `RemoteError` surface. Concrete HTTP transports and credentials stay outside; depends on `util` only.                                                                                                                                                            |
+| `sekai-remote-client-local`       | `std` + tokio                         | yes                                          | Concrete local HTTP remote client: `LocalRemoteClient` holds base URI, repository address, credentials, and the reqwest client; owns the ADR-0041 wire codec and object verification and implements `RemoteClient`. The CLI initializes it and passes it through the trait to `sekai-app`.                                                                                                                                                         |
 | `sekai-world`                     | `no_std` + `alloc`                    | no                                           | World access boundary: the `WorldTree` trait, the `RegionFile` handle, and the `WorldLock` primitives. No filesystem code.                                                                                                                                                                                                                                                                                |
 | `sekai-world-local`               | `std`                                 | no                                           | Host filesystem tree: `HostWorldTree`, layout detection (vanilla, pre-26.1 Bukkit, plugin worlds), the `HostRegion` handles, the `.sekai.lock` file lock, atomic swaps, and the host `WorldError`.                                                                                                                                                                                                      |
 | `sekai-app`                       | `no_std` + `alloc`, no async runtime  | yes                                          | Composition/orchestration library for third parties: store-touching commit/rebuild planning (`plan_commit`, `record_commit`, `plan_rebuild`), parallel ingest over the instance's `ThreadRunner` (default: the inline `Sequential` runner), timing and wall-clock stamps over the instance's `Clock` (default: the timing-free `Zero`), progress callbacks. Executor-agnostic: async store calls stay on the caller's executor, file work runs on the runner; a host embedding composes a parallel runner and a real clock, a `no_std`/wasm embedding keeps the defaults or supplies its own.                                                                                                            |
@@ -180,8 +186,9 @@ handles when folders moved since the commit.
 ## Two-Layer Hashing Architecture
 
 There is one chunk hash and no free function for it. `Chunk::normalized_hash`
-is the only way to hash a chunk; the NBT payload forms and their normalized
-views are private to `sekai-anvil`. Everything else is that digest under a
+(and `Chunk::normalized_hash_from_nbt` when the caller already holds the
+decompressed bytes) is the only way to hash a chunk; the NBT payload forms
+and their normalized views are private to `sekai-anvil`. Everything else is that digest under a
 different name.
 
 - **Normalized view** (in-memory): the decoded chunk re-encoded as NBT in a
@@ -232,7 +239,9 @@ owns all codec errors — type `127` surfaces as `CustomCompression`,
 `>= 128` (external `c.<x>.<z>.mcc` body) as `ExternalBody`, anything else
 as `UnknownCompression`. `Chunk::normalized_hash` decompresses the sector
 payload and parses the raw NBT internally with a `no_std` parser (no
-`Serialize` by design); nothing outside `sekai-anvil` sees NBT types.
+`Serialize` by design); `normalized_hash_from_nbt` runs the same parse for a
+payload already decompressed through `decompress_into`. Nothing outside
+`sekai-anvil` sees NBT types.
 Commit stores the exact captured sector payload in CAS, but derives every
 key by decompressing and normalizing the chunk. Only well-formed NBT of the
 kind's schema is a chunk: a `region/` payload must decode as a level chunk,

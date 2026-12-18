@@ -125,6 +125,9 @@ pub enum AppError {
     /// Storage backend operation failed.
     #[error(transparent)]
     Storage(#[from] sekai_storage::StorageError),
+    /// Remote client operation failed.
+    #[error(transparent)]
+    Remote(#[from] sekai_remote_client::RemoteError),
     /// Region image failed to parse or build.
     #[error(transparent)]
     Anvil(#[from] sekai_anvil::AnvilError),
