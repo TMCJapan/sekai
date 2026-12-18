@@ -5,12 +5,12 @@ sekai cache clean
 sekai cache update --world ./world
 ```
 
-`cache` manages the region-image cache, the speed-only keyspace inside
-the store (`cache/`, beside `meta.sqlite` and `blobs/`). It holds the
-undecomposed `.mca` image behind each region node hash so `diff` and the
-`status` preview can prove a fully covered region unchanged without
-decompressing or normalizing a single chunk (see
-[Concepts](../concepts.md)).
+`cache` manages the region-image cache, the speed-only derived table
+inside `meta.sqlite` (`region_cache`, beside the history tables). It maps
+each region node hash to the content hash of the undecomposed `.mca` image
+that produced it, so `diff` and the `status` preview can prove a fully
+covered region unchanged without decompressing or normalizing a single
+chunk (see [Concepts](../concepts.md)).
 
 The cache is derived state, never history: every entry can be recomputed
 from the world and the snapshot tree.
@@ -34,14 +34,13 @@ from the world and the snapshot tree.
   ```
 
   It reads and hashes every chunk exactly as a commit would, but writes
-  only cache entries — no blobs, no metadata, no commit. `sekai commit`
+  only cache entries — no blobs, no history metadata, no commit. `sekai commit`
   runs this same pass before recording; use the standalone command to
   warm the cache after `cache clean`, or before the first commit, so
   `diff` and `status` can prove unchanged regions right away. `--world`
   defaults to the current directory; `--jobs` sets the hashing worker
   count (`0` means one per CPU). The whole world is hashed: a corrupt or
-  unsupported chunk fails the run loudly, and entries already written
-  stay.
+  unsupported chunk fails the run loudly and writes no new entries.
 - Use `clean` to reclaim space. Commits and blobs are append-only and are
   never deleted, so the cache is the only part of the store you can
   shrink. Cleaning before a [secondary backup](../store.md) keeps the

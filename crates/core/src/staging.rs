@@ -17,7 +17,6 @@
 //! assemble       drop unchanged chunks, add absent coordinates (pure, here)
 //!   -> adapter flushes CAS (durability barrier before metadata)
 //! record_commit  merge the tree and record the commit atomically
-//!   -> adapter populates the region-image cache (derived, best-effort)
 //! ```
 //!
 //! `plan_commit` and `record_commit` live in `sekai-app`; the tree merge

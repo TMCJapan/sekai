@@ -2,9 +2,7 @@
 
 mod common;
 
-use sekai_storage::{
-    BlobStore as _, CacheStore as _, MetaStore as _, SekaiStore as _, SekaiStoreOpener,
-};
+use sekai_storage::{BlobStore as _, MetaStore as _, SekaiStore as _, SekaiStoreOpener};
 use sekai_storage_local::{LocalStore, worktree::Worktree};
 use sekai_util::{
     ChunkHash, CommitEntry, Dimension, RefName, RegionHash, RegionKind, chunk_coord::ChunkCoord,
@@ -145,7 +143,7 @@ async fn sqlite_cas_roundtrip() {
 async fn cache_roundtrip() {
     let (dir, _guard) = tempdir("cache");
     let mut store = init(&dir).await;
-    common::cache_roundtrip(store.cache_mut()).await;
+    common::cache_roundtrip(store.meta_mut()).await;
 }
 
 #[tokio::test]
@@ -208,67 +206,51 @@ async fn blob_database_is_created() {
     let _store = LocalStore::open(&dir).await.unwrap();
 }
 
-/// The cache keyspace is a sled directory beside `meta.sqlite`, the image
-/// content hash in the default tree (the image bytes themselves are never
-/// stored, ADR-0052).
+/// The region-image cache lives in `meta.sqlite` beside the history, not in
+/// a separate keyspace: only the content hash is stored (ADR-0052, ADR-0053).
 #[tokio::test]
-async fn cache_database_is_created() {
+async fn cache_lives_in_the_metadata_database() {
     let (dir, _guard) = tempdir("cache-created");
     let mut store = init(&dir).await;
     let region = RegionHash::new([7; 32]);
     let image = b"mca image";
-    let mca_hash = sekai_util::hash_bytes(image);
-    assert!(store.cache_mut().put(region, mca_hash).await.unwrap());
-    store.cache_mut().sync().await.unwrap();
+    let mca_hash = sekai_util::McaHash::new(sekai_util::hash_bytes(image));
+    assert_eq!(
+        store
+            .meta_mut()
+            .put_mca_hashes(&[(region, mca_hash)])
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!dir.join("cache").exists());
     drop(store);
 
-    let cache_path = dir.join("cache");
-    assert!(cache_path.is_dir());
-    let db = sled::open(&cache_path).unwrap();
-    assert_eq!(
-        db.get(region.as_bytes()).unwrap().unwrap().as_ref(),
-        &mca_hash[..]
-    );
-    assert_eq!(db.tree_names().len(), 1);
-    drop(db);
-    let _store = LocalStore::open(&dir).await.unwrap();
+    let store = LocalStore::open(&dir).await.unwrap();
+    assert_eq!(store.meta().mca_hash(region).await.unwrap(), Some(mca_hash));
 }
 
-/// A wiped cache stays openable: `clear` removes entries, never the
-/// keyspace.
+/// A wiped cache leaves the metadata database openable and usable.
 #[tokio::test]
-async fn cache_clear_keeps_the_keyspace_openable() {
+async fn cache_clear_keeps_the_store_openable() {
     let (dir, _guard) = tempdir("cache-clear");
     let mut store = init(&dir).await;
     let region = RegionHash::new([7; 32]);
     let image = b"mca image";
-    assert!(
+    let mca_hash = sekai_util::McaHash::new(sekai_util::hash_bytes(image));
+    assert_eq!(
         store
-            .cache_mut()
-            .put(region, sekai_util::hash_bytes(image))
+            .meta_mut()
+            .put_mca_hashes(&[(region, mca_hash)])
             .await
-            .unwrap()
+            .unwrap(),
+        1
     );
-    assert_eq!(store.cache_mut().clear().await.unwrap(), 1);
+    assert_eq!(store.meta_mut().clear_mca_hashes().await.unwrap(), 1);
     drop(store);
 
     let store = LocalStore::open(&dir).await.unwrap();
-    assert_eq!(store.cache().mca_hash(region).await.unwrap(), None);
-}
-
-/// A store from before the cache existed is refused, not silently
-/// upgraded: pre-release policy recreates instead of migrating.
-#[tokio::test]
-async fn open_of_a_pre_cache_store_fails() {
-    let (dir, _guard) = tempdir("pre-cache");
-    let store = init(&dir).await;
-    drop(store);
-    std::fs::remove_dir_all(dir.join("cache")).unwrap();
-    let err = LocalStore::open(&dir).await.unwrap_err();
-    assert!(
-        matches!(err, sekai_storage::StorageError::StoreMissing { .. }),
-        "unexpected error: {err}"
-    );
+    assert_eq!(store.meta().mca_hash(region).await.unwrap(), None);
 }
 
 /// Init materializes `version` with the current `STORE_VERSION`, and a
@@ -342,6 +324,24 @@ async fn open_refuses_a_version_7_store() {
         matches!(
             err,
             sekai_storage::StorageError::UnsupportedSchema { found: 7, .. }
+        ),
+        "unexpected error: {err}"
+    );
+}
+
+/// A store from before the region-image cache moved into the metadata
+/// database (version 8) is refused, not migrated.
+#[tokio::test]
+async fn open_refuses_a_version_8_store() {
+    let (dir, _guard) = tempdir("version-8");
+    let store = init(&dir).await;
+    drop(store);
+    std::fs::write(dir.join("version"), "8\n").unwrap();
+    let err = LocalStore::open(&dir).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            sekai_storage::StorageError::UnsupportedSchema { found: 8, .. }
         ),
         "unexpected error: {err}"
     );
@@ -494,7 +494,7 @@ async fn open_of_a_missing_store_fails_without_creating_it() {
     assert!(dir.join("version").is_file());
     assert!(dir.join("meta.sqlite").is_file());
     assert!(dir.join("blobs/conf").is_file());
-    assert!(dir.join("cache/conf").is_file());
+    assert!(!dir.join("cache").exists());
     assert!(sekai_storage_local::local_store_exists(&dir));
     // The keyspace admits one opener: release the init handle first.
     drop(store);
@@ -527,9 +527,9 @@ async fn opener_trait_takes_path_like_locations() {
 }
 
 /// A plain file at the store location is a link: its content names the real
-/// root, and every component (meta, blobs, cache) resolves from there. The
-/// link shares the target's keyspace exclusion, and nothing is created
-/// beside the link.
+/// root, and every component (meta, blobs) resolves from there. The link
+/// shares the target's keyspace exclusion, and nothing is created beside the
+/// link.
 #[tokio::test]
 async fn open_follows_a_store_link_file() {
     let (base, _guard) = tempdir("store-link");

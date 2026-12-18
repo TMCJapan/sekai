@@ -1,8 +1,7 @@
-//! Local storage backend for Sekai: SQLite metadata, sled blobs, and a
-//! sled region-image cache.
+//! Local storage backend for Sekai: SQLite metadata (including the derived
+//! region-image cache) and sled blobs.
 
 mod blob;
-mod cache;
 pub mod config;
 mod meta;
 pub mod version;
@@ -10,8 +9,6 @@ pub mod worktree;
 
 // ast-grep-ignore: no-pub-use
 pub use blob::SledBlob;
-// ast-grep-ignore: no-pub-use
-pub use cache::SledCache;
 // ast-grep-ignore: no-pub-use
 pub use meta::SqliteMeta;
 
@@ -24,13 +21,11 @@ pub struct LocalStore {
     root: PathBuf,
     meta: SqliteMeta,
     blob: SledBlob,
-    cache: SledCache,
 }
 
 impl SekaiStore for LocalStore {
     type Meta = SqliteMeta;
     type Blobs = SledBlob;
-    type Cache = SledCache;
     fn meta(&self) -> &Self::Meta {
         &self.meta
     }
@@ -43,12 +38,6 @@ impl SekaiStore for LocalStore {
     fn blob_mut(&mut self) -> &mut Self::Blobs {
         &mut self.blob
     }
-    fn cache(&self) -> &Self::Cache {
-        &self.cache
-    }
-    fn cache_mut(&mut self) -> &mut Self::Cache {
-        &mut self.cache
-    }
 }
 
 impl SekaiStoreOpener for LocalStore {
@@ -57,13 +46,12 @@ impl SekaiStoreOpener for LocalStore {
     /// Initialize the store rooted at `root` and open it.
     ///
     /// The layout is `<root>/version` plus `<root>/meta.sqlite` and the sled
-    /// keyspaces at `<root>/blobs` and `<root>/cache`; initializing an existing
-    /// store again is idempotent, like `git init`. This is the only path that
-    /// materializes a store, reserved for an explicit init (the CLI's
-    /// `sekai init`). The version file is read and the store is gated
-    /// before any database opens. sled admits a single opener per keyspace,
-    /// so a concurrent initialization of the same root fails loudly instead
-    /// of racing.
+    /// keyspace at `<root>/blobs`; initializing an existing store again is
+    /// idempotent, like `git init`. This is the only path that materializes a
+    /// store, reserved for an explicit init (the CLI's `sekai init`). The
+    /// version file is read and the store is gated before any database opens.
+    /// sled admits a single opener per keyspace, so a concurrent
+    /// initialization of the same root fails loudly instead of racing.
     ///
     /// The store registers itself as its main worktree, keyed by the
     /// absolute root with HEAD unborn on the default branch; a re-init
@@ -81,8 +69,8 @@ impl SekaiStoreOpener for LocalStore {
     /// Open the existing store rooted at `root`.
     ///
     /// The layout is `<root>/version` plus `<root>/meta.sqlite` and the sled
-    /// keyspaces at `<root>/blobs` and `<root>/cache`. The version file is read
-    /// and the store is gated before any database opens. Fails with
+    /// keyspace at `<root>/blobs`. The version file is read and the store is
+    /// gated before any database opens. Fails with
     /// [`StorageError::StoreMissing`] when the store was never initialized,
     /// without creating anything.
     ///
@@ -156,32 +144,25 @@ impl LocalStore {
     }
 
     /// Each component's existence marker, checked without opening (and
-    /// locking) anything: `version`, `meta.sqlite`, and the `conf` files
-    /// sled writes inside each keyspace on first open.
+    /// locking) anything: `version`, `meta.sqlite`, and the `conf` file
+    /// sled writes inside `blobs` on first open.
     fn markers_present(root: impl AsRef<Path>) -> bool {
         let root = root.as_ref();
         root.join(version::FILE_NAME).is_file()
             && root.join("meta.sqlite").is_file()
             && root.join("blobs/conf").is_file()
-            && root.join("cache/conf").is_file()
     }
-    /// Attach the metadata, blob, and cache adapters to an existing store root;
-    /// the root directory must already hold `version`, `meta.sqlite`, and the
-    /// `blobs` and `cache` keyspaces. The root is made absolute so worktree
-    /// links name it from any working directory. `link` is the store link
-    /// the caller opened, the worktree the metadata commits on; `None` is
-    /// the store's own.
+    /// Attach the metadata and blob adapters to an existing store root; the
+    /// root directory must already hold `version`, `meta.sqlite`, and the
+    /// `blobs` keyspace. The root is made absolute so worktree links name it
+    /// from any working directory. `link` is the store link the caller
+    /// opened, the worktree the metadata commits on; `None` is the store's
+    /// own.
     async fn connect(root: impl AsRef<Path>, link: Option<PathBuf>) -> Result<Self, StorageError> {
         let root = std::path::absolute(root.as_ref())
             .map_err(|source| io_error(root.as_ref().display().to_string(), source))?;
         let blob = SledBlob::open(root.join("blobs")).await?;
-        let cache = SledCache::open(root.join("cache")).await?;
         let meta = SqliteMeta::open(root.join("meta.sqlite"), link).await?;
-        Ok(Self {
-            root,
-            meta,
-            blob,
-            cache,
-        })
+        Ok(Self { root, meta, blob })
     }
 }

@@ -385,10 +385,11 @@ With `--timing` the `total_ms`/`phases` block is appended:
 the cache entries newly inserted, `existing` the entries already present
 (first-image-wins kept the original), and `empty` the files holding no
 chunks (they name no region node and cache nothing). `hash_ms` is a subset
-of `ingest_ms`; `cache_ms` covers the writes plus the advisory flush. The
-pass writes only cache entries - no CAS blobs, no metadata, no commit
+of `ingest_ms`; `cache_ms` covers the cache writes. The pass writes only
+cache entries - no CAS blobs, no history metadata, no commit
 (ADR-0033) - and works on a store with no commits yet. A corrupt or
-unsupported chunk fails the run loudly; a cache write failure fails it too.
+unsupported chunk fails the run loudly and writes no new entries; a cache
+write failure fails it too.
 
 ### `diff`
 

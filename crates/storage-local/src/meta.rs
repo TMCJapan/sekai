@@ -1,4 +1,5 @@
-//! SQLite commit metadata: the history graph and snapshot trees.
+//! SQLite commit metadata: the history graph, snapshot trees, and the
+//! derived region-image cache.
 //!
 //! Recording a commit uses one transaction; blob durability is established
 //! before the metadata commit by the caller. The pool has one connection.
@@ -11,9 +12,9 @@ use sekai_storage::{
     DimNode, MetaStore, RegionNode, RootNode, StorageError, TreeNodes, commit_hash, io_error,
 };
 use sekai_util::{
-    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, Dimension, NamedScope, Rect,
-    Ref, RefKind, RefName, RegionHash, Remote, RemoteName, RepoAddress, RootHash, ScopeName,
-    chunk_coord::ChunkCoord, error::NamedScopeError, worktree::Head,
+    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, Dimension, McaHash,
+    NamedScope, Rect, Ref, RefKind, RefName, RegionHash, Remote, RemoteName, RepoAddress, RootHash,
+    ScopeName, chunk_coord::ChunkCoord, error::NamedScopeError, worktree::Head,
 };
 use sqlx::Row as _;
 use sqlx::sqlite::{
@@ -572,6 +573,13 @@ async fn insert_commit(
 /// is one round trip to sqlx's SQLite worker thread, which costs far more
 /// than SQLite's own insert.
 const NODE_INSERT_BATCH: usize = 1024;
+
+/// Rows per bulk region-cache insert.
+///
+/// Each row binds two parameters and SQLite caps a statement's parameter
+/// count (32766 by default), so large batches bind in chunks. All chunks
+/// run in one transaction, so one update pass pays one durable commit.
+const CACHE_INSERT_BATCH: usize = 1024;
 
 /// Insert tree nodes children-first, ignoring hashes the store already has.
 async fn insert_tree_nodes(
@@ -1273,6 +1281,71 @@ impl sekai_storage::MetaStore for SqliteMeta {
             }
         }
         Ok(())
+    }
+
+    async fn put_mca_hash(
+        &mut self,
+        region: RegionHash,
+        mca_hash: McaHash,
+    ) -> Result<bool, StorageError> {
+        let inserted = sqlx::query(
+            "INSERT INTO region_cache (region_hash, mca_hash) VALUES (?, ?)
+             ON CONFLICT(region_hash) DO NOTHING",
+        )
+        .bind(&region.as_bytes()[..])
+        .bind(&mca_hash.as_bytes()[..])
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        Ok(inserted > 0)
+    }
+
+    async fn put_mca_hashes(
+        &mut self,
+        entries: &[(RegionHash, McaHash)],
+    ) -> Result<usize, StorageError> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut inserted = 0u64;
+        for batch in entries.chunks(CACHE_INSERT_BATCH) {
+            let mut insert =
+                sqlx::QueryBuilder::new("INSERT INTO region_cache (region_hash, mca_hash) ");
+            insert.push_values(batch, |mut row, (region, mca_hash)| {
+                row.push_bind(&region.as_bytes()[..])
+                    .push_bind(&mca_hash.as_bytes()[..]);
+            });
+            insert.push(" ON CONFLICT(region_hash) DO NOTHING");
+            inserted += insert
+                .build()
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?
+                .rows_affected();
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(usize::try_from(inserted).unwrap_or(usize::MAX))
+    }
+
+    async fn mca_hash(&self, region: RegionHash) -> Result<Option<McaHash>, StorageError> {
+        let row: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT mca_hash FROM region_cache WHERE region_hash = ?")
+                .bind(&region.as_bytes()[..])
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        row.map(|bytes| hash32(bytes).map(McaHash::new)).transpose()
+    }
+
+    async fn clear_mca_hashes(&mut self) -> Result<u64, StorageError> {
+        let removed = sqlx::query("DELETE FROM region_cache")
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?
+            .rows_affected();
+        Ok(removed)
     }
 }
 
@@ -2382,6 +2455,24 @@ mod tests {
         let mut expected = entries;
         expected.sort();
         assert_eq!(recorded, expected);
+    }
+
+    #[tokio::test]
+    async fn cache_batch_spanning_insert_batches_records_every_entry() {
+        let mut meta = memory_meta().await;
+        let rows = CACHE_INSERT_BATCH * 2 + 3;
+        let entries: Vec<(RegionHash, McaHash)> = (0..rows)
+            .map(|i| {
+                let mut region = [0u8; 32];
+                region[..8].copy_from_slice(&u64::try_from(i).unwrap().to_be_bytes());
+                let mca_hash = McaHash::new([u8::try_from(i % 256).unwrap(); 32]);
+                (RegionHash::new(region), mca_hash)
+            })
+            .collect();
+        assert_eq!(meta.put_mca_hashes(&entries).await.unwrap(), rows);
+        for &(region, mca_hash) in &entries {
+            assert_eq!(meta.mca_hash(region).await.unwrap(), Some(mca_hash));
+        }
     }
 
     fn scope(name: &str) -> NamedScope {

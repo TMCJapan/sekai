@@ -86,7 +86,7 @@ async fn init_creates_the_store_every_other_command_opens() {
     assert!(root.join("store/version").is_file());
     assert!(root.join("store/meta.sqlite").is_file());
     assert!(root.join("store/blobs/conf").is_file());
-    assert!(root.join("store/cache/conf").is_file());
+    assert!(!root.join("store/cache").exists());
 
     // Re-initializing an existing store is idempotent, like `git init`.
     run(&["sekai", "--store", store, "init", "--json"])

@@ -40,7 +40,7 @@ sekai (bin, thin: clap parse + print + exit code)
       -> sekai-util
   -> sekai-world-local (std: host filesystem tree - discover/observe/swap, the world lock)
     -> sekai-world + sekai-anvil + sekai-core (types only)
-  -> sekai-storage-local (std + tokio: SQLite metadata + sled blobs + sled region-image cache)
+  -> sekai-storage-local (std + tokio: SQLite metadata/cache + sled blobs)
     -> sekai-storage + sekai-util
   -> sekai-remote-client-local (std + tokio: LocalRemoteClient over reqwest + credential handling)
     -> sekai-remote-client + sekai-storage + sekai-anvil + sekai-util
@@ -51,11 +51,11 @@ sekai-util (no_std, no tokio dependency: coordinates, chunk hashes,
 
 | Crate                             | `std`                                 | `async`                                      | Role                                                                                                                                                                                                                                                                                                                                                                                                 |
 | --------------------------------- | ------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sekai-util`                      | `no_std`                              | join futures (RPITIT)                        | Shared value types: coordinates, the chunk digest (`ChunkHash`, `hash_bytes`, `BytesHasher`), region/history/commit records, hex errors. Pure data plus total validation only. Also owns the execution boundaries: the `ThreadRunner`/`JobSet` parallelism seam (the inline `Sequential` reference runner) and the `Clock`/`Timer` clock-and-timing seam (the timing-free `Zero` baseline), all `no_std`; a host embedding composes its own (the binary's `OsThread` pool and `OsTime` clock).                                                                                    |
+| `sekai-util`                      | `no_std`                              | join futures (RPITIT)                        | Shared value types: coordinates, the chunk digest (`ChunkHash`, `hash_bytes`, `BytesHasher`), the region-image digest (`McaHash`), region/history/commit records, hex errors. Pure data plus total validation only. Also owns the execution boundaries: the `ThreadRunner`/`JobSet` parallelism seam (the inline `Sequential` reference runner) and the `Clock`/`Timer` clock-and-timing seam (the timing-free `Zero` baseline), all `no_std`; a host embedding composes its own (the binary's `OsThread` pool and `OsTime` clock).                                                                                    |
 | `sekai-anvil`                     | `no_std` + `alloc`                    | no                                           | Pure Anvil sector codec including decompression and chunk NBT normalization. A stored sector payload becomes a `Chunk` whose `normalized_hash()` (or `normalized_hash_from_nbt()` when the caller already decompressed it) is the only public NBT-derived digest; the parser and normalized views stay internal. Owns `ChunkPayloadDiff`, the two-sided digest comparison diff flows report. Also builds `Vec<u8>` images. Compression framing is MCA spec knowledge, so it lives here. No `Path`, no `fs`. Names custom dimensions with util `Dimension`. |
 | `sekai-core`                      | `no_std` + `alloc`                    | no                                           | Pure staging policy (`Previous`/`Plan`/`Ingested`/`Assembled`, `stage_present`, `assemble`) over util types; no store access. Re-exports every util type at its root, so downstream paths stay stable. `app` composes it with `anvil` for payload digests and diffs.                                                                                                                                                                               |
-| `sekai-storage`                   | `no_std` + `alloc`                    | yes (RPITIT)                                 | Backend-neutral boundaries: async `BlobStore`/`MetaStore`/`CacheStore` traits, the canonical snapshot-tree codec they exchange, the generic tree/graph/ref/scope algorithms over `MetaStore`, the content-addressed `commit_hash` derivation, high-level `SekaiStore`/`SekaiStoreOpener` traits, and shared storage errors. A feature-gated `testing` module holds the in-memory fake. Depends on `util` only.                                                                                                                                                                  |
-| `sekai-storage-local`             | `std` + tokio                         | yes                                          | Concrete local backend: `SqliteMeta` over sqlx plus `SledBlob` and `SledCache` over sled, composed into `LocalStore`, the config version gate, the typed store config (`config.toml`, ADR-0040), and the openers. Implements the traits from `sekai-storage`. Other backends become sibling crates without touching `core`/`app`.                                                                                                                  |
+| `sekai-storage`                   | `no_std` + `alloc`                    | yes (RPITIT)                                 | Backend-neutral boundaries: async `BlobStore`/`MetaStore` traits (the metadata boundary includes the derived region-image cache), the canonical snapshot-tree codec they exchange, the generic tree/graph/ref/scope algorithms over `MetaStore`, the content-addressed `commit_hash` derivation, high-level `SekaiStore`/`SekaiStoreOpener` traits, and shared storage errors. A feature-gated `testing` module holds the in-memory fake. Depends on `util` only.                                                                                                                                                                  |
+| `sekai-storage-local`             | `std` + tokio                         | yes                                          | Concrete local backend: `SqliteMeta` over sqlx (history plus the `region_cache` table) and `SledBlob` over sled, composed into `LocalStore`, the config version gate, the typed store config (`config.toml`, ADR-0040), and the openers. Implements the traits from `sekai-storage`. Other backends become sibling crates without touching `core`/`app`.                                                                                                                  |
 | `sekai-remote-client`             | `no_std` + `alloc`                    | yes (RPITIT)                                 | Backend-neutral remote boundary: the async `RemoteClient` trait (`list_refs`, `get_commits`, repository management), validated remote ref/object/repository values, and the shared `RemoteError` surface. Concrete HTTP transports and credentials stay outside; depends on `util` only.                                                                                                                                                            |
 | `sekai-remote-client-local`       | `std` + tokio                         | yes                                          | Concrete local HTTP remote client: `LocalRemoteClient` holds base URI, repository address, credentials, and the reqwest client; owns the ADR-0041 wire codec and object verification and implements `RemoteClient`. The CLI initializes it and passes it through the trait to `sekai-app`.                                                                                                                                                         |
 | `sekai-world`                     | `no_std` + `alloc`                    | no                                           | World access boundary: the `WorldTree` trait, the `RegionFile` handle, and the `WorldLock` primitives. No filesystem code.                                                                                                                                                                                                                                                                                |
@@ -312,9 +312,10 @@ migration or blob re-indexing. See
 
 ## Region Image Cache
 
-The cache is a third keyspace (`cache/`) beside `blobs/`, mapping a region
-node hash (the `region_tree` primary key) to the content hash of the
-undecomposed `.mca` image that produced it. It exists for the file-level
+The cache is a table (`region_cache`) in `meta.sqlite` beside the history
+tables, mapping a region node hash (the `region_tree` primary key) to the
+content hash of the undecomposed `.mca` image that produced it. It exists
+for the file-level
 change check ADR-0023 left open: given a commit's region hash, a caller
 reads the cached content hash, hashes the live file, and compares - proving
 a fully covered region unchanged without decompressing or normalizing a
@@ -328,22 +329,26 @@ The cache is derived state, never truth. Entries are keyed by
 construction - the region node hash the file's own chunks produce - so
 the cache records no absence and never decides a commit on its own, and
 every entry can be recomputed from the world. A torn write or a wiped
-cache therefore costs performance only, and `sync` is advisory rather
-than a crash-order barrier - the opposite of the blob store, whose `sync`
-guards the commit. The first entry wins for a given region hash (different
-raw files can normalize to the same region node). `sekai cache clean`
-exposes the wipe as a capacity-reduction operation: it removes every entry,
-keeps the keyspace format, and reports the count; a later update pass
-rebuilds what callers need.
-See [ADR-0029](docs/adr/0029-region-image-cache.md) and
-[ADR-0052](docs/adr/0052-hash-only-region-cache.md).
+cache therefore costs performance only; cache writes carry no crash-order
+barrier and are never part of a commit transaction - the opposite of the
+blob store, whose `sync` guards the commit. The first entry wins for a
+given region hash (different raw files can normalize to the same region
+node). `sekai cache clean` exposes the wipe as a capacity-reduction
+operation: it deletes every cache row and reports the count; a later
+update pass rebuilds what callers need.
+See [ADR-0029](docs/adr/0029-region-image-cache.md),
+[ADR-0052](docs/adr/0052-hash-only-region-cache.md), and
+[ADR-0053](docs/adr/0053-meta-store-region-cache.md).
 
 `WorldHandleMut::update_cache` is the only population path: it reads and
 normalizes every discovered file exactly as commit ingest does and puts
 the image content hash under the file's own region node - no committed
-tree is needed to confirm it, and the pass works on an unborn store. It
-fails loudly on an unhashable payload or a cache write failure, since
-updating the cache is its whole point. Commit itself records history only;
+tree is needed to confirm it, and the pass works on an unborn store. The
+collected rows are written in one metadata transaction after the shared
+world lock drops, so one pass pays one durable commit rather than one
+fsync per file. It fails loudly on an unhashable payload or a cache write
+failure, since updating the cache is its whole point. Commit itself
+records history only;
 `sekai commit` composes the two operations, running the update pass before
 recording, so a stable world leaves the commit naming exactly the hashes
 just cached. `sekai commit --no-cache` skips the update pass and records
@@ -546,12 +551,14 @@ produced them. The scope is a filter, not a partition:
   `root_tree`, `dim_tree`, `region_tree`) in the selected DB backend + CAS
   blobs.
 - **No derived state in the source of truth**: commit decisions compare
-  chunk hashes through the snapshot tree, so the metadata schema holds no
-  cache or derived table that can drift. The region-image cache is derived
-  but lives outside that schema and is always rebuildable, so wiping it
-  costs performance only
-  ([ADR-0029](docs/adr/0029-region-image-cache.md)). Region fingerprints
-  are neither stored nor computed; the primitive stays for a
+  chunk hashes through the snapshot tree, and the history tables hold no
+  cache or derived state that can drift. The region-image cache is a
+  derived, rebuildable table in the metadata database, separate from
+  history and never consulted for commit decisions, so wiping it costs
+  performance only
+  ([ADR-0029](docs/adr/0029-region-image-cache.md),
+  [ADR-0053](docs/adr/0053-meta-store-region-cache.md)). Region
+  fingerprints are neither stored nor computed; the primitive stays for a
   tree-structured history
   ([ADR-0023](docs/adr/0023-drop-the-fingerprint-pass.md)).
 
@@ -560,26 +567,25 @@ produced them. The scope is a filter, not a partition:
 ## Trait/Impl Split (backend crates)
 
 - `sekai-storage` owns the backend-neutral boundaries: the async
-  `BlobStore`/`MetaStore`/`CacheStore` traits (RPITIT, `Send` bounds for
-  tokio), the canonical snapshot-tree codec they exchange, the generic
+  `BlobStore`/`MetaStore` traits (RPITIT, `Send` bounds for tokio), the
+  canonical snapshot-tree codec they exchange, the generic
   tree/graph/ref/scope algorithms over `MetaStore`, the high-level
-  `SekaiStore` (metadata + blobs + cache) and `SekaiStoreOpener` (open/init
-  entry points), and the shared `StorageError`. Blob and cache adapters are
-  async only and `Clone`: the CAS is append-only and the cache is derived,
-  so workers share them without exclusion and a cancelled future cannot
-  strand a lock.
+  `SekaiStore` (metadata + blobs) and `SekaiStoreOpener` (open/init
+  entry points), and the shared `StorageError`. The blob adapter is async
+  only and `Clone`: the CAS is append-only, so workers share it without
+  exclusion and a cancelled future cannot strand a lock. `MetaStore` also
+  exposes cache methods whose rows are derived state.
 - `sekai-storage-local` is the concrete local backend. It owns `SqliteMeta`
-  (sqlx), `SledBlob` and `SledCache` (sled), `LocalStore`, the schemas and
-  the config version gate, worktree registration, and implements the
-  storage traits. Keeping sqlx
-  and sled out of `sekai-storage` keeps the abstraction crate free of native
-  database dependencies.
+  (sqlx), `SledBlob` (sled), `LocalStore`, the schemas and the config
+  version gate, worktree registration, and implements the storage traits.
+  Keeping sqlx and sled out of `sekai-storage` keeps the abstraction crate
+  free of native database dependencies.
 - New backends (mysql, postgres, embedded, in-memory, wasm) become sibling
   crates implementing the same traits. `app` is generic over
   `SekaiInstance<T: SekaiStore>`, so adding a backend does not touch the
   staging policy or the generic algorithms. No generic `Any`-driver abstraction.
-- The local backend (SQLite metadata + sled blobs + sled cache) is the only
-  one shipped. `sekai-storage` holds no backend modules (the `testing`
+- The local backend (SQLite metadata + sled blobs) is the only one shipped.
+  `sekai-storage` holds no backend modules (the `testing`
   feature's in-memory fake is test-only and never compiled into a normal
   build): it owns the traits and the locks, and stays free of a native
   database dependency. A mysql or postgres backend arrives as a sibling
@@ -614,11 +620,10 @@ exclusion.
 Metadata conflicts resolve transactionally at commit time, and content-
 addressed commit IDs keep concurrent backups from colliding.
 
-Opening the store is the one exclusive step: the blob and cache keyspaces
-each take a session lock that admits a single opener per store,
-system-wide, for as long as the handle lives (ADR-0024, ADR-0029). Clones
-of an opened handle share that session, so ingest workers still share the
-CAS and the cache without exclusion.
+Opening the store is the one exclusive step: the blob keyspace takes a
+session lock that admits a single opener per store, system-wide, for as
+long as the handle lives (ADR-0024). Clones of an opened handle share that
+session, so ingest workers still share the CAS without exclusion.
 
 Only the world excludes per operation, through `WorldTree::lock`
 (ADR-0014). A runner job owns its share of that lock _inside_ the job, so
@@ -630,21 +635,22 @@ waits for that release.
 
 Owned by the backend crate (`crates/storage-local/schema/sqlite.sql` for
 metadata; `commits`, `commit_parents`, `root_tree`, `dim_tree`,
-`region_tree`, `refs`, `worktrees`, `scopes`, `scope_areas`). One version gate covers
-the whole store: `<root>/version` records the format version
-(`STORE_VERSION` in `crates/storage-local/src/version.rs`), read and
-enforced before any database opens; pre-release policy = recreate, don't
-migrate. The user config (`<root>/config.toml`, ADR-0040) sits beside
-the version file: typed TOML read and written through an opened store
-handle, independent of the history schema in format but reached through
-the same exclusive open and version gate. Each tree table stores the canonical node bytes under their hash;
-paths are three primary-key probes. The blob keyspace (`blobs/`) keeps
-opaque payloads in its default tree, so it has no derived state to
-reinterpret. The cache keyspace (`cache/`) holds derived, rebuildable
-entries, so a version bump recreates them without touching the source of
-truth. CAS stays behind the backend-neutral
-trait, so an object-store backend swaps the adapter without touching metadata
-code.
+`region_tree`, `refs`, `worktrees`, `remotes`, `scopes`, `scope_areas`,
+`region_cache`). One version gate covers the whole store:
+`<root>/version` records the format version (`STORE_VERSION` in
+`crates/storage-local/src/version.rs`), read and enforced before any
+database opens; pre-release policy = recreate, don't migrate. The user
+config (`<root>/config.toml`, ADR-0040) sits beside the version file:
+typed TOML read and written through an opened store handle, independent of
+the history schema in format but reached through the same exclusive open
+and version gate. Each tree table stores the canonical node bytes under
+their hash; paths are three primary-key probes. The blob keyspace
+(`blobs/`) keeps opaque payloads in its default tree, so it has no derived
+state to reinterpret. The `region_cache` table holds derived, rebuildable
+entries beside the history tables, so a version bump recreates them
+without touching the source of truth. CAS stays behind the
+backend-neutral trait, so an object-store backend swaps the adapter
+without touching metadata code.
 
 ## Async Policy
 

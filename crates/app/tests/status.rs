@@ -174,8 +174,7 @@ async fn status_wiped_cache_falls_back_to_hashing() {
     let (root, _guard) = tempdir("proof-wiped");
     let world_path = root.join("world");
     let mut world = HostWorldTree::new(&world_path).unwrap();
-    let store_dir = root.join("store");
-    let store = store_dir.to_string_lossy().into_owned();
+    let store = root.join("store").to_string_lossy().into_owned();
     write_region(
         world_path.join("region/r.0.0.mca"),
         &[(0, 0, chunk_nbt("marker-1"))],
@@ -192,9 +191,7 @@ async fn status_wiped_cache_falls_back_to_hashing() {
         .commit(sekai_app::CommitOptions {}, sekai_app::Scope::World, &())
         .await
         .unwrap();
-    drop(instance);
-    std::fs::remove_dir_all(store_dir.join("cache")).unwrap();
-    let instance = fixtures::init(&store).await.unwrap();
+    assert_eq!(instance.clean_cache().await.unwrap(), 1);
 
     let (report, timings) = instance
         .world(&world)

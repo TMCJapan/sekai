@@ -2,7 +2,7 @@
 //!
 //! The flows target `sekai-storage` traits; backend-specific setup stays in each runner.
 
-use sekai_storage::{BlobStore, CacheStore, MetaStore, StorageError};
+use sekai_storage::{BlobStore, MetaStore, StorageError};
 use sekai_util::{
     ChunkHash, CommitEntry, CommitId, Dimension, NamedScope, Rect, Ref, RefName, RegionKind,
     Remote, RemoteName, RepoAddress, ScopeName, chunk_coord::ChunkCoord, worktree::Head,
@@ -525,49 +525,60 @@ where
     assert_eq!(count, 3);
 }
 
-/// Region-image cache contract: cold misses, put/fetch/hash roundtrip,
-/// first-image-wins dedup, a buffer-clearing fetch, and a wipe that leaves
-/// the cache cold but usable.
-pub async fn cache_roundtrip<K>(cache: &mut K)
+/// Region-image cache contract: cold misses, batch put/hash roundtrip,
+/// first-image-wins dedup, and a wipe that leaves the cache cold but
+/// usable.
+pub async fn cache_roundtrip<M>(meta: &mut M)
 where
-    K: CacheStore,
-    K::Error: core::fmt::Debug,
+    M: MetaStore + Send,
+    M::Error: core::fmt::Debug,
 {
-    use sekai_util::RegionHash;
+    use sekai_util::{McaHash, RegionHash};
 
     let region = RegionHash::new([0x42; 32]);
+    let second = RegionHash::new([0x43; 32]);
+    let third = RegionHash::new([0x44; 32]);
     let image = b"undecomposed mca bytes";
-    let mca_hash = sekai_util::hash_bytes(image);
+    let mca_hash = McaHash::new(sekai_util::hash_bytes(image));
+    let other = McaHash::new(sekai_util::hash_bytes(b"a different raw image"));
 
     // A cold cache answers absence, never an error.
-    assert_eq!(cache.mca_hash(region).await.unwrap(), None);
+    assert_eq!(meta.mca_hash(region).await.unwrap(), None);
+    assert_eq!(meta.put_mca_hashes(&[]).await.unwrap(), 0);
 
-    assert!(cache.put(region, mca_hash).await.unwrap());
-    assert_eq!(cache.mca_hash(region).await.unwrap(), Some(mca_hash));
+    // Single puts insert once; a different raw file normalizing to the
+    // same region node must not replace the stored hash.
+    assert!(meta.put_mca_hash(region, mca_hash).await.unwrap());
+    assert_eq!(meta.mca_hash(region).await.unwrap(), Some(mca_hash));
+    assert!(!meta.put_mca_hash(region, other).await.unwrap());
+    assert_eq!(meta.mca_hash(region).await.unwrap(), Some(mca_hash));
 
-    // First entry wins: a different raw file normalizing to the same
-    // region node must not replace the stored hash.
-    let other = b"a different raw image";
-    assert!(
-        !cache
-            .put(region, sekai_util::hash_bytes(other))
-            .await
-            .unwrap()
+    // A batch inserts each new region once: existing regions and duplicates
+    // inside the same batch keep their first image and count as existing.
+    assert_eq!(
+        meta.put_mca_hashes(&[
+            (region, other),
+            (second, mca_hash),
+            (third, other),
+            (second, other),
+        ])
+        .await
+        .unwrap(),
+        2
     );
-    assert_eq!(cache.mca_hash(region).await.unwrap(), Some(mca_hash));
+    assert_eq!(meta.mca_hash(region).await.unwrap(), Some(mca_hash));
+    assert_eq!(meta.mca_hash(second).await.unwrap(), Some(mca_hash));
+    assert_eq!(meta.mca_hash(third).await.unwrap(), Some(other));
 
     // A wipe removes every entry and reports the count; the cache stays
     // cold-but-usable, and an empty wipe is a zero, never an error.
-    let second = RegionHash::new([0x43; 32]);
-    assert!(cache.put(second, mca_hash).await.unwrap());
-    assert_eq!(cache.clear().await.unwrap(), 2);
-    assert_eq!(cache.mca_hash(region).await.unwrap(), None);
-    assert_eq!(cache.mca_hash(second).await.unwrap(), None);
-    assert_eq!(cache.clear().await.unwrap(), 0);
-    assert!(cache.put(region, mca_hash).await.unwrap());
-    assert_eq!(cache.mca_hash(region).await.unwrap(), Some(mca_hash));
-
-    cache.sync().await.unwrap();
+    assert_eq!(meta.clear_mca_hashes().await.unwrap(), 3);
+    assert_eq!(meta.mca_hash(region).await.unwrap(), None);
+    assert_eq!(meta.mca_hash(second).await.unwrap(), None);
+    assert_eq!(meta.mca_hash(third).await.unwrap(), None);
+    assert_eq!(meta.clear_mca_hashes().await.unwrap(), 0);
+    assert_eq!(meta.put_mca_hashes(&[(region, mca_hash)]).await.unwrap(), 1);
+    assert_eq!(meta.mca_hash(region).await.unwrap(), Some(mca_hash));
 }
 
 /// Torn-commit simulation: the crash order (blobs synced before the

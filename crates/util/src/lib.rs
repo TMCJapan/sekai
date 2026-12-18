@@ -30,7 +30,7 @@ pub mod worktree;
 
 pub use commit::{Commit, CommitId};
 pub use dimension::Dimension;
-pub use hash::{BytesHasher, ChunkHash, hash_bytes};
+pub use hash::{BytesHasher, ChunkHash, McaHash, hash_bytes};
 pub use named_scope::{NamedScope, ScopeName};
 pub use refs::{CommitRef, DEFAULT_REF_NAME, Ref, RefKind, RefName};
 pub use region::{ApplyOutcome, CommitEntry, RegionFingerprint, RegionKey};

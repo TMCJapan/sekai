@@ -4,6 +4,7 @@
 //! that enable the `testing` feature; a normal build carries no store
 //! implementation here.
 
+use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::future::Future;
@@ -11,8 +12,8 @@ use core::pin::pin;
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use sekai_util::{
-    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, NamedScope, Ref, RefKind,
-    RefName, RegionHash, Remote, RemoteName, RootHash, ScopeName, chunk_coord::ChunkCoord,
+    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, McaHash, NamedScope, Ref,
+    RefKind, RefName, RegionHash, Remote, RemoteName, RootHash, ScopeName, chunk_coord::ChunkCoord,
     worktree::Head,
 };
 
@@ -117,6 +118,8 @@ pub struct MemMeta {
     scopes: BTreeMap<ScopeName, NamedScope>,
     /// Remotes by name.
     remotes: BTreeMap<RemoteName, Remote>,
+    /// Cached image content hashes by region node hash.
+    mca_hashes: BTreeMap<RegionHash, McaHash>,
     /// Stable local sequence per commit hash.
     seqs: BTreeMap<CommitId, u64>,
     /// Next local sequence number to assign.
@@ -654,6 +657,48 @@ impl MetaStore for MemMeta {
             }
         }
         core::future::ready(Ok(()))
+    }
+
+    fn put_mca_hash(
+        &mut self,
+        region: RegionHash,
+        mca_hash: McaHash,
+    ) -> impl Future<Output = Result<bool, MemError>> + Send {
+        let inserted = match self.mca_hashes.entry(region) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(entry) => {
+                entry.insert(mca_hash);
+                true
+            }
+        };
+        core::future::ready(Ok(inserted))
+    }
+
+    fn put_mca_hashes(
+        &mut self,
+        entries: &[(RegionHash, McaHash)],
+    ) -> impl Future<Output = Result<usize, MemError>> + Send {
+        let mut inserted = 0;
+        for &(region, mca_hash) in entries {
+            if let Entry::Vacant(entry) = self.mca_hashes.entry(region) {
+                entry.insert(mca_hash);
+                inserted += 1;
+            }
+        }
+        core::future::ready(Ok(inserted))
+    }
+
+    fn mca_hash(
+        &self,
+        region: RegionHash,
+    ) -> impl Future<Output = Result<Option<McaHash>, MemError>> + Send {
+        core::future::ready(Ok(self.mca_hashes.get(&region).copied()))
+    }
+
+    fn clear_mca_hashes(&mut self) -> impl Future<Output = Result<u64, MemError>> + Send {
+        let removed = u64::try_from(self.mca_hashes.len()).unwrap_or(u64::MAX);
+        self.mca_hashes.clear();
+        core::future::ready(Ok(removed))
     }
 }
 

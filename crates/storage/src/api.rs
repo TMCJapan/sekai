@@ -33,7 +33,7 @@ pub enum StorageError {
     /// an empty store as a side effect.
     StoreMissing {
         /// Store root that was expected to hold `version`, `meta.sqlite`,
-        /// and the `blobs` and `cache` keyspaces.
+        /// and the `blobs` keyspace.
         path: String,
     },
     /// Stored hash bytes are not 32 bytes long.
@@ -255,15 +255,14 @@ impl StorageError {
     }
 }
 
-/// Metadata, blob, and cache adapters owned by one store handle.
+/// Metadata and blob adapters owned by one store handle.
 #[derive(Debug, Clone)]
-pub struct Store<M, C, K> {
+pub struct Store<M, C> {
     meta: M,
     blob: C,
-    cache: K,
 }
 
-impl<M, C, K> Store<M, C, K> {
+impl<M, C> Store<M, C> {
     /// Metadata adapter.
     pub(crate) const fn meta(&self) -> &M {
         &self.meta
@@ -282,16 +281,6 @@ impl<M, C, K> Store<M, C, K> {
     /// Mutable blob adapter.
     pub(crate) const fn blob_mut(&mut self) -> &mut C {
         &mut self.blob
-    }
-
-    /// Cache adapter.
-    pub(crate) const fn cache(&self) -> &K {
-        &self.cache
-    }
-
-    /// Mutable cache adapter.
-    pub(crate) const fn cache_mut(&mut self) -> &mut K {
-        &mut self.cache
     }
 }
 

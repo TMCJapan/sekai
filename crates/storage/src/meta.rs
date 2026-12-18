@@ -8,9 +8,9 @@
 use alloc::vec::Vec;
 use core::future::Future;
 use sekai_util::{
-    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, NamedScope, Ref, RefName,
-    RegionHash, Remote, RemoteName, RootHash, ScopeName, chunk_coord::ChunkCoord, hash_bytes,
-    worktree::Head,
+    ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, McaHash, NamedScope, Ref,
+    RefName, RegionHash, Remote, RemoteName, RootHash, ScopeName, chunk_coord::ChunkCoord,
+    hash_bytes, worktree::Head,
 };
 
 use crate::{DimNode, RegionNode, RootNode, TreeNodes};
@@ -297,6 +297,51 @@ pub trait MetaStore {
     fn visit_remotes<F>(&self, visit: F) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
         F: FnMut(&Remote) -> bool + Send;
+
+    /// Store the image content hash under the region node hash. Returns
+    /// `true` when newly inserted.
+    ///
+    /// `mca_hash` must be the `hash_bytes` digest of the image that produced
+    /// `region`; the backend stores it as given and never re-hashes.
+    ///
+    /// Storing an existing region hash is an idempotent `false`: the first
+    /// entry wins. Different raw files can normalize to the same region node,
+    /// so any image hash that produced the node is a valid representative.
+    fn put_mca_hash(
+        &mut self,
+        region: RegionHash,
+        mca_hash: McaHash,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// Store many image content hashes in one backend call, returning how
+    /// many were newly inserted.
+    ///
+    /// The same first-entry-wins rule as [`Self::put_mca_hash`] applies per
+    /// region hash, including a region repeated inside the batch. Backends
+    /// that pay a fixed cost per statement (a durable commit, a round trip)
+    /// commit the batch in one transaction, so one update pass pays one
+    /// durable write instead of one per file.
+    fn put_mca_hashes(
+        &mut self,
+        entries: &[(RegionHash, McaHash)],
+    ) -> impl Future<Output = Result<usize, Self::Error>> + Send;
+
+    /// The cached image's content hash.
+    ///
+    /// `None` when the region has no entry: a cold cache is normal, never
+    /// an error. This is the cheap side of the file-level change check.
+    fn mca_hash(
+        &self,
+        region: RegionHash,
+    ) -> impl Future<Output = Result<Option<McaHash>, Self::Error>> + Send;
+
+    /// Remove every cached entry, returning how many were removed.
+    ///
+    /// Always safe: the cache is derived state, so wiping it costs
+    /// performance only and never changes what a commit or checkout reads
+    /// or writes. Entries written concurrently with the clear may survive;
+    /// they are equally derived and harmless.
+    fn clear_mca_hashes(&mut self) -> impl Future<Output = Result<u64, Self::Error>> + Send;
 }
 
 /// Compute the content-addressed ID for one commit.

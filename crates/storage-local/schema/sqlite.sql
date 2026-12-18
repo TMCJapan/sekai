@@ -121,3 +121,13 @@ CREATE TABLE scope_areas(
 -- cascade on delete; without it each is a scan of every scope's areas.
 CREATE INDEX idx_scope_areas_scope
     ON scope_areas(scope);
+
+-- Region-image cache: derived, rebuildable state mapping a region node hash
+-- (a `region_tree` primary key) to the content hash of the undecomposed
+-- `.mca` image that produced it. The first image to produce a node wins;
+-- a miss is normal, and wiping these rows costs performance only. The cache
+-- lives in the metadata database but is never part of the source of truth.
+CREATE TABLE region_cache(
+    region_hash BLOB NOT NULL PRIMARY KEY,
+    mca_hash BLOB NOT NULL
+);
