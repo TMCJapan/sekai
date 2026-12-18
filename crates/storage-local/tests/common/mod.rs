@@ -2,10 +2,10 @@
 //!
 //! The flows target `sekai-storage` traits; backend-specific setup stays in each runner.
 
-use sekai_storage::{BlobStore, CacheStore, MetaStore};
+use sekai_storage::{BlobStore, CacheStore, MetaStore, StorageError};
 use sekai_util::{
-    ChunkHash, CommitEntry, CommitId, Dimension, NamedScope, Rect, RegionKind, Remote, RemoteName,
-    RepoAddress, ScopeName, chunk_coord::ChunkCoord,
+    ChunkHash, CommitEntry, CommitId, Dimension, NamedScope, Rect, Ref, RefName, RegionKind,
+    Remote, RemoteName, RepoAddress, ScopeName, chunk_coord::ChunkCoord, worktree::Head,
 };
 
 const OVER: Dimension = Dimension::OVERWORLD;
@@ -171,6 +171,87 @@ where
     .await
     .unwrap();
     assert_eq!(stopped, 1, "the visitor stops early");
+}
+
+/// HEAD switches as a compare-and-set onto an existing branch that still
+/// names the commit read and that no other worktree's HEAD names, and
+/// each refusal names what failed. Expects `meta` opened from a worktree
+/// whose HEAD is on `main` at `root`, beside another worktree whose HEAD
+/// names the branch `held`.
+pub async fn switch_flow<M>(meta: &mut M, root: CommitId)
+where
+    M: MetaStore<Error = StorageError>,
+{
+    let name = |raw| RefName::parse(raw).unwrap();
+    let on = |raw| Head::Branch(name(raw));
+    let branch = |raw| Ref::branch(name(raw));
+    meta.create_ref(&branch("dev"), root).await.unwrap();
+
+    let moved = meta.create_commit(1_500, &[root]).await.unwrap();
+
+    // Each refusal changes nothing: a stale HEAD, a missing branch, a
+    // branch that moved off the commit read, and another worktree's branch.
+    for (from, to, commit, refusal) in [
+        ("dev", "dev", root, StorageError::HeadMoved),
+        (
+            "main",
+            "gone",
+            root,
+            StorageError::UnknownRef {
+                name: branch("gone"),
+            },
+        ),
+        (
+            "main",
+            "dev",
+            moved,
+            StorageError::BranchMoved {
+                name: branch("dev"),
+            },
+        ),
+        (
+            "main",
+            "held",
+            root,
+            StorageError::BranchCheckedOut {
+                name: branch("held"),
+            },
+        ),
+    ] {
+        let err = meta
+            .switch_head(&on(from), &name(to), commit)
+            .await
+            .unwrap_err();
+        // `StorageError` holds non-`PartialEq` sources, so the variant and
+        // its fields compare through `Debug`.
+        assert_eq!(format!("{err:?}"), format!("{refusal:?}"));
+        assert_eq!(meta.head().await.unwrap(), on("main"));
+    }
+
+    meta.switch_head(&on("main"), &name("dev"), root)
+        .await
+        .unwrap();
+    assert_eq!(meta.head().await.unwrap(), on("dev"));
+    meta.switch_head(&on("dev"), &name("dev"), root)
+        .await
+        .unwrap();
+    assert_eq!(meta.head().await.unwrap(), on("dev"));
+
+    // The next commit lands on the branch switched to.
+    let next = meta
+        .apply_commit_incremental(2_000, &[root], &[])
+        .await
+        .unwrap()
+        .id;
+    let target = |record: Option<sekai_util::CommitRef>| record.map(|record| record.commit);
+    assert_eq!(
+        target(meta.lookup_ref(&branch("dev")).await.unwrap()),
+        Some(next)
+    );
+    assert_eq!(
+        target(meta.lookup_ref(&branch("main")).await.unwrap()),
+        Some(root)
+    );
 }
 
 /// Commit CRUD plus point lookups.
