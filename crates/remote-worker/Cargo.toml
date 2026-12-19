@@ -16,16 +16,17 @@ workspace = true
 [dependencies]
 base64 = "0.23"
 jiff.workspace = true
+sekai-anvil.workspace = true
 sekai-storage.workspace = true
 sekai-util.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 uuid.workspace = true
 web-sys = { version = "0.3.107", features = ["Crypto"] }
 worker.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 # The auth store's SQL is exercised against native SQLite (D1's engine) so the
 # batch/upsert/RETURNING semantics are tested off-worker. sqlx is already the
 # workspace SQLite driver; this adds no new crate to the graph.

@@ -32,6 +32,7 @@ use crate::origin::{AllowedOrigin, Origins};
 use crate::routes::DB_BINDING;
 
 pub use device::{approve as device_approve, start as device_start, token as device_token};
+pub(crate) use store::now_millis;
 
 /// The auth error envelope: `{"error": code}` with its HTTP status. The OAuth
 /// callbacks report the same codes as `?error=` on the site redirect.

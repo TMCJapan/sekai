@@ -15,8 +15,8 @@ the native `remote` crate.
 
 `GET /health`, `/v1/organizations`, `GET /v1/repos`, `POST /v1/repos`,
 repository detail, repository stars, the public stargazer listing, the
-public user profile, and the sync read endpoints (`info/refs` and `fetch`)
-are implemented so far. An
+public user profile, and the sync endpoints (`info/refs`, `fetch`, and
+`push`) are implemented so far. An
 organization owns a namespace and records its members:
 `POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
@@ -86,6 +86,7 @@ anonymous:
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
 | GET    | `/v1/repos/:organization/:name/info/refs` | Advertise the repository's refs (sync entry point) |
 | POST   | `/v1/repos/:organization/:name/fetch` | Stream the wanted object closure minus what the client has |
+| POST   | `/v1/repos/:organization/:name/push` | Verify objects and apply compare-and-swap ref commands |
 | GET    | `/v1/users/:id`       | Public profile, organizations, and starred repositories |
 
 `GET /api/auth/session` refreshes the cookie so its lifetime slides with
