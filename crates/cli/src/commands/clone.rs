@@ -107,13 +107,15 @@ pub async fn run(global_store: &str, args: &CloneArgs, style: Styler) -> anyhow:
 }
 
 async fn clone_into(
-    store_path: &Path,
-    world_path: &Path,
+    store_path: impl AsRef<Path>,
+    world_path: impl AsRef<Path>,
     base: &Url,
     repo: RepoAddress,
     args: &CloneArgs,
     style: Styler,
 ) -> anyhow::Result<()> {
+    let store_path = store_path.as_ref();
+    let world_path = world_path.as_ref();
     let total_started = OsTime.timer();
     let init_started = OsTime.timer();
     let store = store_path.display().to_string();
