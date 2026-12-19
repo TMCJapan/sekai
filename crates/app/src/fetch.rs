@@ -931,7 +931,7 @@ async fn plan_ref_updates<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
 ///
 /// The history model is linear, so a multi-parent commit is reported as an
 /// unsupported error instead of reaching the panicking graph walk.
-async fn is_ancestor<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
+pub(crate) async fn is_ancestor<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
     instance: &SekaiInstance<S, T, B>,
     ancestor: CommitId,
     descendant: CommitId,
