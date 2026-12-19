@@ -8,7 +8,7 @@ import { initialOf } from "../../initials";
 import { getUser, listUserFollowers, listUserFollowing } from "../../users";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
-type ListState = "loading" | "ready" | "error";
+type ListState = "loading" | "ready" | "not-found" | "error";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -44,6 +44,15 @@ const emptyMessage = computed(() =>
     ? t.value.userFollows.followersEmpty
     : t.value.userFollows.followingEmpty,
 );
+
+const listCount = computed(() => {
+  if (listState.value === "ready") {
+    return people.value.length;
+  }
+  return isFollowers.value
+    ? (profile.value?.followerCount ?? 0)
+    : (profile.value?.followingCount ?? 0);
+});
 
 async function loadProfile(): Promise<void> {
   const current = ++profileGeneration;
@@ -97,11 +106,8 @@ async function loadList(): Promise<void> {
     if (current !== listGeneration) {
       return;
     }
-    if (error instanceof ApiError && error.status === 404) {
-      state.value = "not-found";
-      return;
-    }
-    listState.value = "error";
+    listState.value =
+      error instanceof ApiError && error.status === 404 ? "not-found" : "error";
   }
 }
 
@@ -194,7 +200,7 @@ watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
         <section class="follows-panel" :aria-label="listTitle">
           <div class="follows-panel-head">
             <h2 class="follows-panel-title">{{ listTitle }}</h2>
-            <span class="follows-count">{{ people.length }}</span>
+            <span class="follows-count">{{ listCount }}</span>
           </div>
           <div
             v-if="listState === 'loading'"
@@ -204,7 +210,7 @@ watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
             <p class="auth-loading">{{ t.userFollows.loading }}</p>
           </div>
           <div
-            v-else-if="listState === 'error'"
+            v-else-if="listState === 'error' || listState === 'not-found'"
             class="follows-panel-error"
             role="alert"
           >
