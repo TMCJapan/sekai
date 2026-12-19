@@ -239,6 +239,102 @@ impl<'a> ObjectReader<'a> {
     }
 }
 
+/// Encode a push body: one commands record followed by the object records.
+///
+/// The commands record carries the JSON request payload under the push-only
+/// kind byte with an all-zero hash field (it names no content-addressed
+/// object). Object records carry their canonical hash preimage payloads.
+pub(crate) fn encode_push_body(
+    commands_json: &[u8],
+    objects: &[RemoteObject],
+) -> Result<Vec<u8>, WireError> {
+    let mut out = Vec::new();
+    write_push_record(
+        &mut out,
+        RecordKind::Commands as u8,
+        [0u8; 32],
+        commands_json,
+    )?;
+    for object in objects {
+        match object {
+            RemoteObject::Blob { hash, payload } => {
+                write_push_record(&mut out, RecordKind::Blob as u8, *hash.as_bytes(), payload)?;
+            }
+            RemoteObject::Root { hash, payload } => {
+                write_push_record(&mut out, RecordKind::Root as u8, *hash.as_bytes(), payload)?;
+            }
+            RemoteObject::Dim { hash, payload } => {
+                write_push_record(&mut out, RecordKind::Dim as u8, *hash.as_bytes(), payload)?;
+            }
+            RemoteObject::Region { hash, payload } => {
+                write_push_record(
+                    &mut out,
+                    RecordKind::Region as u8,
+                    *hash.as_bytes(),
+                    payload,
+                )?;
+            }
+            RemoteObject::Commit(commit) => {
+                let payload = encode_commit_payload(commit)?;
+                write_push_record(&mut out, RecordKind::Commit as u8, commit.id.0, &payload)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn write_push_record(
+    out: &mut Vec<u8>,
+    kind: u8,
+    hash: [u8; 32],
+    payload: &[u8],
+) -> Result<(), WireError> {
+    let len = u64::try_from(payload.len())
+        .map_err(|_| String::from("object payload length overflows u64"))?;
+    if len > MAX_OBJECT_LEN {
+        return Err(format!(
+            "object payload of {len} bytes exceeds cap {MAX_OBJECT_LEN}"
+        ));
+    }
+    let total = out
+        .len()
+        .checked_add(RECORD_HEADER_LEN)
+        .and_then(|size| size.checked_add(payload.len()))
+        .ok_or_else(|| String::from("push body length overflow"))?;
+    if total > MAX_RESPONSE_LEN {
+        return Err(format!("push body exceeds the {MAX_RESPONSE_LEN} byte cap"));
+    }
+    out.reserve(RECORD_HEADER_LEN + payload.len());
+    out.push(kind);
+    out.extend_from_slice(&hash);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(payload);
+    Ok(())
+}
+
+fn encode_commit_payload(commit: &Commit) -> Result<Vec<u8>, WireError> {
+    let mut parents = commit.parents.clone();
+    parents.sort();
+    parents.dedup();
+    let derived = commit_hash(&parents, commit.created_at_ms, commit.root);
+    if derived != commit.id {
+        return Err(format!(
+            "commit {} does not match its content hash {derived}",
+            commit.id
+        ));
+    }
+    let count =
+        u64::try_from(parents.len()).map_err(|_| String::from("commit parent count overflow"))?;
+    let mut payload = Vec::with_capacity(8 + parents.len() * 32 + 8 + 32);
+    payload.extend_from_slice(&count.to_be_bytes());
+    for parent in &parents {
+        payload.extend_from_slice(&parent.0);
+    }
+    payload.extend_from_slice(&commit.created_at_ms.to_be_bytes());
+    payload.extend_from_slice(commit.root.as_bytes());
+    Ok(payload)
+}
+
 /// Raw advertisement envelope.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Advertisement {

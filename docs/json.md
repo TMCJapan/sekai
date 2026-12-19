@@ -31,6 +31,7 @@ carries the bare result only.
 | `repo` | record or repository array | n/a | no phases exist |
 | `remote` | record or remote array | n/a | no phases exist |
 | `fetch` | remote report or remote report array (`--all`) | n/a | no phases exist |
+| `push` | remote report | n/a | no phases exist |
 | `clone` | clone report (+timings with `--timing`) | table + JSON block | `--no-checkout` skips the rebuild |
 
 Without `--timing`, `--json` emits the bare result. With `--timing`,
@@ -49,7 +50,7 @@ Every invocation prints exactly one JSON object to stdout:
 {"command": "<name>", "status": "error", "error": "<full context chain>"}
 ```
 
-`command` is one of `init`, `clone`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`, `remote`, `fetch`.
+`command` is one of `init`, `clone`, `commit`, `status`, `checkout`, `restore`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`, `remote`, `fetch`, `push`.
 The error string is the full anyhow context chain (outermost message
 first, then `Caused by:` lines), JSON-escaped.
 
@@ -115,6 +116,11 @@ Change: the `clone` command initializes a store, registers the remote
 (or the one named with `--branch`), and checks out its tip (unless
 `--no-checkout`), mirroring `git clone`. `command` gains the value `clone`;
 see the `clone` payload below.
+
+Change: the `push` command uploads objects and updates refs on a registered
+remote, leaving the world untouched, and updates local remote-tracking refs
+after an accepted push. `command` gains the value `push`; see the `push`
+payload below.
 
 Change: the `fetch` command downloads objects and updates remote-tracking
 refs (and selected tags) from a registered remote, leaving local branches
@@ -753,6 +759,29 @@ is `null` for a new ref. `pruned` lists remote-tracking refs deleted with
 `--prune`. With `--dry-run` the same report describes what would change
 without transferring objects or writing refs. The fields are the full
 local refnames and 64-character lowercase hex commit IDs.
+
+### `push`
+
+`push [OPTIONS] [REMOTE] [REFSPEC]...` uploads objects and updates refs on
+one remote (default `origin`). Without refspecs it pushes the current
+branch to a branch of the same name. The result is one remote report:
+
+```jsonc
+{"remote": "origin",
+ "refs": [{"name": "refs/heads/main",
+           "commit": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+           "previous": null}],
+ "deleted": [{"name": "refs/heads/old",
+              "commit": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"}]}
+```
+
+`refs` lists only remote refs that were created or moved; `previous` is
+`null` for a new ref. `deleted` lists deleted remote refs with the commit
+they named before deletion. With `--dry-run` the same report describes the
+planned changes without transferring objects or moving refs. Names are full
+remote refnames and commits are 64-character lowercase hex IDs. Push never
+changes local branches, tags, or the world; accepted branch pushes update
+`refs/remotes/<remote>/<branch>`.
 
 ## Compatibility promise
 

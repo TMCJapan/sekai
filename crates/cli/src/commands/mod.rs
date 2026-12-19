@@ -13,6 +13,7 @@ mod fetch;
 mod init;
 mod log;
 mod progress;
+mod push;
 mod rebuild;
 mod remote;
 mod remotes;
@@ -164,6 +165,7 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
         Command::Repo { action } => repo::run(action, style).await,
         Command::Remote { action } => remotes::run(&cli.store, action, style).await,
         Command::Fetch(args) => fetch::run(&cli.store, args, style).await,
+        Command::Push(args) => push::run(&cli.store, args, style).await,
         Command::Auth { action } => auth::run(action, style).await,
     }
 }

@@ -70,6 +70,23 @@ pub enum RemoteObject {
     Commit(Commit),
 }
 
+/// One compare-and-swap ref command in a push.
+///
+/// `old` must name the remote's current commit for the ref (`None` when the
+/// ref is absent), and `new` is the commit to point it at (`None` deletes a
+/// non-active ref). A non-forced update must fast-forward the ref.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePushCommand {
+    /// Full refname of the remote ref to create, move, or delete.
+    pub name: Ref,
+    /// Commit the remote ref must currently name, or `None` when absent.
+    pub old: Option<CommitId>,
+    /// Commit the ref should name after the push, or `None` to delete it.
+    pub new: Option<CommitId>,
+    /// Whether a non-fast-forward move or overwrite is allowed.
+    pub force: bool,
+}
+
 /// A hosted repository record returned by `POST /v1/repos`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoRecord {
@@ -211,6 +228,16 @@ pub trait RemoteClient: Send + Sync {
         want: &[CommitId],
         have: &[CommitId],
     ) -> impl Future<Output = Result<Vec<RemoteObject>, RemoteError>> + Send;
+
+    /// Send compare-and-swap ref commands and the object closure they need.
+    ///
+    /// The remote verifies every object, stores the objects, and applies all
+    /// ref moves atomically; any rejected command leaves every ref unchanged.
+    fn push(
+        &self,
+        commands: &[RemotePushCommand],
+        objects: Vec<RemoteObject>,
+    ) -> impl Future<Output = Result<(), RemoteError>> + Send;
 
     /// Create a repository on the remote.
     fn create_repo(

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::Url;
 use sekai_credential_local::Credential;
 use sekai_remote_client::{
-    RemoteClient, RemoteError, RemoteObject, RemoteRef, RepoRecord, RepoSummary,
+    RemoteClient, RemoteError, RemoteObject, RemotePushCommand, RemoteRef, RepoRecord, RepoSummary,
 };
 use sekai_util::{CommitId, Remote, RepoAddress, RepoName};
 use serde::de::DeserializeOwned;
@@ -327,6 +327,57 @@ impl RemoteClient for LocalRemoteClient {
         decode_fetch_response(response, &operation).await
     }
 
+    async fn push(
+        &self,
+        commands: &[RemotePushCommand],
+        objects: Vec<RemoteObject>,
+    ) -> Result<(), RemoteError> {
+        let (repository_path, display_url) = self.repository_display()?;
+        let push_url = endpoint(&self.base, &format!("{repository_path}/push"))?;
+        let operation = String::from("push");
+        let request_body = PushCommandsRequest {
+            commands: commands
+                .iter()
+                .map(|command| PushCommandRequest {
+                    name: command.name.full_name(),
+                    old: command.old.map(|commit| commit.to_string()),
+                    new: command.new.map(|commit| commit.to_string()),
+                    force: command.force,
+                })
+                .collect(),
+        };
+        let commands_json =
+            serde_json::to_vec(&request_body).map_err(|err| RemoteError::Local {
+                message: format!("failed to encode push commands: {err}"),
+            })?;
+        let body = wire::encode_push_body(&commands_json, &objects).map_err(|message| {
+            RemoteError::Protocol {
+                operation: operation.clone(),
+                message,
+            }
+        })?;
+        let request = self
+            .http
+            .post(push_url)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::ACCEPT, "application/json")
+            .body(body);
+        let (request, expired_at_ms) = authorize_optional(request, self.credential.as_ref())?;
+        let response = request
+            .send()
+            .await
+            .map_err(|err| RemoteError::Unreachable {
+                operation: operation.clone(),
+                target: display_url.clone(),
+                detail: err.to_string(),
+            })?;
+        check_expired_optional(&response, expired_at_ms, &self.base)?;
+        // The server applies all commands atomically and reports failures
+        // through the HTTP error body; a success body is informational.
+        let _report = response_bytes(response, &operation).await?;
+        Ok(())
+    }
+
     async fn create_repo(
         &self,
         address: &RepoAddress,
@@ -569,6 +620,22 @@ struct CreateRepoRequest<'a> {
 struct FetchRequest {
     want: Vec<String>,
     have: Vec<String>,
+}
+
+/// `POST {base}/push` commands record payload.
+#[derive(Serialize)]
+struct PushCommandsRequest {
+    commands: Vec<PushCommandRequest>,
+}
+
+/// One compare-and-swap ref command in the commands record.
+#[derive(Serialize)]
+struct PushCommandRequest {
+    #[serde(rename = "ref")]
+    name: String,
+    old: Option<String>,
+    new: Option<String>,
+    force: bool,
 }
 
 /// The repository record the remote reports.
