@@ -1950,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-anvil"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "crc32fast",
  "criterion",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "criterion",
  "miniz_oxide",
@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "criterion",
  "sekai-util",
@@ -2018,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-credential-local"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
@@ -2033,11 +2033,11 @@ dependencies = [
 
 [[package]]
 name = "sekai-platform"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "sekai-remote-client"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sekai-util",
  "serde",
@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-remote-client-local"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "jiff",
  "postcard",
@@ -2063,7 +2063,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-remote-worker"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -2085,14 +2085,14 @@ dependencies = [
 
 [[package]]
 name = "sekai-storage"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sekai-util",
 ]
 
 [[package]]
 name = "sekai-storage-local"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "sekai-storage",
@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-util"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "serde",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-world"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sekai-anvil",
  "sekai-util",
@@ -2124,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "sekai-world-local"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "sekai-anvil",
