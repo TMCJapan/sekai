@@ -19,9 +19,10 @@
 //! work (`status`, `diff_world_*`) and
 //! [`WorldHandleMut`](crate::instance::WorldHandleMut) for runs that write
 //! the store or the world (`commit`, `commit_with_cache`, `checkout`,
-//! `restore`, `update_cache`).
-//! Checkout and restore are entries over one rebuild engine; restore adds
-//! a source resolution and git-restore defaults.
+//! `restore`, `switch`, `update_cache`). Checkout, restore, and switch are
+//! entries over one rebuild engine: restore adds a source resolution and
+//! git-restore defaults, and switch moves HEAD once the whole world is
+//! rebuilt.
 //!
 //! A world is any [`WorldTree`](sekai_world::WorldTree): the operations reach
 //! its region files through [`RegionFile`](sekai_world::RegionFile) handles,
@@ -44,6 +45,7 @@ mod regions;
 mod remotes;
 mod restore;
 mod scopes;
+mod switch;
 mod time;
 mod workers;
 
@@ -65,7 +67,7 @@ pub use restore::RestoreOptions;
 pub use sekai_remote_client::{
     RemoteClient, RemoteError, RemoteObject, RemoteRef, RepoRecord, RepoSummary,
 };
-pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener};
+pub use sekai_storage::{CommitStats, SekaiStore, SekaiStoreOpener, StorageError};
 pub use sekai_util::{
     Area, ChunkHash, Commit, CommitId, CommitRef, DEFAULT_REF_NAME, DimHash, Dimension, NamedScope,
     Rect, Ref, RefKind, RefName, RegionFingerprint, RegionHash, RegionKey, RegionKind, Remote,
@@ -74,3 +76,4 @@ pub use sekai_util::{
     error::*,
     worktree::{Head, HeadState},
 };
+pub use switch::SwitchOutcome;

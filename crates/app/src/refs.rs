@@ -8,11 +8,11 @@
 //! No HEAD names a tag, so nothing below holds one: a tag is created,
 //! moved with `force`, and deleted freely.
 //!
-//! A branch any worktree's HEAD names is held: only a commit or a
-//! checkout moves it. The opened worktree's HEAD is checked here before
-//! anything is written; the store's checked-out query refuses the other
-//! worktrees' before a lookup or start point, and every write repeats the
-//! check inside its transaction.
+//! A branch any worktree's HEAD names is held: only a commit moves it.
+//! The opened worktree's HEAD is checked here before anything is written;
+//! the store's checked-out query refuses the other worktrees' before a
+//! lookup or start point, and every write repeats the check inside its
+//! transaction.
 
 use alloc::borrow::ToOwned;
 use alloc::vec::Vec;
@@ -106,11 +106,13 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     }
 
     /// Refuse a branch another worktree's HEAD names, reporting the store's
-    /// [`StorageError::BranchCheckedOut`]. The caller checks the opened
-    /// worktree first ([`AppError::CheckedOut`]); this runs before a start
-    /// point is resolved or a ref looked up, so the refusal keeps its
-    /// precedence. Every write repeats the check in its transaction.
-    async fn refuse_checked_out(&self, name: &Ref) -> Result<(), AppError> {
+    /// [`StorageError::BranchCheckedOut`]. The caller handles the opened
+    /// worktree's own HEAD first (a ref operation refuses it with
+    /// [`AppError::CheckedOut`]) and decides where this refusal ranks among
+    /// its other checks: a ref operation runs it before a start point is
+    /// resolved or a ref looked up, a switch once the branch is found.
+    /// Every write repeats the check in its transaction.
+    pub(crate) async fn refuse_checked_out(&self, name: &Ref) -> Result<(), AppError> {
         if self.store.meta().checked_out(name).await? {
             return Err(AppError::Storage(StorageError::BranchCheckedOut {
                 name: name.clone(),
@@ -189,7 +191,11 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     }
 
     /// The ref `name`, or [`AppError::NotFound`] as a `kind`.
-    async fn existing_ref(&self, name: &Ref, kind: Lookup) -> Result<CommitRef, AppError> {
+    pub(crate) async fn existing_ref(
+        &self,
+        name: &Ref,
+        kind: Lookup,
+    ) -> Result<CommitRef, AppError> {
         self.store
             .meta()
             .lookup_ref(name)

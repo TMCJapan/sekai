@@ -7,7 +7,8 @@
 //! backend additionally gets the convenience `open`/`init` entry points.
 //! Operations that touch a world hang off borrowed handles: [`WorldHandle`]
 //! for read-only work, [`WorldHandleMut`] for runs that write (commit,
-//! checkout, restore), so write exclusivity shows in the type.
+//! checkout, restore, switch, cache update), so write exclusivity shows in
+//! the type.
 //!
 //! Exclusion is per world, not per operation: blobs are append-only and
 //! metadata writes are transactional, so store operations never lock.
@@ -243,10 +244,11 @@ pub struct WorldHandle<'a, W, S: SekaiStore, T: ThreadRunner = Sequential, B: Cl
 
 /// Read-write handle to one world directory bound to an instance.
 ///
-/// Runs that write (`commit`, `checkout`) go through `&mut self`, and the
-/// handle borrows the instance mutably: while a write session is alive, no
-/// second handle for the same instance can exist, so store-scoped
-/// operations and other world writes cannot start.
+/// Runs that write (`commit`, `checkout`, `restore`, `switch`,
+/// `update_cache`) go through `&mut self`, and the handle borrows the
+/// instance mutably: while a write session is alive, no second handle for
+/// the same instance can exist, so store-scoped operations and other world
+/// writes cannot start.
 pub struct WorldHandleMut<'a, W, S: SekaiStore, T: ThreadRunner = Sequential, B: Clock = Zero> {
     pub(crate) instance: &'a mut SekaiInstance<S, T, B>,
     pub(crate) world: &'a mut W,
