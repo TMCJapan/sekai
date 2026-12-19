@@ -20,6 +20,7 @@ const pages = [
   "new-organization",
   "device",
   "organization",
+  "organization-followers",
   "repository",
   "repository-stargazers",
   "organization-settings",
@@ -68,6 +69,8 @@ function pageMeta(
       return dict.newOrg.meta;
     case "organization":
       return dict.organization.meta(organization);
+    case "organization-followers":
+      return dict.organizationFollowers.meta(organization);
     case "repository":
       return dict.repository.meta(organization, repository);
     case "repository-stargazers":
@@ -113,7 +116,11 @@ export function createI18n(): I18n {
     ) {
       return "organization-settings";
     }
-    if (name === "user-following" || name === "user-followers") {
+    if (
+      name === "user-following" ||
+      name === "user-followers" ||
+      name === "user-following-organizations"
+    ) {
       return "user-follows";
     }
     return name === "login" ||
@@ -122,6 +129,7 @@ export function createI18n(): I18n {
       name === "new-organization" ||
       name === "device" ||
       name === "organization" ||
+      name === "organization-followers" ||
       name === "repository" ||
       name === "repository-stargazers" ||
       name === "user"
