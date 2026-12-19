@@ -111,9 +111,7 @@ watch(requestedName, () => void load(), { immediate: true });
               {{ t.organizationFollowers.heading }}
             </h1>
             <p class="followers-summary">
-              <RouterLink
-                :to="{ name: 'organization', params: { org: name } }"
-              >
+              <RouterLink :to="{ name: 'organization', params: { org: name } }">
                 {{ name }}
               </RouterLink>
               <span aria-hidden="true">·</span>
@@ -124,10 +122,7 @@ watch(requestedName, () => void load(), { immediate: true });
           </div>
         </header>
 
-        <section
-          class="followers-panel"
-          aria-labelledby="followers-list-title"
-        >
+        <section class="followers-panel" aria-labelledby="followers-list-title">
           <div class="followers-panel-head">
             <h2 id="followers-list-title" class="followers-panel-title">
               {{ t.organizationFollowers.listTitle }}

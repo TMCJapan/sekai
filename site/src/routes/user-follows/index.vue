@@ -222,9 +222,7 @@ watch([requestedId, activeTab], () => void loadList(), { immediate: true });
               </span>
               <span v-else-if="isOrganizations">
                 {{
-                  t.user.followingOrganizationsCount(
-                    profile.followingOrganizationCount,
-                  )
+                  t.user.followingOrganizationsCount(profile.followingOrganizationCount)
                 }}
               </span>
               <span v-else>
@@ -261,9 +259,7 @@ watch([requestedId, activeTab], () => void loadList(), { immediate: true });
             }"
           >
             {{
-              t.user.followingOrganizationsCount(
-                profile.followingOrganizationCount,
-              )
+              t.user.followingOrganizationsCount(profile.followingOrganizationCount)
             }}
           </RouterLink>
         </nav>
