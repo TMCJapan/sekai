@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RouterLink, useRoute, useRouter } from "vue-router";
+import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
 import type { UserProfile } from "../../api-types";
 import { useAuth } from "../../auth";
+import { useFollowToggle } from "../../follow-toggle";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
 import { routeParam } from "../../route-params";
@@ -14,13 +15,16 @@ type PageState = "loading" | "ready" | "not-found" | "error";
 const { t, locale } = useI18n();
 const { user, ready } = useAuth();
 const route = useRoute();
-const router = useRouter();
 
 const requestedId = computed(() => routeParam(route.params.id));
 const profile = ref<UserProfile | null>(null);
 const state = ref<PageState>("loading");
-const followPending = ref(false);
-const followError = ref<string | null>(null);
+const {
+  pending: followPending,
+  error: followError,
+  toggle: toggleFollowState,
+  reset: resetFollow,
+} = useFollowToggle();
 
 let generation = 0;
 
@@ -47,50 +51,26 @@ const isSelf = computed(
 );
 
 async function toggleFollow(): Promise<void> {
-  if (followPending.value || !profile.value) {
+  const targetProfile = profile.value;
+  if (!targetProfile) {
     return;
   }
-  const current = generation;
-  const targetProfile = profile.value;
-  const returnPath = route.fullPath;
-  followPending.value = true;
-  followError.value = null;
-  try {
-    const next = await setUserFollow(
-      targetProfile.id,
-      !targetProfile.following,
-    );
-    if (current !== generation) {
-      return;
-    }
-    targetProfile.following = next.following;
-    targetProfile.followerCount = next.followerCount;
-    targetProfile.followingCount = next.followingCount;
-  } catch (error) {
-    if (current !== generation) {
-      return;
-    }
-    if (error instanceof ApiError && error.status === 401) {
-      void router.push({
-        name: "login",
-        query: { next: returnPath },
-      });
-      return;
-    }
-    followError.value = t.value.user.followError;
-  } finally {
-    if (current === generation) {
-      followPending.value = false;
-    }
-  }
+  await toggleFollowState({
+    request: () => setUserFollow(targetProfile.id, !targetProfile.following),
+    onSuccess: (next) => {
+      targetProfile.following = next.following;
+      targetProfile.followerCount = next.followerCount;
+      targetProfile.followingCount = next.followingCount;
+    },
+    errorMessage: () => t.value.user.followError,
+  });
 }
 
 async function load(): Promise<void> {
   const current = ++generation;
   const requested = requestedId.value;
   profile.value = null;
-  followPending.value = false;
-  followError.value = null;
+  resetFollow();
 
   if (!requested) {
     state.value = "not-found";

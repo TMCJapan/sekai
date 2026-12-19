@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RouterLink, useRoute, useRouter } from "vue-router";
+import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
 import type { OrganizationMember, RepositorySummary } from "../../api-types";
 import { useAuth } from "../../auth";
+import { useFollowToggle } from "../../follow-toggle";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
 import {
@@ -19,7 +20,6 @@ type PageState = "loading" | "ready" | "not-found" | "error";
 const { t } = useI18n();
 const { user, ready } = useAuth();
 const route = useRoute();
-const router = useRouter();
 
 const requestedName = computed(() => routeParam(route.params.org));
 const name = ref("");
@@ -29,45 +29,29 @@ const repositories = ref<RepositorySummary[]>([]);
 const members = ref<OrganizationMember[]>([]);
 const followerCount = ref(0);
 const following = ref(false);
-const followPending = ref(false);
-const followError = ref<string | null>(null);
+const {
+  pending: followPending,
+  error: followError,
+  toggle: toggleFollowState,
+  reset: resetFollow,
+} = useFollowToggle();
 
 let generation = 0;
 
 const initial = computed(() => initialOf(name.value));
 
 async function toggleFollow(): Promise<void> {
-  if (followPending.value || state.value !== "ready") {
+  if (state.value !== "ready") {
     return;
   }
-  const current = generation;
-  const returnPath = route.fullPath;
-  followPending.value = true;
-  followError.value = null;
-  try {
-    const next = await setOrganizationFollow(name.value, !following.value);
-    if (current !== generation) {
-      return;
-    }
-    following.value = next.following;
-    followerCount.value = next.followerCount;
-  } catch (error) {
-    if (current !== generation) {
-      return;
-    }
-    if (error instanceof ApiError && error.status === 401) {
-      void router.push({
-        name: "login",
-        query: { next: returnPath },
-      });
-      return;
-    }
-    followError.value = t.value.organization.followError;
-  } finally {
-    if (current === generation) {
-      followPending.value = false;
-    }
-  }
+  await toggleFollowState({
+    request: () => setOrganizationFollow(name.value, !following.value),
+    onSuccess: (next) => {
+      following.value = next.following;
+      followerCount.value = next.followerCount;
+    },
+    errorMessage: () => t.value.organization.followError,
+  });
 }
 
 async function load(): Promise<void> {
@@ -79,8 +63,7 @@ async function load(): Promise<void> {
   members.value = [];
   followerCount.value = 0;
   following.value = false;
-  followPending.value = false;
-  followError.value = null;
+  resetFollow();
 
   if (!requested) {
     state.value = "not-found";
