@@ -41,6 +41,15 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
         Ok(remote)
     }
 
+    /// The remote registered under `name`, or `None` when absent.
+    pub async fn lookup_remote(&self, name: &RemoteName) -> Result<Option<Remote>, AppError> {
+        self.store
+            .meta()
+            .lookup_remote(name)
+            .await
+            .map_err(AppError::Storage)
+    }
+
     /// Every remote in name order.
     pub async fn list_remotes(&self) -> Result<Vec<Remote>, AppError> {
         let mut remotes = Vec::new();

@@ -19,6 +19,28 @@ pub trait BlobStore {
     /// Check whether a blob already exists.
     fn contains(&self, hash: &ChunkHash) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
+    /// Check whether each blob in `hashes` already exists, returning one
+    /// flag per hash in input order.
+    ///
+    /// The batch form of [`contains`](BlobStore::contains): backends that pay
+    /// a fixed cost per call override it to amortize the probes. The default
+    /// loops `contains`.
+    fn contains_batch(
+        &self,
+        hashes: &[ChunkHash],
+    ) -> impl Future<Output = Result<Vec<bool>, Self::Error>> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            let mut present = Vec::with_capacity(hashes.len());
+            for hash in hashes {
+                present.push(self.contains(hash).await?);
+            }
+            Ok(present)
+        }
+    }
+
     /// Store `payload` under `hash`. Returns `true` when newly inserted.
     ///
     /// Each write must be atomic: a reader sees the whole payload or no

@@ -4,7 +4,7 @@ use crate::style::ColorChoice;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use sekai_app::{
-    Area, ChunkCoord, Dimension, Rect, Ref, RefKind, RefName, RegionKind, RemoteName, Revision,
+    Area, ChunkCoord, Dimension, FetchRefspec, Rect, RefName, RegionKind, RemoteName, Revision,
     RevisionRange, Scope, ScopeName,
 };
 use sekai_storage_local::config::ConfigKey;
@@ -800,92 +800,14 @@ pub struct FetchArgs {
     #[arg(long)]
     pub dry_run: bool,
     /// Suppress per-ref output.
-    #[arg(short = 'q', long, conflicts_with_all = ["verbose", "progress", "json"])]
+    #[arg(short = 'q', long, conflicts_with_all = ["verbose", "json"])]
     pub quiet: bool,
     /// Show one line per ref fetched or pruned.
     #[arg(short = 'v', long)]
     pub verbose: bool,
-    /// Show a progress bar on stderr. Refused with `--json`, and silent
-    /// without a stderr TTY.
-    #[arg(long, conflicts_with = "json")]
-    pub progress: bool,
     /// Emit output as JSON instead of human text. See docs/json.md.
     #[arg(long)]
     pub json: bool,
-}
-
-/// One `fetch` refspec: `[+]<source>[:<destination>]`.
-///
-/// The source is a ref name, short or qualified (`main`, `refs/heads/main`,
-/// `origin/main`). A destination must be a qualified remote-tracking ref
-/// under `refs/remotes/` (`refs/remotes/<remote>/<name>`): `fetch` never
-/// moves local branches or tags. Git's glob patterns, negative refspecs,
-/// and object-ID sources are not adopted; `+` forces the destination update
-/// even when it would not fast-forward.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FetchRefspec {
-    text: String,
-    source: RefName,
-    destination: Option<Ref>,
-    force: bool,
-}
-
-impl FetchRefspec {
-    /// The refspec as written.
-    pub fn as_str(&self) -> &str {
-        &self.text
-    }
-
-    /// Remote-side ref to fetch.
-    pub const fn source(&self) -> &RefName {
-        &self.source
-    }
-
-    /// Remote-tracking ref to update, when the refspec names one.
-    pub const fn destination(&self) -> Option<&Ref> {
-        self.destination.as_ref()
-    }
-
-    /// Whether a leading `+` forces a non-fast-forward update.
-    pub const fn force(&self) -> bool {
-        self.force
-    }
-}
-
-impl std::str::FromStr for FetchRefspec {
-    type Err = String;
-
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let (force, rest) = raw
-            .strip_prefix('+')
-            .map_or((false, raw), |rest| (true, rest));
-        let (source, destination) = match rest.split_once(':') {
-            Some((source, destination)) => (source, Some(destination)),
-            None => (rest, None),
-        };
-        let source = RefName::parse(source)
-            .map_err(|err| format!("invalid refspec {raw:?} source: {err}"))?;
-        let destination = destination
-            .map(|destination| {
-                let parsed = Ref::from_full(destination)
-                    .map_err(|err| format!("invalid refspec {raw:?} destination: {err}"))?;
-                if parsed.kind == RefKind::Remote {
-                    Ok(parsed)
-                } else {
-                    Err(format!(
-                        "invalid refspec {raw:?} destination: must be a remote-tracking ref \
-                         under refs/remotes/"
-                    ))
-                }
-            })
-            .transpose()?;
-        Ok(Self {
-            text: raw.to_owned(),
-            source,
-            destination,
-            force,
-        })
-    }
 }
 
 /// Remote sign-in operations.
