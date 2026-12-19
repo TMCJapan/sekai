@@ -191,6 +191,13 @@ impl MemMeta {
         self.commits.retain(|commit| commit.id != id);
     }
 
+    /// Insert a commit record with an arbitrary ID, for tests that need
+    /// particular hash prefixes.
+    #[cfg(test)]
+    pub(crate) fn insert_commit_with_id(&mut self, id: CommitId) {
+        self.insert_commit(id, 0, Vec::new(), RootHash::new([0; 32]));
+    }
+
     /// [`MetaStore::rename_ref`], mirroring the backend's order of checks.
     fn rename(&mut self, old: &Ref, new: &Ref, force: bool) -> Result<Option<CommitId>, MemError> {
         let commit = self.refs.get(old).map(|record| record.commit);

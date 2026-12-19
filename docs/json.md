@@ -61,6 +61,13 @@ first, then `Caused by:` lines), JSON-escaped.
 
 ## Compatibility
 
+Change (ADR-0054): revisions accept an abbreviated commit ID (4-63 hex
+digits) that uniquely matches a stored commit, case-insensitively. A ref
+of the same spelling takes precedence. An ambiguous prefix is a runtime
+error envelope (`short object ID <prefix> is ambiguous: <candidates>`),
+and a prefix matching nothing is `unknown commit: <prefix>`. Existing
+payload shapes are unchanged.
+
 Change: `log` takes a range, `log <a>..<b>`: the commits `b`'s history
 holds and `a`'s does not, in the same order and shape as `log <b>`. An
 omitted side is HEAD (`main..`, `..dev`). A range with more than one

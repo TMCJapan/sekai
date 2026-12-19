@@ -5,8 +5,10 @@
 //! decided against a store at run time.
 //!
 //! Ref names hold only ASCII alphanumerics, `.`, `_`, `-`, and `/`, and
-//! are never spelled like a commit ID, so `@`, `~`, and a 64-digit hex
-//! spelling always belong to the revision syntax.
+//! are never spelled like a full commit ID, so `@`, `~`, and a 64-digit
+//! hex spelling always belong to the revision syntax. A 4-63 digit hex
+//! spelling is a short commit ID unless a ref shadows it at resolution
+//! time, as in Git.
 
 use alloc::string::String;
 use core::{fmt, str::FromStr};
@@ -31,9 +33,13 @@ pub enum RevisionBase {
     Head,
     /// A 64-digit hex commit ID.
     Commit(CommitId),
+    /// A 4-63 digit hex prefix of a commit ID, as Git's minimum
+    /// abbreviation is 4 digits. A ref of the same spelling takes
+    /// precedence when resolved.
+    ShortCommit(String),
     /// A tag, branch, or remote-tracking ref name, short or qualified
-    /// (`tags/v1`, `refs/heads/main`). [`RefName`] refuses
-    /// commit-ID spellings, so a name never doubles as a commit ID.
+    /// (`tags/v1`, `refs/heads/main`). [`RefName`] refuses full
+    /// commit-ID spellings, so a name never doubles as a full commit ID.
     Name(RefName),
 }
 
@@ -158,9 +164,18 @@ fn parse_base(base: &str) -> Result<RevisionBase, RevisionError> {
     if let Ok(id) = base.parse::<CommitId>() {
         return Ok(RevisionBase::Commit(id));
     }
+    if is_short_commit(base) {
+        return Ok(RevisionBase::ShortCommit(String::from(base)));
+    }
     RefName::parse(base)
         .map(RevisionBase::Name)
         .map_err(RevisionError::Name)
+}
+
+/// Whether `base` spells an abbreviated commit ID: 4-63 hex digits,
+/// matching Git's minimum abbreviation length.
+fn is_short_commit(base: &str) -> bool {
+    (4..64).contains(&base.len()) && base.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Parse what follows the `~`; `~` alone is `~1`.
@@ -223,6 +238,20 @@ mod tests {
         let hex = "a".repeat(64);
         let id = CommitId::from_hex(hex.as_bytes()).unwrap();
         assert_eq!(parsed(&hex), (RevisionBase::Commit(id), 0));
+        assert_eq!(
+            parsed("dead"),
+            (RevisionBase::ShortCommit(String::from("dead")), 0)
+        );
+        assert_eq!(
+            parsed("DEADBEEF~2"),
+            (RevisionBase::ShortCommit(String::from("DEADBEEF")), 2)
+        );
+        // Three hex digits are below Git's minimum abbreviation.
+        assert_eq!(parsed("abc"), (RevisionBase::Name(name("abc")), 0));
+        assert_eq!(
+            parsed("a".repeat(63).as_str()),
+            (RevisionBase::ShortCommit("a".repeat(63)), 0)
+        );
     }
 
     #[test]

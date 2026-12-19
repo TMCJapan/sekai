@@ -269,6 +269,18 @@ pub enum ResolveError<M> {
         /// Requested commit ID.
         id: CommitId,
     },
+    /// No commit matches this abbreviated hex prefix.
+    UnknownCommitPrefix {
+        /// Requested prefix.
+        prefix: String,
+    },
+    /// More than one commit matches this abbreviated hex prefix.
+    AmbiguousCommit {
+        /// Requested prefix.
+        prefix: String,
+        /// Matching commits, in local record order.
+        candidates: Vec<CommitId>,
+    },
     /// No ref with this name exists.
     UnknownRef {
         /// Requested ref name.
@@ -307,6 +319,16 @@ impl<M: fmt::Debug> fmt::Display for ResolveError<M> {
         match self {
             Self::Meta(_) => write!(f, "commit metadata failed"),
             Self::UnknownCommit { id } => write!(f, "unknown commit: {id}"),
+            Self::UnknownCommitPrefix { prefix } => write!(f, "unknown commit: {prefix}"),
+            Self::AmbiguousCommit { prefix, candidates } => {
+                write!(f, "short object ID {prefix} is ambiguous:")?;
+                let mut separator = " ";
+                for candidate in candidates {
+                    write!(f, "{separator}{candidate}")?;
+                    separator = ", ";
+                }
+                Ok(())
+            }
             Self::UnknownRef { name } => write!(f, "unknown ref: {name}"),
             Self::AmbiguousRef { name, refs } => {
                 write!(f, "refname '{name}' is ambiguous:")?;
@@ -328,11 +350,15 @@ impl<M: fmt::Debug> fmt::Display for ResolveError<M> {
 
 /// Resolve `revision` to a commit.
 ///
-/// `HEAD` is the commit of the opened worktree's HEAD. A commit ID must
-/// name a recorded commit, and a name is looked up as Git's gitrevisions
-/// rules do: as a full refname (`refs/tags/v1`), under `refs/`
-/// (`heads/main`), then as a tag, a branch, and a remote-tracking ref
-/// (`origin/main`). A name more than one of them matches is an
+/// `HEAD` is the commit of the opened worktree's HEAD. A full commit ID
+/// must name a recorded commit. A short commit ID is resolved as Git does:
+/// refs spelled with the same hex digits take precedence, then a prefix
+/// that matches exactly one stored commit resolves to it, and a prefix
+/// matching several commits is an `AmbiguousCommit`; fewer than 4 hex
+/// digits are never a short commit ID. A name is looked up as Git's
+/// gitrevisions rules do: as a full refname (`refs/tags/v1`), under
+/// `refs/` (`heads/main`), then as a tag, a branch, and a remote-tracking
+/// ref (`origin/main`). A name more than one of them matches is an
 /// `AmbiguousRef`; Git warns and takes the first (deviation), but a
 /// backup tool does not guess which snapshot is meant. An unborn branch
 /// has no ref and is unknown. A `~<n>` step then follows the parent `n`
@@ -344,6 +370,7 @@ pub async fn resolve_revision<M: MetaStore>(
     let mut commit = match revision.base() {
         RevisionBase::Head => head_commit(meta).await?,
         RevisionBase::Commit(id) => known_commit(meta, *id).await?,
+        RevisionBase::ShortCommit(prefix) => short_commit(meta, prefix).await?,
         RevisionBase::Name(name) => named_commit(meta, name.clone()).await?,
     };
     for _ in 0..revision.ancestor() {
@@ -374,6 +401,41 @@ async fn known_commit<M: MetaStore>(
         .map_err(ResolveError::Meta)?
         .map(|commit| commit.id)
         .ok_or(ResolveError::UnknownCommit { id })
+}
+
+/// Resolve an abbreviated commit ID. A ref spelled with the same digits
+/// shadows the prefix, matching Git's resolution order (Git also warns
+/// about the ambiguity; sekai resolves the ref silently).
+async fn short_commit<M: MetaStore>(
+    meta: &M,
+    prefix: &str,
+) -> Result<CommitId, ResolveError<M::Error>> {
+    if let Ok(name) = RefName::parse(prefix) {
+        match named_commit(meta, name).await {
+            Ok(commit) => return Ok(commit),
+            Err(ResolveError::UnknownRef { .. }) => {}
+            Err(other) => return Err(other),
+        }
+    }
+    let mut candidates = Vec::new();
+    meta.visit_commits(|commit| {
+        if commit.id.has_hex_prefix(prefix.as_bytes()) {
+            candidates.push(commit.id);
+        }
+        true
+    })
+    .await
+    .map_err(ResolveError::Meta)?;
+    match candidates.as_slice() {
+        [] => Err(ResolveError::UnknownCommitPrefix {
+            prefix: String::from(prefix),
+        }),
+        [id] => Ok(*id),
+        _ => Err(ResolveError::AmbiguousCommit {
+            prefix: String::from(prefix),
+            candidates,
+        }),
+    }
 }
 
 async fn named_commit<M: MetaStore>(
@@ -477,6 +539,91 @@ mod tests {
                 &meta,
                 &revision(&alloc::format!("{middle_hex}~"))
             )),
+            Ok(root)
+        );
+    }
+
+    #[test]
+    fn short_commit_ids_resolve_by_unique_prefix() {
+        let (meta, [root, middle, tip]) = linear_history();
+        for (text, commit) in [
+            (String::from(&middle.hex_string()[..7]), middle),
+            (middle.hex_string()[..7].to_ascii_uppercase(), middle),
+            (alloc::format!("{}~", &middle.hex_string()[..7]), root),
+            (String::from(&tip.hex_string()[..12]), tip),
+        ] {
+            assert_eq!(
+                block_on(resolve_revision(&meta, &revision(&text))),
+                Ok(commit),
+                "{text}"
+            );
+        }
+        let empty = MemMeta::default();
+        assert_eq!(
+            block_on(resolve_revision(&empty, &revision("ffff"))),
+            Err(ResolveError::UnknownCommitPrefix {
+                prefix: String::from("ffff")
+            })
+        );
+        // Below Git's minimum abbreviation length, hex digits are only a
+        // ref name.
+        let too_short = &root.hex_string()[..3];
+        assert!(matches!(
+            block_on(resolve_revision(&meta, &revision(too_short))),
+            Err(ResolveError::UnknownRef { .. })
+        ));
+    }
+
+    #[test]
+    fn an_ambiguous_short_commit_id_lists_candidates() {
+        let mut meta = MemMeta::default();
+        let mut first = [0u8; 32];
+        first[..4].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        let mut second = first;
+        second[3] = 0x79;
+        let (first, second) = (CommitId(first), CommitId(second));
+        meta.insert_commit_with_id(first);
+        meta.insert_commit_with_id(second);
+
+        let err = block_on(resolve_revision(&meta, &revision("1234"))).unwrap_err();
+        assert_eq!(
+            err,
+            ResolveError::AmbiguousCommit {
+                prefix: String::from("1234"),
+                candidates: alloc::vec![first, second],
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            alloc::format!("short object ID 1234 is ambiguous: {first}, {second}")
+        );
+        assert!(matches!(
+            block_on(resolve_revision(&meta, &revision("1234567"))),
+            Err(ResolveError::AmbiguousCommit { .. })
+        ));
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision("12345678"))),
+            Ok(first)
+        );
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision("12345679"))),
+            Ok(second)
+        );
+    }
+
+    #[test]
+    fn a_ref_shadows_a_short_commit_id_of_the_same_spelling() {
+        let (mut meta, [root, _middle, tip]) = linear_history();
+        let short = String::from(&root.hex_string()[..7]);
+        let name = RefName::parse(&short).unwrap();
+        block_on(meta.create_ref(&Ref::branch(name), tip)).unwrap();
+
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision(&short))),
+            Ok(tip)
+        );
+        assert_eq!(
+            block_on(resolve_revision(&meta, &revision(&root.hex_string()))),
             Ok(root)
         );
     }

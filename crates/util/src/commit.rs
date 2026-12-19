@@ -34,6 +34,13 @@ impl CommitId {
     pub fn from_hex(input: &[u8]) -> Result<Self, HexError> {
         hex32_from(input).map(Self)
     }
+
+    /// Whether this ID's hexadecimal form starts with `prefix`, ignoring
+    /// ASCII case in `prefix`. An empty prefix matches every ID.
+    pub fn has_hex_prefix(self, prefix: &[u8]) -> bool {
+        let raw = self.hex_into();
+        prefix.len() <= raw.len() && raw[..prefix.len()].eq_ignore_ascii_case(prefix)
+    }
 }
 
 impl fmt::Display for CommitId {
@@ -117,5 +124,15 @@ mod tests {
         assert_eq!(CommitId::from_str(&hex), Ok(id));
         assert_eq!(id.to_string(), hex);
         assert_eq!(CommitId::from_hex(b"abc"), Err(HexError::BadHexLength(3)));
+    }
+
+    #[test]
+    fn hex_prefix_matches_ignore_ascii_case() {
+        let id = CommitId([0xAB; 32]);
+        assert!(id.has_hex_prefix(b""));
+        assert!(id.has_hex_prefix(b"abab"));
+        assert!(id.has_hex_prefix(b"ABAB"));
+        assert!(!id.has_hex_prefix(b"ac"));
+        assert!(!id.has_hex_prefix(&[b'a'; 65]));
     }
 }
