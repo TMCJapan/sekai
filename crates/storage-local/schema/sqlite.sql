@@ -3,17 +3,17 @@
 -- between levels: the edges live inside the blobs. Nodes are append-only
 -- and shared by hash. A node's entries name only the next level down.
 CREATE TABLE root_tree(
-    hash BLOB NOT NULL PRIMARY KEY,
+    hash BLOB NOT NULL PRIMARY KEY CHECK (length(hash) = 32),
     node BLOB NOT NULL
 );
 
 CREATE TABLE dim_tree(
-    hash BLOB NOT NULL PRIMARY KEY,
+    hash BLOB NOT NULL PRIMARY KEY CHECK (length(hash) = 32),
     node BLOB NOT NULL
 );
 
 CREATE TABLE region_tree(
-    hash BLOB NOT NULL PRIMARY KEY,
+    hash BLOB NOT NULL PRIMARY KEY CHECK (length(hash) = 32),
     node BLOB NOT NULL
 );
 
@@ -24,9 +24,10 @@ CREATE TABLE region_tree(
 -- anchors the commit to one complete snapshot tree.
 CREATE TABLE commits(
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    id BLOB NOT NULL UNIQUE,
+    id BLOB NOT NULL UNIQUE CHECK (length(id) = 32),
     created_at_ms INTEGER NOT NULL,
     root_hash BLOB NOT NULL REFERENCES root_tree(hash)
+        CHECK (length(root_hash) = 32)
 );
 
 -- History graph: which commits a commit continues. The root of a
@@ -35,8 +36,10 @@ CREATE TABLE commits(
 -- `parent_id` has no cascade on purpose: deleting a commit that
 -- children still point at fails loudly, keeping the graph consistent.
 CREATE TABLE commit_parents(
-    child_id BLOB NOT NULL REFERENCES commits(id) ON DELETE CASCADE,
-    parent_id BLOB NOT NULL REFERENCES commits(id),
+    child_id BLOB NOT NULL REFERENCES commits(id) ON DELETE CASCADE
+        CHECK (length(child_id) = 32),
+    parent_id BLOB NOT NULL REFERENCES commits(id)
+        CHECK (length(parent_id) = 32),
     PRIMARY KEY(child_id, parent_id)
 );
 
@@ -54,6 +57,7 @@ CREATE TABLE refs(
         CHECK (name GLOB 'refs/heads/?*' OR name GLOB 'refs/tags/?*'
             OR name GLOB 'refs/remotes/?*'),
     commit_id BLOB NOT NULL REFERENCES commits(id)
+        CHECK (length(commit_id) = 32)
 );
 
 -- The worktrees a store backs up. The store's own (main) worktree,
@@ -69,7 +73,8 @@ CREATE TABLE refs(
 CREATE TABLE worktrees(
     path TEXT NULL COLLATE BINARY UNIQUE,
     head_ref TEXT NULL CHECK (head_ref GLOB 'refs/heads/?*'),
-    head_commit BLOB NULL REFERENCES commits(id),
+    head_commit BLOB NULL REFERENCES commits(id)
+        CHECK (head_commit IS NULL OR length(head_commit) = 32),
     CHECK ((head_ref IS NULL) != (head_commit IS NULL))
 );
 
@@ -128,6 +133,6 @@ CREATE INDEX idx_scope_areas_scope
 -- a miss is normal, and wiping these rows costs performance only. The cache
 -- lives in the metadata database but is never part of the source of truth.
 CREATE TABLE region_cache(
-    region_hash BLOB NOT NULL PRIMARY KEY,
-    mca_hash BLOB NOT NULL
+    region_hash BLOB NOT NULL PRIMARY KEY CHECK (length(region_hash) = 32),
+    mca_hash BLOB NOT NULL CHECK (length(mca_hash) = 32)
 );

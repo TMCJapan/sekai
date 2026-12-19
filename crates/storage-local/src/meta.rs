@@ -1864,6 +1864,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_schema_refuses_non_32_byte_hashes() {
+        let mut meta = memory_meta().await;
+        let first = meta.create_commit(1_000, &[]).await.unwrap();
+        let second = meta.create_commit(2_000, &[first]).await.unwrap();
+        let root = meta.lookup_commit(first).await.unwrap().unwrap().root;
+        let short = vec![0u8; 31];
+        let fresh = [0xA5u8; 32];
+
+        for query in [
+            "INSERT INTO root_tree (hash, node) VALUES (?, ?)",
+            "INSERT INTO dim_tree (hash, node) VALUES (?, ?)",
+            "INSERT INTO region_tree (hash, node) VALUES (?, ?)",
+        ] {
+            let err = sqlx::query(query)
+                .bind(&short)
+                .bind(Vec::<u8>::new())
+                .execute(&meta.pool)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("CHECK"), "{query}: {err}");
+        }
+
+        for (id, root_hash) in [
+            (short.as_slice(), &root.as_bytes()[..]),
+            (&fresh[..], short.as_slice()),
+        ] {
+            let err =
+                sqlx::query("INSERT INTO commits (id, created_at_ms, root_hash) VALUES (?, 0, ?)")
+                    .bind(id)
+                    .bind(root_hash)
+                    .execute(&meta.pool)
+                    .await
+                    .unwrap_err();
+            assert!(err.to_string().contains("CHECK"), "{err}");
+        }
+
+        for (child, parent) in [
+            (short.clone(), commit_param(first)),
+            (commit_param(second), short.clone()),
+        ] {
+            let err = sqlx::query("INSERT INTO commit_parents (child_id, parent_id) VALUES (?, ?)")
+                .bind(child)
+                .bind(parent)
+                .execute(&meta.pool)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("CHECK"), "{err}");
+        }
+
+        let err = sqlx::query("INSERT INTO refs (name, commit_id) VALUES (?, ?)")
+            .bind("refs/heads/short")
+            .bind(&short)
+            .execute(&meta.pool)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("CHECK"), "{err}");
+
+        let err =
+            sqlx::query("INSERT INTO worktrees (path, head_ref, head_commit) VALUES (?, NULL, ?)")
+                .bind("/worlds/short")
+                .bind(&short)
+                .execute(&meta.pool)
+                .await
+                .unwrap_err();
+        assert!(err.to_string().contains("CHECK"), "{err}");
+
+        for (region, mca) in [
+            (short.as_slice(), &fresh[..]),
+            (&fresh[..], short.as_slice()),
+        ] {
+            let err = sqlx::query("INSERT INTO region_cache (region_hash, mca_hash) VALUES (?, ?)")
+                .bind(region)
+                .bind(mca)
+                .execute(&meta.pool)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("CHECK"), "{err}");
+        }
+    }
+
+    #[tokio::test]
     async fn no_worktree_head_names_a_tag() {
         let meta = memory_meta().await;
         let err = sqlx::query("UPDATE worktrees SET head_ref = 'refs/tags/main'")
