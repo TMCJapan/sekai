@@ -312,6 +312,26 @@ export interface Dictionary {
       createRepository: string;
       memberCount: (count: number) => string;
       manageNote: string;
+      avatar: {
+        label: string;
+        hint: string;
+        choose: string;
+        uploading: string;
+        remove: string;
+        removing: string;
+        saved: string;
+        removed: string;
+        errors: {
+          required: string;
+          tooLarge: string;
+          unsupported: string;
+          invalid: string;
+          notMember: string;
+          unauthorized: string;
+          storage: string;
+          unknown: string;
+        };
+      };
     };
     members: {
       title: string;

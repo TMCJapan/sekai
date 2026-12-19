@@ -5,7 +5,9 @@
 //! 16-byte BLOB; the unique name is the wire-facing identifier. Creating an
 //! organization also records the signed-in creator as a member, so the
 //! repository form can offer exactly the organizations the user belongs to
-//! and members can manage membership from the settings page.
+//! and members can manage membership from the settings page. Members can
+//! also upload, replace, or remove the organization's avatar; the image is
+//! stored as a BLOB in D1 and capped at 2 MiB.
 
 use sekai_util::RepoName;
 use serde::{Deserialize, Serialize};
@@ -41,9 +43,47 @@ JOIN organization_members m ON m.organization_id = o.id
 WHERE m.user_id = ?1
 ORDER BY o.name";
 
-/// Resolve one organization by its public name. The detail response reuses
-/// [`OrganizationRow`], so the query selects the same shape.
+/// Resolve one organization by its public name. Used for existence checks
+/// that do not need the detail payload.
 const SELECT_ORGANIZATION: &str = "SELECT name FROM organizations WHERE name = ?1";
+
+/// Public organization detail plus the avatar's cache-busting version. The
+/// left join keeps an organization without an avatar a valid row with a
+/// NULL version; the 2 MiB image bytes are never selected here.
+const SELECT_ORGANIZATION_DETAIL: &str = "\
+SELECT o.name, a.version
+FROM organizations o
+LEFT JOIN organization_avatars a ON a.organization_id = o.id
+WHERE o.name = ?1";
+
+/// The public avatar image row, addressed by the organization's wire name.
+const SELECT_ORGANIZATION_AVATAR: &str = "\
+SELECT a.content_type, a.data, a.version
+FROM organization_avatars a
+JOIN organizations o ON o.id = a.organization_id
+WHERE o.name = ?1";
+
+/// Store a new avatar or replace the existing one. The version is a fresh
+/// UUID v7 per upload, so even deleting and re-uploading never reuses a URL.
+const UPSERT_ORGANIZATION_AVATAR: &str = "\
+INSERT INTO organization_avatars (organization_id, content_type, data, version)
+VALUES (?1, ?2, ?3, ?4)
+ON CONFLICT (organization_id) DO UPDATE SET
+    content_type = excluded.content_type,
+    data = excluded.data,
+    version = excluded.version";
+
+const DELETE_ORGANIZATION_AVATAR: &str = "\
+DELETE FROM organization_avatars
+WHERE organization_id = ?1";
+
+/// Maximum accepted organization avatar size in bytes (2 MiB). Mirrored by
+/// the `organization_avatars` CHECK constraint and the site's file picker.
+const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+
+/// Raster image types accepted for organization avatars. SVG is excluded so
+/// a stored avatar can never carry active content.
+const AVATAR_CONTENT_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 /// Public member profiles of one organization. The account id is the public
 /// profile address (`/users/<id>`); provider details stay private.
@@ -149,6 +189,32 @@ struct OrganizationRecord {
 #[derive(Deserialize, Serialize)]
 struct OrganizationRow {
     name: String,
+}
+
+/// `GET /v1/organizations/:name` and the avatar write responses. The avatar
+/// URL carries a version query token when an avatar is stored.
+#[derive(Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct OrganizationDetail {
+    name: String,
+    avatar_url: Option<String>,
+}
+
+/// The detail query row. `version` stays raw bytes through D1 decoding; the
+/// handler turns a 16-byte value into the URL token.
+#[derive(Deserialize)]
+struct OrganizationDetailRow {
+    name: String,
+    version: Option<Vec<u8>>,
+}
+
+/// One stored organization avatar, as read by the public image endpoint.
+#[derive(Deserialize)]
+struct OrganizationAvatarRow {
+    content_type: String,
+    data: Vec<u8>,
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    version: Uuid,
 }
 
 /// The UUID a conditional insert reports through `RETURNING id`.
@@ -264,7 +330,7 @@ async fn list_organizations(
 /// `GET /v1/organizations/:name`: public organization detail. A missing name
 /// answers 404 so the site can tell an unknown organization from one that has
 /// no repositories or members yet.
-pub async fn detail(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+pub async fn detail(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
     let db = match ctx.d1(DB_BINDING) {
         Ok(db) => db,
         Err(err) => return storage_error(err).respond(500),
@@ -273,11 +339,187 @@ pub async fn detail(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Resp
         return organization_not_found("").respond(404);
     };
     console_log!("GET /v1/organizations/{name}");
-    match find_organization(&db, &name).await {
-        Ok(Some(organization)) => Response::from_json(&organization),
+    match find_organization_detail(&db, &name).await {
+        Ok(Some(row)) => {
+            let origin = request_origin(&request)?;
+            Response::from_json(&organization_detail(row, &origin))
+        }
         Ok(None) => organization_not_found(&name).respond(404),
         Err(err) => err.respond(500),
     }
+}
+
+/// `GET /v1/organizations/:name/avatar`: the public avatar image. The stored
+/// content type is echoed back and the response is marked immutable because
+/// detail URLs carry a per-upload version token. A missing organization and
+/// an organization without an avatar answer different 404 codes.
+pub async fn avatar(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    console_log!("GET /v1/organizations/{name}/avatar");
+    match find_organization(&db, &name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return organization_not_found(&name).respond(404),
+        Err(err) => return err.respond(500),
+    }
+    match find_organization_avatar(&db, &name).await {
+        Ok(Some(avatar)) => {
+            let mut response = Response::from_bytes(avatar.data)?;
+            let headers = response.headers_mut();
+            headers.set("content-type", &avatar.content_type)?;
+            headers.set("cache-control", "public, max-age=31536000, immutable")?;
+            headers.set("etag", &format!("\"{}\"", avatar.version))?;
+            headers.set("x-content-type-options", "nosniff")?;
+            Ok(response)
+        }
+        Ok(None) => avatar_not_found(&name).respond(404),
+        Err(err) => err.respond(500),
+    }
+}
+
+/// `POST /v1/organizations/:name/avatar`: upload or replace the avatar.
+/// Any member may change it. The body is the raw image blob, capped at
+/// [`MAX_AVATAR_BYTES`], with its media type in `Content-Type`.
+pub async fn update_avatar(
+    mut request: Request,
+    ctx: RouteContext<AllowedOrigin>,
+) -> Result<Response> {
+    if !origin::csrf_allows(&request, &ctx.data)? {
+        return ApiError::invalid_origin().respond(403);
+    }
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(user_id) = auth::current_user_id(&request, &ctx.env, &db).await? else {
+        return unauthorized().respond(401);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    let organization_id = match member_access(&db, &name, &user_id).await {
+        Ok(MemberAccess::Member(id)) => id,
+        Ok(MemberAccess::NotMember) => return not_organization_member(&name).respond(403),
+        Ok(MemberAccess::Missing) => return organization_not_found(&name).respond(404),
+        Err(err) => return err.respond(500),
+    };
+    let Some(content_type) = request
+        .headers()
+        .get("content-type")?
+        .as_deref()
+        .and_then(normalize_avatar_content_type)
+    else {
+        return unsupported_avatar_type().respond(415);
+    };
+    if let Some(length) = request.headers().get("content-length")?
+        && length
+            .trim()
+            .parse::<usize>()
+            .is_ok_and(|length| length > MAX_AVATAR_BYTES)
+    {
+        return avatar_too_large().respond(413);
+    }
+    let bytes = match request.bytes().await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return ApiError {
+                code: "bad_request",
+                message: format!("could not read the avatar image: {err}"),
+            }
+            .respond(400);
+        }
+    };
+    if bytes.is_empty() {
+        return invalid_avatar("the avatar image is empty").respond(422);
+    }
+    if bytes.len() > MAX_AVATAR_BYTES {
+        return avatar_too_large().respond(413);
+    }
+    console_log!(
+        "POST /v1/organizations/{name}/avatar: user={user_id} content_type={content_type} bytes={}",
+        bytes.len()
+    );
+
+    let version = Uuid::now_v7();
+    if let Err(err) =
+        save_organization_avatar(&db, &organization_id, content_type, &bytes, &version).await
+    {
+        return err.respond(500);
+    }
+    let origin = request_origin(&request)?;
+    let detail = OrganizationDetail {
+        avatar_url: Some(organization_avatar_url(&origin, &name, version)),
+        name,
+    };
+    Response::from_json(&detail)
+}
+
+/// `DELETE /v1/organizations/:name/avatar`: remove the avatar. Any member
+/// may do this; removing an absent avatar is a successful no-op.
+pub async fn delete_avatar(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    if !origin::csrf_allows(&request, &ctx.data)? {
+        return ApiError::invalid_origin().respond(403);
+    }
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(user_id) = auth::current_user_id(&request, &ctx.env, &db).await? else {
+        return unauthorized().respond(401);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    let organization_id = match member_access(&db, &name, &user_id).await {
+        Ok(MemberAccess::Member(id)) => id,
+        Ok(MemberAccess::NotMember) => return not_organization_member(&name).respond(403),
+        Ok(MemberAccess::Missing) => return organization_not_found(&name).respond(404),
+        Err(err) => return err.respond(500),
+    };
+    console_log!("DELETE /v1/organizations/{name}/avatar: user={user_id}");
+    if let Err(err) = clear_organization_avatar(&db, &organization_id).await {
+        return err.respond(500);
+    }
+    Response::from_json(&OrganizationDetail {
+        name,
+        avatar_url: None,
+    })
+}
+
+/// The request's worker origin, used to build the absolute public avatar URL.
+fn request_origin(request: &Request) -> Result<String> {
+    Ok(request.url()?.origin().ascii_serialization())
+}
+
+/// Build the public detail from its query row, turning a 16-byte version
+/// into the versioned absolute avatar URL.
+fn organization_detail(row: OrganizationDetailRow, origin: &str) -> OrganizationDetail {
+    let version = row
+        .version
+        .as_deref()
+        .and_then(|bytes| Uuid::from_slice(bytes).ok());
+    OrganizationDetail {
+        avatar_url: version.map(|version| organization_avatar_url(origin, &row.name, version)),
+        name: row.name,
+    }
+}
+
+fn organization_avatar_url(origin: &str, name: &str, version: Uuid) -> String {
+    format!("{origin}/v1/organizations/{name}/avatar?v={version}")
+}
+
+/// Accept a media type header with optional parameters, comparing the
+/// essence case-insensitively against the allowed raster types.
+fn normalize_avatar_content_type(raw: &str) -> Option<&'static str> {
+    let essence = raw.split(';').next()?.trim();
+    AVATAR_CONTENT_TYPES
+        .into_iter()
+        .find(|allowed| allowed.eq_ignore_ascii_case(essence))
 }
 
 /// `GET /v1/organizations/:name/members`: public member profiles, in display
@@ -495,6 +737,64 @@ async fn find_organization(
         .first(None)
         .await
         .map_err(storage_error)
+}
+
+async fn find_organization_detail(
+    db: &worker::D1Database,
+    name: &str,
+) -> std::result::Result<Option<OrganizationDetailRow>, ApiError> {
+    db.prepare(SELECT_ORGANIZATION_DETAIL)
+        .bind_refs(&[D1Type::Text(name)])
+        .map_err(storage_error)?
+        .first(None)
+        .await
+        .map_err(storage_error)
+}
+
+async fn find_organization_avatar(
+    db: &worker::D1Database,
+    name: &str,
+) -> std::result::Result<Option<OrganizationAvatarRow>, ApiError> {
+    db.prepare(SELECT_ORGANIZATION_AVATAR)
+        .bind_refs(&[D1Type::Text(name)])
+        .map_err(storage_error)?
+        .first(None)
+        .await
+        .map_err(storage_error)
+}
+
+async fn save_organization_avatar(
+    db: &worker::D1Database,
+    organization_id: &Uuid,
+    content_type: &str,
+    data: &[u8],
+    version: &Uuid,
+) -> std::result::Result<(), ApiError> {
+    db.prepare(UPSERT_ORGANIZATION_AVATAR)
+        .bind_refs(&[
+            D1Type::Blob(organization_id.as_bytes()),
+            D1Type::Text(content_type),
+            D1Type::Blob(data),
+            D1Type::Blob(version.as_bytes()),
+        ])
+        .map_err(storage_error)?
+        .run()
+        .await
+        .map_err(storage_error)?;
+    Ok(())
+}
+
+async fn clear_organization_avatar(
+    db: &worker::D1Database,
+    organization_id: &Uuid,
+) -> std::result::Result<(), ApiError> {
+    db.prepare(DELETE_ORGANIZATION_AVATAR)
+        .bind_refs(&[D1Type::Blob(organization_id.as_bytes())])
+        .map_err(storage_error)?
+        .run()
+        .await
+        .map_err(storage_error)?;
+    Ok(())
 }
 
 async fn list_members(
@@ -794,6 +1094,34 @@ fn invalid_query(max_bytes: usize) -> ApiError {
     }
 }
 
+fn avatar_too_large() -> ApiError {
+    ApiError {
+        code: "avatar_too_large",
+        message: format!("the avatar image must be at most {MAX_AVATAR_BYTES} bytes (2 MiB)"),
+    }
+}
+
+fn unsupported_avatar_type() -> ApiError {
+    ApiError {
+        code: "unsupported_media_type",
+        message: "the avatar must be a PNG, JPEG, GIF, or WebP image".to_owned(),
+    }
+}
+
+fn invalid_avatar(message: &str) -> ApiError {
+    ApiError {
+        code: "invalid_avatar",
+        message: message.to_owned(),
+    }
+}
+
+fn avatar_not_found(name: &str) -> ApiError {
+    ApiError {
+        code: "avatar_not_found",
+        message: format!("organization {name:?} has no avatar"),
+    }
+}
+
 fn storage_error(err: impl std::fmt::Display) -> ApiError {
     console_error!("organization storage failed: {err}");
     ApiError {
@@ -841,6 +1169,55 @@ mod tests {
             serde_json::to_string(&rows).unwrap(),
             r#"[{"name":"my-org"},{"name":"other"}]"#
         );
+    }
+
+    #[test]
+    fn renders_organization_detail_with_versioned_avatar_url() {
+        let version = Uuid::from_u128(1);
+        let detail = OrganizationDetail {
+            name: "my-org".to_owned(),
+            avatar_url: Some(organization_avatar_url(
+                "https://worker.example",
+                "my-org",
+                version,
+            )),
+        };
+        assert_eq!(
+            serde_json::to_string(&detail).unwrap(),
+            r#"{"name":"my-org","avatarUrl":"https://worker.example/v1/organizations/my-org/avatar?v=00000000-0000-0000-0000-000000000001"}"#
+        );
+
+        let detail = OrganizationDetail {
+            name: "my-org".to_owned(),
+            avatar_url: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&detail).unwrap(),
+            r#"{"name":"my-org","avatarUrl":null}"#
+        );
+    }
+
+    #[test]
+    fn accepts_only_supported_avatar_content_types() {
+        assert_eq!(
+            normalize_avatar_content_type("image/png"),
+            Some("image/png")
+        );
+        assert_eq!(
+            normalize_avatar_content_type(" IMAGE/JPEG ; charset=binary"),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            normalize_avatar_content_type("image/webp"),
+            Some("image/webp")
+        );
+        assert_eq!(
+            normalize_avatar_content_type("image/gif"),
+            Some("image/gif")
+        );
+        assert_eq!(normalize_avatar_content_type("image/svg+xml"), None);
+        assert_eq!(normalize_avatar_content_type("text/plain"), None);
+        assert_eq!(normalize_avatar_content_type(""), None);
     }
 
     #[test]
@@ -1285,5 +1662,153 @@ mod tests {
             .await
             .unwrap();
         assert!(removed_last.is_empty());
+    }
+
+    #[tokio::test]
+    async fn stores_replaces_and_deletes_an_organization_avatar() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+
+        let first_version = Uuid::from_u128(1);
+        sqlx::query(UPSERT_ORGANIZATION_AVATAR)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("image/png")
+            .bind(b"first".to_vec())
+            .bind(first_version.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let row = sqlx::query(SELECT_ORGANIZATION_AVATAR)
+            .bind("my-org")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            row.try_get::<String, _>("content_type").unwrap(),
+            "image/png"
+        );
+        assert_eq!(row.try_get::<Vec<u8>, _>("data").unwrap(), b"first");
+        assert_eq!(
+            row.try_get::<Vec<u8>, _>("version").unwrap(),
+            first_version.as_bytes().to_vec()
+        );
+
+        let detail = sqlx::query(SELECT_ORGANIZATION_DETAIL)
+            .bind("my-org")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            detail.try_get::<Vec<u8>, _>("version").unwrap(),
+            first_version.as_bytes().to_vec()
+        );
+
+        let second_version = Uuid::from_u128(2);
+        sqlx::query(UPSERT_ORGANIZATION_AVATAR)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("image/webp")
+            .bind(b"second".to_vec())
+            .bind(second_version.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let row = sqlx::query(SELECT_ORGANIZATION_AVATAR)
+            .bind("my-org")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            row.try_get::<String, _>("content_type").unwrap(),
+            "image/webp"
+        );
+        assert_eq!(row.try_get::<Vec<u8>, _>("data").unwrap(), b"second");
+        assert_eq!(
+            row.try_get::<Vec<u8>, _>("version").unwrap(),
+            second_version.as_bytes().to_vec()
+        );
+
+        sqlx::query(DELETE_ORGANIZATION_AVATAR)
+            .bind(organization_id.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let missing = sqlx::query(SELECT_ORGANIZATION_AVATAR)
+            .bind("my-org")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+
+        let detail = sqlx::query(SELECT_ORGANIZATION_DETAIL)
+            .bind("my-org")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            detail
+                .try_get::<Option<Vec<u8>>, _>("version")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn organization_avatar_constraints_hold() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let version = Uuid::from_u128(1);
+
+        let unsupported_type = sqlx::query(UPSERT_ORGANIZATION_AVATAR)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("image/svg+xml")
+            .bind(b"<svg/>".to_vec())
+            .bind(version.as_bytes().to_vec())
+            .execute(&pool)
+            .await;
+        assert!(unsupported_type.is_err());
+
+        let empty = sqlx::query(UPSERT_ORGANIZATION_AVATAR)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("image/png")
+            .bind(Vec::<u8>::new())
+            .bind(version.as_bytes().to_vec())
+            .execute(&pool)
+            .await;
+        assert!(empty.is_err());
+
+        let too_large = sqlx::query(UPSERT_ORGANIZATION_AVATAR)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("image/png")
+            .bind(vec![0_u8; MAX_AVATAR_BYTES + 1])
+            .bind(version.as_bytes().to_vec())
+            .execute(&pool)
+            .await;
+        assert!(too_large.is_err());
+
+        let at_limit = sqlx::query(UPSERT_ORGANIZATION_AVATAR)
+            .bind(organization_id.as_bytes().to_vec())
+            .bind("image/png")
+            .bind(vec![0_u8; MAX_AVATAR_BYTES])
+            .bind(version.as_bytes().to_vec())
+            .execute(&pool)
+            .await;
+        assert!(at_limit.is_ok());
+
+        sqlx::query("DELETE FROM organizations WHERE id = ?")
+            .bind(organization_id.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM organization_avatars WHERE organization_id = ?",
+        )
+        .bind(organization_id.as_bytes().to_vec())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
     }
 }

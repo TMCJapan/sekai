@@ -94,6 +94,15 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
             "/v1/organizations/:name/members/:user_id",
             organizations::remove_member,
         )
+        .get_async("/v1/organizations/:name/avatar", organizations::avatar)
+        .post_async(
+            "/v1/organizations/:name/avatar",
+            organizations::update_avatar,
+        )
+        .delete_async(
+            "/v1/organizations/:name/avatar",
+            organizations::delete_avatar,
+        )
         .get_async("/v1/organizations/:name", organizations::detail)
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)

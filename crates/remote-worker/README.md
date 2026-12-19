@@ -21,9 +21,14 @@ organization owns a namespace and records its members:
 and adds the signed-in user as a member in one batch, and
 `GET /v1/organizations` lists only the organizations that user belongs to.
 The public organization page reads `GET /v1/organizations/:name` for
-existence and `GET /v1/organizations/:name/members` for member profiles;
-neither requires a session. Members can read the settings member list and
-search, add, or remove accounts; the last member cannot be removed.
+existence (and its versioned `avatarUrl`) and
+`GET /v1/organizations/:name/members` for member profiles; neither requires
+a session. Any member can upload, replace, or remove the organization's
+avatar: the image is sent as a raw blob, stored in D1 as a `BLOB` up to
+2 MiB, and served publicly with its media type
+([ADR-0056](../../docs/adr/0056-organization-avatars.md)). Members can read
+the settings member list and search, add, or remove accounts; the last
+member cannot be removed.
 Every organization carries an immutable UUID v7 `id` (stored as a 16-byte
 BLOB); its unique name is what the wire uses. The repository registry keys
 `organization` on that id, so `POST /v1/repos` resolves the address name to
@@ -82,6 +87,9 @@ anonymous:
 | GET    | `/v1/organizations/:name/settings/members/search` | Non-member account search (members) |
 | POST   | `/v1/organizations/:name/members` | Add a member (members)                    |
 | DELETE | `/v1/organizations/:name/members/:userId` | Remove a member (members)         |
+| GET    | `/v1/organizations/:name/avatar` | Public avatar image (`BLOB`, versioned URL) |
+| POST   | `/v1/organizations/:name/avatar` | Upload/replace avatar, raw image body ≤ 2 MiB (members) |
+| DELETE | `/v1/organizations/:name/avatar` | Remove the avatar (members)             |
 | GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
 | POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
 | GET    | `/v1/repos/:organization/:name` | Public detail plus the viewer's star state |
@@ -218,9 +226,14 @@ curl -b cookies.txt -X DELETE http://localhost:8787/v1/repos/my-org/my-project/s
   -H 'Origin: http://localhost:8787'
 # 200 {"starred":false,"starCount":0}
 curl http://localhost:8787/v1/organizations/my-org
-# 200 {"name":"my-org"}
+# 200 {"name":"my-org","avatarUrl":null}
 curl http://localhost:8787/v1/organizations/my-org/members
 # 200 [{"displayName":"...","avatarUrl":"..."}]
+curl -b cookies.txt -X POST http://localhost:8787/v1/organizations/my-org/avatar \
+  -H 'Content-Type: image/png' \
+  -H 'Origin: http://localhost:8787' \
+  --data-binary @avatar.png
+# 200 {"name":"my-org","avatarUrl":"http://localhost:8787/v1/organizations/my-org/avatar?v=..."}
 curl http://localhost:8787/api/auth/session
 # {"user":null,"identities":[]}
 curl -X POST http://localhost:8787/api/auth/device/start \
@@ -397,7 +410,8 @@ One-time setup:
   refs, `0008_user_follows.sql` adds directed account follows, and
   `0009_entity_metadata.sql` adds the trigger-maintained `user_metadata`,
   `organization_metadata`, and `repository_metadata` tables that back
-  follow, star, and organization aggregate counts (ADR-0055). A
+  follow, star, and organization aggregate counts (ADR-0055), and
+  `0010_organization_avatars.sql` adds avatar image BLOBs (ADR-0056). A
   repository is born into a `histories` namespace; a fork shares
   its source's history so the network stores each commit once, while
   unrelated repositories stay isolated (ADR-0050). The schema is
