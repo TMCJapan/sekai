@@ -4,7 +4,7 @@
 //! it compiles to `wasm32-unknown-unknown` on the Workers runtime, so there
 //! is no tokio and no filesystem - repository records live in the D1
 //! registry bound as `DB` (ADR-0044). `GET /health`, `/v1/organizations`,
-//! its public detail and member listings, `GET /v1/repos`, repository
+//! its public detail, avatar and member listings, `GET /v1/repos`, repository
 //! create/detail, one-star-per-user toggles, and public user profiles exist
 //! so far; organizations
 //! group users and own the repository namespace, so creation and listing

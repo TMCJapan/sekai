@@ -9,6 +9,21 @@ import type {
   OrganizationSummary,
 } from "./api-types";
 
+/** Maximum organization avatar size accepted by the worker (2 MiB). */
+export const ORGANIZATION_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+
+/** Raster media types accepted by the worker for organization avatars. */
+export const ORGANIZATION_AVATAR_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+] as const;
+
+export function isSupportedOrganizationAvatarType(type: string): boolean {
+  return ORGANIZATION_AVATAR_TYPES.some((allowed) => allowed === type);
+}
+
 function organizationPath(name: string): string {
   return `/v1/organizations/${encodeURIComponent(name)}`;
 }
@@ -89,5 +104,29 @@ export async function createOrganization(
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(input),
+  });
+}
+
+/**
+ * Upload or replace the organization avatar. The image is sent as a raw blob
+ * with its media type; any member can call this.
+ */
+export async function updateOrganizationAvatar(
+  name: string,
+  image: Blob,
+): Promise<OrganizationDetail> {
+  return apiRequest<OrganizationDetail>(`${organizationPath(name)}/avatar`, {
+    method: "POST",
+    headers: { "content-type": image.type },
+    body: image,
+  });
+}
+
+/** Remove the organization avatar. Members only; removing none is a no-op. */
+export async function removeOrganizationAvatar(
+  name: string,
+): Promise<OrganizationDetail> {
+  return apiRequest<OrganizationDetail>(`${organizationPath(name)}/avatar`, {
+    method: "DELETE",
   });
 }

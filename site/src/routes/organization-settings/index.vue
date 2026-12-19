@@ -89,6 +89,10 @@ async function load(): Promise<void> {
   }
 }
 
+function updateOrganization(updated: OrganizationDetail): void {
+  organization.value = updated;
+}
+
 async function reloadMembers(): Promise<void> {
   const current = generation;
   refreshError.value = null;
@@ -196,7 +200,20 @@ watch(
 
       <template v-else-if="organization">
         <header class="org-settings-header">
-          <div class="org-mark" aria-hidden="true">{{ initial }}</div>
+          <div
+            class="org-mark"
+            :class="{ 'org-mark--image': organization.avatarUrl }"
+            aria-hidden="true"
+          >
+            <img
+              v-if="organization.avatarUrl"
+              :src="organization.avatarUrl"
+              alt=""
+              width="82"
+              height="82"
+            />
+            <template v-else>{{ initial }}</template>
+          </div>
           <div class="org-settings-heading">
             <p class="auth-eyebrow">
               {{ t.organizationSettings.eyebrow }}
@@ -251,6 +268,7 @@ watch(
             :organization="organization"
             :members="members"
             @changed="reloadMembers"
+            @updated="updateOrganization"
           />
         </RouterView>
       </template>
@@ -306,6 +324,17 @@ watch(
   height: 12px;
   background: var(--accent-pink);
   content: "";
+}
+
+.org-mark--image {
+  overflow: hidden;
+  background: var(--paper-3);
+}
+
+.org-mark--image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .org-settings-heading {

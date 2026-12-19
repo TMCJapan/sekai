@@ -86,6 +86,8 @@ export interface OrganizationSummary {
 /** `GET /v1/organizations/:name`; public. */
 export interface OrganizationDetail {
   name: string;
+  /** Versioned public avatar URL, or null when none is uploaded. */
+  avatarUrl: string | null;
 }
 
 /** One public account shown in organization, stargazer, and follow listings. */
@@ -187,6 +189,10 @@ export const ORGANIZATION_ERROR = {
   lastMember: "last_member",
   invalidUserId: "invalid_user_id",
   invalidQuery: "invalid_query",
+  avatarTooLarge: "avatar_too_large",
+  unsupportedAvatarType: "unsupported_media_type",
+  invalidAvatar: "invalid_avatar",
+  avatarNotFound: "avatar_not_found",
   invalidOrigin: "invalid_origin",
   storage: "storage_error",
   unauthorized: "unauthorized",

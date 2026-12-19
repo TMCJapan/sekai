@@ -18,6 +18,7 @@ const route = useRoute();
 
 const requestedName = computed(() => routeParam(route.params.org));
 const name = ref("");
+const avatarUrl = ref<string | null>(null);
 const state = ref<PageState>("loading");
 const repositories = ref<RepositorySummary[]>([]);
 const members = ref<OrganizationMember[]>([]);
@@ -30,6 +31,7 @@ async function load(): Promise<void> {
   const current = ++generation;
   const requested = requestedName.value;
   name.value = requested;
+  avatarUrl.value = null;
   repositories.value = [];
   members.value = [];
 
@@ -49,6 +51,7 @@ async function load(): Promise<void> {
       return;
     }
     name.value = organization.name;
+    avatarUrl.value = organization.avatarUrl;
     repositories.value = repositoryList;
     members.value = memberList;
     state.value = "ready";
@@ -95,7 +98,20 @@ watch(requestedName, () => void load(), { immediate: true });
 
       <template v-else>
         <header class="org-header">
-          <div class="org-mark" aria-hidden="true">{{ initial }}</div>
+          <div
+            class="org-mark"
+            :class="{ 'org-mark--image': avatarUrl }"
+            aria-hidden="true"
+          >
+            <img
+              v-if="avatarUrl"
+              :src="avatarUrl"
+              alt=""
+              width="88"
+              height="88"
+            />
+            <template v-else>{{ initial }}</template>
+          </div>
           <div class="org-heading">
             <p class="auth-eyebrow">{{ t.organization.eyebrow }}</p>
             <h1 class="org-name">{{ name }}</h1>
@@ -251,6 +267,17 @@ watch(requestedName, () => void load(), { immediate: true });
   height: 12px;
   background: var(--accent-pink);
   content: "";
+}
+
+.org-mark--image {
+  overflow: hidden;
+  background: var(--paper-3);
+}
+
+.org-mark--image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .org-heading {

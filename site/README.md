@@ -66,8 +66,11 @@ name shows a not-found state instead of the empty sections. The public page
 labels every member the same, and signed-in visitors get a settings link.
 
 `/organizations/<name>/settings` is the settings shell. Its general tab
-shows the immutable organization name with links to the public page and the
-repository form. `/organizations/<name>/settings/members` lists every member
+shows the organization avatar with controls to upload or remove it (PNG,
+JPEG, GIF, or WebP up to 2 MB; any member may change it), the immutable
+organization name, and links to the public page and the repository form.
+The avatar is stored by the worker as a D1 `BLOB` and displayed on the
+public organization page. `/organizations/<name>/settings/members` lists every member
 with the account id the remove control needs; any member can view the list
 and search, add, or remove accounts. The worker enforces membership and
 refuses to remove the last member.

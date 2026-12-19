@@ -450,6 +450,27 @@ export const copy: Dictionary = {
       memberCount: (count) => `${count.toLocaleString("en-US")} メンバー`,
       manageNote:
         "メンバーは誰でも、メンバータブからメンバーの追加と削除ができます。",
+      avatar: {
+        label: "organization のアイコン",
+        hint: "PNG・JPEG・GIF・WebP 形式、2MB 以下。メンバーなら誰でも変更できます。",
+        choose: "画像をアップロード",
+        uploading: "アップロード中…",
+        remove: "アイコンを削除",
+        removing: "削除中…",
+        saved: "organization のアイコンを更新しました。",
+        removed: "organization のアイコンを削除しました。",
+        errors: {
+          required: "画像ファイルを選択してください。",
+          tooLarge: "画像は 2MB 以下にしてください。",
+          unsupported: "PNG・JPEG・GIF・WebP 形式の画像を選択してください。",
+          invalid: "画像をアップロードできませんでした。",
+          notMember: "この organization のメンバーではありません。",
+          unauthorized: "ログインが必要です。",
+          storage:
+            "アイコンを保存できませんでした。時間をおいて、もう一度お試しください。",
+          unknown: "アイコンを更新できませんでした。もう一度お試しください。",
+        },
+      },
     },
     members: {
       title: "メンバー",

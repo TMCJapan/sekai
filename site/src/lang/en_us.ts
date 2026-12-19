@@ -456,6 +456,26 @@ export const copy: Dictionary = {
           count === 1 ? "member" : "members"
         }`,
       manageNote: "Any member can add and remove members from the Members tab.",
+      avatar: {
+        label: "Organization avatar",
+        hint: "PNG, JPEG, GIF, or WebP, up to 2 MB. Any member can change it.",
+        choose: "Upload image",
+        uploading: "Uploading…",
+        remove: "Remove avatar",
+        removing: "Removing…",
+        saved: "Organization avatar updated.",
+        removed: "Organization avatar removed.",
+        errors: {
+          required: "Choose an image file.",
+          tooLarge: "The image must be 2 MB or smaller.",
+          unsupported: "Use a PNG, JPEG, GIF, or WebP image.",
+          invalid: "The image could not be uploaded.",
+          notMember: "You are no longer a member of this organization.",
+          unauthorized: "Sign-in is required.",
+          storage: "The avatar could not be saved. Please try again later.",
+          unknown: "The avatar could not be updated. Please try again.",
+        },
+      },
     },
     members: {
       title: "Members",
