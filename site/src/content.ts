@@ -441,6 +441,7 @@ export interface Dictionary {
     errorTitle: string;
     errorBody: string;
     listError: string;
+    listNotFound: string;
     retry: string;
     breadcrumb: string;
     followingHeading: string;

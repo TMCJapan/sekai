@@ -192,6 +192,7 @@ run with `bunx -b`.
   toggles and stargazer listing, and client-side address validation
 - `src/users.ts` — public account profile reads, follow toggle, and following/follower listings
 - `src/initials.ts` — shared display-name initial helper for avatar fallbacks
+- `src/route-params.ts` — shared helper that coerces a route parameter to a string
 - `src/api.ts` — API base URL, shared request helper, and OAuth start links
 - `src/api-types.ts` — wire types mirroring the Rust DTOs
 - `src/styles.css` — design tokens and shared primitives

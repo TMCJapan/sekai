@@ -16,6 +16,7 @@ use worker::{
 use super::DB_BINDING;
 use super::auth;
 use super::serialize_iso;
+use super::viewer_json;
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
 
@@ -207,7 +208,7 @@ pub async fn detail(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resul
     console_log!("GET /v1/users/{user_id}: viewer={viewer_id:?}");
 
     match find_profile(&db, &user_id, viewer_id.as_ref()).await {
-        Ok(Some(profile)) => Response::from_json(&profile),
+        Ok(Some(profile)) => viewer_json(&profile),
         Ok(None) => user_not_found(&raw).respond(404),
         Err(err) => err.respond(500),
     }

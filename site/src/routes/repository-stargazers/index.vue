@@ -6,18 +6,15 @@ import type { RepositoryStargazer } from "../../api-types";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
 import { listRepositoryStargazers } from "../../repos";
+import { routeParam } from "../../route-params";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
 
 const { t } = useI18n();
 const route = useRoute();
 
-function param(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-const requestedOrganization = computed(() => param(route.params.org));
-const requestedName = computed(() => param(route.params.repo));
+const requestedOrganization = computed(() => routeParam(route.params.org));
+const requestedName = computed(() => routeParam(route.params.repo));
 const organization = ref("");
 const name = ref("");
 const stargazers = ref<RepositoryStargazer[]>([]);

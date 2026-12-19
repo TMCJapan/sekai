@@ -6,6 +6,7 @@ import type { UserProfile } from "../../api-types";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
+import { routeParam } from "../../route-params";
 import { getUser, setUserFollow } from "../../users";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
@@ -15,10 +16,7 @@ const { user, ready } = useAuth();
 const route = useRoute();
 const router = useRouter();
 
-const requestedId = computed(() => {
-  const value = route.params.id;
-  return typeof value === "string" ? value : "";
-});
+const requestedId = computed(() => routeParam(route.params.id));
 const profile = ref<UserProfile | null>(null);
 const state = ref<PageState>("loading");
 const followPending = ref(false);

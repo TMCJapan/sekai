@@ -5,6 +5,7 @@ import { ApiError } from "../../api";
 import type { FollowUser, UserProfile } from "../../api-types";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
+import { routeParam } from "../../route-params";
 import { getUser, listUserFollowers, listUserFollowing } from "../../users";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
@@ -13,11 +14,7 @@ type ListState = "loading" | "ready" | "not-found" | "error";
 const { t } = useI18n();
 const route = useRoute();
 
-function param(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-const requestedId = computed(() => param(route.params.id));
+const requestedId = computed(() => routeParam(route.params.id));
 const isFollowers = computed(() => route.name === "user-followers");
 const profile = ref<UserProfile | null>(null);
 const people = ref<FollowUser[]>([]);
@@ -209,8 +206,11 @@ watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
           >
             <p class="auth-loading">{{ t.userFollows.loading }}</p>
           </div>
+          <p v-else-if="listState === 'not-found'" class="follows-empty">
+            {{ t.userFollows.listNotFound }}
+          </p>
           <div
-            v-else-if="listState === 'error' || listState === 'not-found'"
+            v-else-if="listState === 'error'"
             class="follows-panel-error"
             role="alert"
           >

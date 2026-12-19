@@ -8,6 +8,7 @@ import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
 import { getOrganization, listOrganizationMembers } from "../../organizations";
 import { listRepositories } from "../../repos";
+import { routeParam } from "../../route-params";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
 
@@ -15,10 +16,7 @@ const { t } = useI18n();
 const { user } = useAuth();
 const route = useRoute();
 
-const requestedName = computed(() => {
-  const value = route.params.org;
-  return typeof value === "string" ? value : "";
-});
+const requestedName = computed(() => routeParam(route.params.org));
 const name = ref("");
 const state = ref<PageState>("loading");
 const repositories = ref<RepositorySummary[]>([]);

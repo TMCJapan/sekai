@@ -20,8 +20,8 @@ mod refs;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-use serde::Serializer;
-use worker::Router;
+use serde::{Serialize, Serializer};
+use worker::{Response, Result, Router};
 
 use crate::origin::AllowedOrigin;
 
@@ -55,6 +55,18 @@ pub(crate) fn serialize_iso<S: Serializer>(millis: &i64, serializer: S) -> Resul
     let timestamp =
         jiff::Timestamp::from_millisecond(*millis).map_err(serde::ser::Error::custom)?;
     serializer.serialize_str(&timestamp.to_string())
+}
+
+/// Render a JSON response whose body depends on the viewer's session.
+/// Shared caches must not reuse one viewer's response for another account,
+/// so the response is private and varies on the headers that select the
+/// viewer.
+pub(crate) fn viewer_json<T: Serialize>(value: &T) -> Result<Response> {
+    let mut response = Response::from_json(value)?;
+    let headers = response.headers_mut();
+    headers.set("cache-control", "private")?;
+    headers.set("vary", "Cookie, Authorization")?;
+    Ok(response)
 }
 
 /// The whole API surface. Handlers are plain functions, so the map stays

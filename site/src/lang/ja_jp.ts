@@ -606,6 +606,7 @@ export const copy: Dictionary = {
     errorBody:
       "フォロー一覧を取得できませんでした。時間をおいて、もう一度お試しください。",
     listError: "この一覧を読み込めませんでした。もう一度お試しください。",
+    listNotFound: "このアカウントは見つかりません。",
     retry: "再読み込み",
     breadcrumb: "パンくずリスト",
     followingHeading: "フォロー中",

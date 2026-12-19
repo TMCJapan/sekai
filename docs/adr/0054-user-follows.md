@@ -43,7 +43,10 @@ followers for a followed account.
 - `GET /v1/users/:id` gains `followerCount`, `followingCount`, and
   `following` (whether the viewer follows this profile; `false` for
   anonymous callers). The profile read stays public and resolves the viewer
-  from the optional session or bearer token.
+  from the optional session or bearer token. Because `following` depends on
+  that credential, the response is `Cache-Control: private` and varies on
+  `Cookie` and `Authorization` so shared caches cannot reuse one viewer's
+  answer for another.
 - `POST /v1/users/:id/follow` follows the account and answers
   `{following: true, followerCount, followingCount}`. `DELETE` removes the
   follow and answers `{following: false, followerCount, followingCount}`.

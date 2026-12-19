@@ -10,6 +10,7 @@ import {
 } from "vue";
 import { useRoute } from "vue-router";
 import { copy, siteMeta, type Dictionary, type Locale } from "./content";
+import { routeParam } from "./route-params";
 
 const pages = [
   "home",
@@ -127,14 +128,8 @@ export function createI18n(): I18n {
       ? name
       : "home";
   });
-  const organization = computed(() => {
-    const value = route.params.org;
-    return typeof value === "string" ? value : "";
-  });
-  const repository = computed(() => {
-    const value = route.params.repo;
-    return typeof value === "string" ? value : "";
-  });
+  const organization = computed(() => routeParam(route.params.org));
+  const repository = computed(() => routeParam(route.params.repo));
   const initial = storedLocale() ?? "ja";
   const locale = ref<Locale>(initial);
   const t = computed<Dictionary>(() => copy[locale.value]);

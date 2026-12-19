@@ -26,6 +26,7 @@ use worker::{
 
 use super::DB_BINDING;
 use super::auth;
+use super::viewer_json;
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
 
@@ -289,7 +290,7 @@ pub async fn detail(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resul
     let user_id = auth::current_user_id(&request, &ctx.env, &db).await?;
     console_log!("GET /v1/repos/{organization}/{name}: user={user_id:?}");
     match find_repository(&db, &organization, &name, user_id.as_ref()).await {
-        Ok(Some(repository)) => Response::from_json(&RepoDetail::from(repository)),
+        Ok(Some(repository)) => viewer_json(&RepoDetail::from(repository)),
         Ok(None) => repository_not_found(&organization, &name).respond(404),
         Err(err) => err.respond(500),
     }
