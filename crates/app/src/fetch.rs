@@ -173,6 +173,19 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
         client: &C,
         options: &FetchOptions,
     ) -> Result<FetchReport, AppError> {
+        Ok(self.fetch_advertised(remote, client, options).await?.0)
+    }
+
+    /// Fetch like [`Self::fetch`], also returning the remote's advertised
+    /// refs (including which one is marked active), so a caller such as
+    /// `clone` can choose the branch to check out without a second
+    /// advertisement round trip.
+    pub async fn fetch_advertised<C: RemoteClient>(
+        &mut self,
+        remote: &Remote,
+        client: &C,
+        options: &FetchOptions,
+    ) -> Result<(FetchReport, Vec<RemoteRef>), AppError> {
         let advertised = client.list_refs().await?;
         let bindings = select_refs(&advertised, remote, options)?;
         let local_commits = self.list_commits().await?;
@@ -210,12 +223,15 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             }
         }
 
-        Ok(FetchReport {
-            remote: remote.clone(),
-            changes,
-            pruned,
-            dry_run: options.dry_run,
-        })
+        Ok((
+            FetchReport {
+                remote: remote.clone(),
+                changes,
+                pruned,
+                dry_run: options.dry_run,
+            },
+            advertised,
+        ))
     }
 }
 
