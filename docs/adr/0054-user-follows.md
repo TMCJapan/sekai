@@ -1,6 +1,7 @@
 # ADR-0054: User follows
 
-- Status: Accepted
+- Status: Accepted (follow counts are now read from `user_metadata`; see
+  [ADR-0055](0055-entity-counts.md))
 - Date: 2026-12-19
 
 ## Context

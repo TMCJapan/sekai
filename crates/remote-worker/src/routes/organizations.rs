@@ -117,13 +117,15 @@ FROM organization_members
 WHERE organization_id = ?1 AND user_id = ?2";
 
 /// Delete a member. The member-count guard keeps an organization from losing
-/// its last member, which would leave nobody able to manage it.
+/// its last member, which would leave nobody able to manage it. The guard
+/// reads the trigger-maintained `organization_metadata` column (ADR-0055)
+/// instead of aggregating the membership rows.
 const DELETE_MEMBER: &str = "\
 DELETE FROM organization_members
 WHERE organization_id = ?1 AND user_id = ?2
-  AND (SELECT COUNT(*)
-       FROM organization_members members
-       WHERE members.organization_id = ?1) > 1
+  AND COALESCE((SELECT m.member_counts
+                FROM organization_metadata m
+                WHERE m.organization_id = ?1), 0) > 1
 RETURNING user_id AS id";
 
 /// Longest accepted member search query, in bytes.

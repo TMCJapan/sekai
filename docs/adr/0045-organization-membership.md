@@ -1,6 +1,7 @@
 # ADR-0045: Organizations, membership, and repository ownership
 
-- Status: Accepted
+- Status: Accepted (organization membership counts and the last-member guard
+  now use `organization_metadata`; see [ADR-0055](0055-entity-counts.md))
 - Date: 2026-12-09
 
 ## Context

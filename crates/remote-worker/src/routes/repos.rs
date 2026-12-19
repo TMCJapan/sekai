@@ -71,16 +71,17 @@ ORDER BY o.name, r.name";
 /// One repository with its star count and whether `?3` (the caller, or NULL
 /// when anonymous) starred it. One prepared statement serves both the public
 /// detail and the toggle, and `EXISTS` against a NULL user id is simply false.
+/// The star count is the trigger-maintained `repository_metadata` column
+/// (ADR-0055).
 const SELECT_REPO_DETAIL: &str = "\
 SELECT o.name AS organization, r.name, r.description,
-       (SELECT COUNT(*)
-        FROM repository_stars s
-        WHERE s.repository_id = r.id) AS star_count,
+       COALESCE(m.star_counts, 0) AS star_count,
        EXISTS (SELECT 1
                FROM repository_stars s
                WHERE s.repository_id = r.id AND s.user_id = ?3) AS starred
 FROM repositories r
 JOIN organizations o ON o.id = r.organization
+LEFT JOIN repository_metadata m ON m.repository_id = r.id
 WHERE o.name = ?1 AND r.name = ?2";
 
 /// Star the repository addressed by (?1, ?2) for user ?3. The id is resolved

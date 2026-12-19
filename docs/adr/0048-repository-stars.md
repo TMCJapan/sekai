@@ -1,6 +1,7 @@
 # ADR-0048: One star per account and repository
 
-- Status: Accepted
+- Status: Accepted (star counts are now read from `repository_metadata`; see
+  [ADR-0055](0055-entity-counts.md))
 - Date: 2026-12-11
 
 ## Context

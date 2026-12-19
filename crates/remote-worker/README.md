@@ -394,7 +394,10 @@ One-time setup:
   `0004_device_auth.sql` adds the CLI device flow,
   `0005_repository_stars.sql` adds stars, `0006_commits.sql` adds the
   content-addressed commit graph, `0007_refs.sql` adds per-repository
-  refs, and `0008_user_follows.sql` adds directed account follows. A
+  refs, `0008_user_follows.sql` adds directed account follows, and
+  `0009_entity_metadata.sql` adds the trigger-maintained `user_metadata`,
+  `organization_metadata`, and `repository_metadata` tables that back
+  follow, star, and organization aggregate counts (ADR-0055). A
   repository is born into a `histories` namespace; a fork shares
   its source's history so the network stores each commit once, while
   unrelated repositories stay isolated (ADR-0050). The schema is
@@ -409,7 +412,8 @@ One-time setup:
   pending-flow caps, device-flow approval and single-use token consumption,
   and cleanup. The organization/repository/user SQL has its own SQLite
   tests in `src/routes/organizations.rs`, `src/routes/repos.rs`, and
-  `src/routes/users.rs`, and the commit-graph schema (shared histories,
+  `src/routes/users.rs`, the metadata backfill/triggers are tested in
+  `src/routes/metadata.rs`, and the commit-graph schema (shared histories,
   fork isolation, and the cascade rules) is tested in
   `src/routes/commits.rs`. The D1 JS bridge
   itself is verified by the wasm build and a `wrangler dev` round trip.

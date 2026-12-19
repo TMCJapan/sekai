@@ -15,7 +15,14 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0006_commits.sql"),
     include_str!("../../migrations/0007_refs.sql"),
     include_str!("../../migrations/0008_user_follows.sql"),
+    include_str!("../../migrations/0009_entity_metadata.sql"),
 ];
+
+async fn apply_migrations(pool: &SqlitePool, migrations: &[&'static str]) {
+    for &migration in migrations {
+        sqlx::raw_sql(migration).execute(pool).await.unwrap();
+    }
+}
 
 pub(crate) async fn empty_pool() -> SqlitePool {
     // One connection keeps the whole test on a single in-memory database.
@@ -34,9 +41,15 @@ pub(crate) async fn empty_pool() -> SqlitePool {
 
 pub(crate) async fn pool() -> SqlitePool {
     let pool = empty_pool().await;
-    for &migration in MIGRATIONS {
-        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
-    }
+    apply_migrations(&pool, MIGRATIONS).await;
+    pool
+}
+
+/// A database at the last pre-metadata schema, for testing the `0009`
+/// backfill over existing entities and relations.
+pub(crate) async fn pool_before_entity_metadata() -> SqlitePool {
+    let pool = empty_pool().await;
+    apply_migrations(&pool, &MIGRATIONS[..MIGRATIONS.len() - 1]).await;
     pool
 }
 
