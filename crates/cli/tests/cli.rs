@@ -1482,7 +1482,6 @@ fn parses_fetch() {
     assert!(!args.dry_run);
     assert!(!args.quiet);
     assert!(!args.verbose);
-    assert!(!args.progress);
     assert!(!args.json);
     assert_eq!(cli.command.name(), "fetch");
     assert!(!cli.command.output_json());
@@ -1527,16 +1526,14 @@ fn parses_fetch() {
     assert!(args.json);
     assert!(cli.command.output_json());
 
-    // `--all` replaces the single remote; tag selection and progress are
-    // independent switches.
-    let cli = Cli::try_parse_from(["sekai", "fetch", "--all", "--tags", "--progress"])
-        .expect("fetch --all parses");
+    // `--all` replaces the single remote; tag selection is independent.
+    let cli =
+        Cli::try_parse_from(["sekai", "fetch", "--all", "--tags"]).expect("fetch --all parses");
     let Command::Fetch(args) = &cli.command else {
         panic!("unexpected command: {:?}", cli.command);
     };
     assert!(args.all);
     assert!(args.tags);
-    assert!(args.progress);
     assert!(args.remote.is_none());
     assert_eq!(args.refspecs, []);
 
@@ -1551,12 +1548,12 @@ fn parses_fetch() {
         // `--all` excludes one named remote and explicit refspecs.
         vec!["sekai", "fetch", "--all", "origin"],
         vec!["sekai", "fetch", "--all", "main"],
-        // Tag selection, output modes, and progress exclude one another.
+        // Tag selection and output modes exclude one another.
         vec!["sekai", "fetch", "--tags", "--no-tags"],
         vec!["sekai", "fetch", "--quiet", "--verbose"],
-        vec!["sekai", "fetch", "--quiet", "--progress"],
         vec!["sekai", "fetch", "--quiet", "--json"],
-        vec!["sekai", "fetch", "--progress", "--json"],
+        // Fetch has no progress reporting yet.
+        vec!["sekai", "fetch", "--progress"],
         // The remote and each refspec must satisfy their names' grammar.
         vec!["sekai", "fetch", "bad name"],
         vec!["sekai", "fetch", "origin", "main:"],
