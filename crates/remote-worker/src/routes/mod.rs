@@ -103,6 +103,12 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
             "/v1/organizations/:name/avatar",
             organizations::delete_avatar,
         )
+        .get_async(
+            "/v1/organizations/:name/followers",
+            organizations::followers,
+        )
+        .post_async("/v1/organizations/:name/follow", organizations::follow)
+        .delete_async("/v1/organizations/:name/follow", organizations::unfollow)
         .get_async("/v1/organizations/:name", organizations::detail)
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
@@ -113,6 +119,10 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         )
         .post_async("/v1/repos/:organization/:name/star", repos::star)
         .delete_async("/v1/repos/:organization/:name/star", repos::unstar)
+        .get_async(
+            "/v1/users/:id/following/organizations",
+            users::following_organizations,
+        )
         .get_async("/v1/users/:id/following", users::following)
         .get_async("/v1/users/:id/followers", users::followers)
         .post_async("/v1/users/:id/follow", users::follow)

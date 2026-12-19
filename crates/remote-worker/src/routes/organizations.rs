@@ -16,6 +16,7 @@ use worker::{D1Type, Request, Response, Result, RouteContext, console_error, con
 
 use super::DB_BINDING;
 use super::auth;
+use super::viewer_json;
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
 
@@ -43,17 +44,24 @@ JOIN organization_members m ON m.organization_id = o.id
 WHERE m.user_id = ?1
 ORDER BY o.name";
 
-/// Resolve one organization by its public name. Used for existence checks
-/// that do not need the detail payload.
+/// Resolve one organization by its public name for existence checks.
 const SELECT_ORGANIZATION: &str = "SELECT name FROM organizations WHERE name = ?1";
 
-/// Public organization detail plus the avatar's cache-busting version. The
-/// left join keeps an organization without an avatar a valid row with a
-/// NULL version; the 2 MiB image bytes are never selected here.
+/// The public organization detail row. `?1` is the organization name and
+/// `?2` the viewer (or NULL when anonymous), whose follow state fills
+/// `following`. The follower count comes from the trigger-maintained
+/// `organization_metadata` row (ADR-0055, ADR-0057). The left join onto
+/// `organization_avatars` exposes only the cache-busting version; the 2 MiB
+/// image bytes are never selected here.
 const SELECT_ORGANIZATION_DETAIL: &str = "\
-SELECT o.name, a.version
+SELECT o.name, a.version,
+       COALESCE(m.follower_counts, 0) AS follower_count,
+       EXISTS (SELECT 1
+               FROM organization_follows f
+               WHERE f.organization_id = o.id AND f.user_id = ?2) AS following
 FROM organizations o
 LEFT JOIN organization_avatars a ON a.organization_id = o.id
+LEFT JOIN organization_metadata m ON m.organization_id = o.id
 WHERE o.name = ?1";
 
 /// The public avatar image row, addressed by the organization's wire name.
@@ -84,6 +92,43 @@ const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
 /// Raster image types accepted for organization avatars. SVG is excluded so
 /// a stored avatar can never carry active content.
 const AVATAR_CONTENT_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// Public accounts following one organization, in display-name order.
+const SELECT_ORGANIZATION_FOLLOWERS: &str = "\
+SELECT u.id AS user_id, u.display_name, u.avatar_url
+FROM organization_follows f
+JOIN users u ON u.id = f.user_id
+JOIN organizations o ON o.id = f.organization_id
+WHERE o.name = ?1
+ORDER BY u.display_name, u.id";
+
+/// Follow the organization named ?2 for user ?1. A missing organization
+/// inserts nothing; the primary key makes a repeat call a no-op that leaves
+/// the original timestamp intact.
+const INSERT_ORGANIZATION_FOLLOW: &str = "\
+INSERT INTO organization_follows (user_id, organization_id)
+SELECT ?1, o.id
+FROM organizations o
+WHERE o.name = ?2
+ON CONFLICT (user_id, organization_id) DO NOTHING";
+
+/// Remove user ?1's follow of the organization named ?2. A missing
+/// organization or absent follow deletes nothing.
+const DELETE_ORGANIZATION_FOLLOW: &str = "\
+DELETE FROM organization_follows
+WHERE user_id = ?1
+  AND organization_id = (SELECT id FROM organizations WHERE name = ?2)";
+
+/// The organization's post-write follow state for the signed-in user ?1, used
+/// after a toggle so the response reports the authoritative follower count.
+const SELECT_ORGANIZATION_FOLLOW_DETAIL: &str = "\
+SELECT EXISTS (SELECT 1
+               FROM organization_follows f
+               WHERE f.user_id = ?1 AND f.organization_id = o.id) AS following,
+       COALESCE(m.follower_counts, 0) AS follower_count
+FROM organizations o
+LEFT JOIN organization_metadata m ON m.organization_id = o.id
+WHERE o.name = ?2";
 
 /// Public member profiles of one organization. The account id is the public
 /// profile address (`/users/<id>`); provider details stay private.
@@ -191,6 +236,16 @@ struct OrganizationRow {
     name: String,
 }
 
+/// The detail query row. `version` stays raw bytes through D1 decoding; the
+/// handler turns a 16-byte value into the URL token.
+#[derive(Deserialize)]
+struct OrganizationDetailRow {
+    name: String,
+    version: Option<Vec<u8>>,
+    follower_count: i64,
+    following: i64,
+}
+
 /// `GET /v1/organizations/:name` and the avatar write responses. The avatar
 /// URL carries a version query token when an avatar is stored.
 #[derive(Serialize)]
@@ -198,14 +253,8 @@ struct OrganizationRow {
 struct OrganizationDetail {
     name: String,
     avatar_url: Option<String>,
-}
-
-/// The detail query row. `version` stays raw bytes through D1 decoding; the
-/// handler turns a 16-byte value into the URL token.
-#[derive(Deserialize)]
-struct OrganizationDetailRow {
-    name: String,
-    version: Option<Vec<u8>>,
+    follower_count: i64,
+    following: bool,
 }
 
 /// One stored organization avatar, as read by the public image endpoint.
@@ -215,6 +264,30 @@ struct OrganizationAvatarRow {
     data: Vec<u8>,
     #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
     version: Uuid,
+}
+
+/// The state an organization follow toggle reports back, so the button and
+/// follower count update without a second read.
+#[derive(Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct OrganizationFollowState {
+    following: bool,
+    follower_count: i64,
+}
+
+#[derive(Deserialize)]
+struct OrganizationFollowDetailRow {
+    following: i64,
+    follower_count: i64,
+}
+
+impl From<OrganizationFollowDetailRow> for OrganizationFollowState {
+    fn from(row: OrganizationFollowDetailRow) -> Self {
+        Self {
+            following: row.following != 0,
+            follower_count: row.follower_count,
+        }
+    }
 }
 
 /// The UUID a conditional insert reports through `RETURNING id`.
@@ -329,7 +402,8 @@ async fn list_organizations(
 
 /// `GET /v1/organizations/:name`: public organization detail. A missing name
 /// answers 404 so the site can tell an unknown organization from one that has
-/// no repositories or members yet.
+/// no repositories or members yet. A signed-in viewer also learns whether
+/// they follow it, so the response is viewer-private like the user profile.
 pub async fn detail(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
     let db = match ctx.d1(DB_BINDING) {
         Ok(db) => db,
@@ -338,11 +412,12 @@ pub async fn detail(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resul
     let Some(name) = ctx.param("name").cloned() else {
         return organization_not_found("").respond(404);
     };
-    console_log!("GET /v1/organizations/{name}");
-    match find_organization_detail(&db, &name).await {
+    let viewer_id = auth::current_user_id(&request, &ctx.env, &db).await?;
+    console_log!("GET /v1/organizations/{name}: viewer={viewer_id:?}");
+    match find_organization_detail(&db, &name, viewer_id.as_ref()).await {
         Ok(Some(row)) => {
             let origin = request_origin(&request)?;
-            Response::from_json(&organization_detail(row, &origin))
+            viewer_json(&organization_detail(row, &origin))
         }
         Ok(None) => organization_not_found(&name).respond(404),
         Err(err) => err.respond(500),
@@ -451,12 +526,14 @@ pub async fn update_avatar(
     {
         return err.respond(500);
     }
-    let origin = request_origin(&request)?;
-    let detail = OrganizationDetail {
-        avatar_url: Some(organization_avatar_url(&origin, &name, version)),
-        name,
-    };
-    Response::from_json(&detail)
+    match find_organization_detail(&db, &name, Some(&user_id)).await {
+        Ok(Some(row)) => {
+            let origin = request_origin(&request)?;
+            Response::from_json(&organization_detail(row, &origin))
+        }
+        Ok(None) => organization_not_found(&name).respond(404),
+        Err(err) => err.respond(500),
+    }
 }
 
 /// `DELETE /v1/organizations/:name/avatar`: remove the avatar. Any member
@@ -485,10 +562,14 @@ pub async fn delete_avatar(request: Request, ctx: RouteContext<AllowedOrigin>) -
     if let Err(err) = clear_organization_avatar(&db, &organization_id).await {
         return err.respond(500);
     }
-    Response::from_json(&OrganizationDetail {
-        name,
-        avatar_url: None,
-    })
+    match find_organization_detail(&db, &name, Some(&user_id)).await {
+        Ok(Some(row)) => {
+            let origin = request_origin(&request)?;
+            Response::from_json(&organization_detail(row, &origin))
+        }
+        Ok(None) => organization_not_found(&name).respond(404),
+        Err(err) => err.respond(500),
+    }
 }
 
 /// The request's worker origin, used to build the absolute public avatar URL.
@@ -506,6 +587,8 @@ fn organization_detail(row: OrganizationDetailRow, origin: &str) -> Organization
     OrganizationDetail {
         avatar_url: version.map(|version| organization_avatar_url(origin, &row.name, version)),
         name: row.name,
+        follower_count: row.follower_count,
+        following: row.following != 0,
     }
 }
 
@@ -543,6 +626,104 @@ pub async fn members(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Res
         Ok(members) => Response::from_json(&members),
         Err(err) => err.respond(500),
     }
+}
+
+/// `GET /v1/organizations/:name/followers`: public follower profiles, in
+/// display-name order. The organization is resolved first so an empty list
+/// stays a valid answer only for an existing organization.
+pub async fn followers(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    console_log!("GET /v1/organizations/{name}/followers");
+    match find_organization(&db, &name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return organization_not_found(&name).respond(404),
+        Err(err) => return err.respond(500),
+    }
+    match list_followers(&db, &name).await {
+        Ok(followers) => Response::from_json(&followers),
+        Err(err) => err.respond(500),
+    }
+}
+
+/// `POST /v1/organizations/:name/follow`: follow the organization. The
+/// composite primary key makes a repeat call idempotent.
+pub async fn follow(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    set_follow(request, ctx, true).await
+}
+
+/// `DELETE /v1/organizations/:name/follow`: stop following the organization.
+/// Removing an absent follow is a successful no-op.
+pub async fn unfollow(request: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    set_follow(request, ctx, false).await
+}
+
+async fn set_follow(
+    request: Request,
+    ctx: RouteContext<AllowedOrigin>,
+    following: bool,
+) -> Result<Response> {
+    if !origin::csrf_allows(&request, &ctx.data)? {
+        return ApiError::invalid_origin().respond(403);
+    }
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(user_id) = auth::current_user_id(&request, &ctx.env, &db).await? else {
+        return unauthorized().respond(401);
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return organization_not_found("").respond(404);
+    };
+    console_log!("follow organization {name}: user={user_id} following={following}");
+
+    match toggle_follow(&db, &user_id, &name, following).await {
+        Ok(Some(state)) => Response::from_json(&state),
+        Ok(None) => organization_not_found(&name).respond(404),
+        Err(err) => err.respond(500),
+    }
+}
+
+/// Run the organization follow write and the authoritative detail read in one
+/// D1 batch (an implicit write transaction), so the response reports the
+/// post-write state and a failed read can never leave a committed write
+/// behind a 500. The write resolves the organization name inside the
+/// statement, so a missing organization writes nothing and the empty read
+/// yields `None` (the handler's 404).
+async fn toggle_follow(
+    db: &worker::D1Database,
+    user_id: &Uuid,
+    name: &str,
+    following: bool,
+) -> std::result::Result<Option<OrganizationFollowState>, ApiError> {
+    let binds = [D1Type::Blob(user_id.as_bytes()), D1Type::Text(name)];
+    let write = db
+        .prepare(if following {
+            INSERT_ORGANIZATION_FOLLOW
+        } else {
+            DELETE_ORGANIZATION_FOLLOW
+        })
+        .bind_refs(&binds)
+        .map_err(storage_error)?;
+    let select = db
+        .prepare(SELECT_ORGANIZATION_FOLLOW_DETAIL)
+        .bind_refs(&binds)
+        .map_err(storage_error)?;
+    let results = db.batch(vec![write, select]).await.map_err(storage_error)?;
+    let [_written, selected] = <[worker::D1Result; 2]>::try_from(results)
+        .map_err(|_| storage_error("D1 batch returned an unexpected result count"))?;
+    let row = selected
+        .results::<OrganizationFollowDetailRow>()
+        .map_err(storage_error)?
+        .into_iter()
+        .next();
+    Ok(row.map(OrganizationFollowState::from))
 }
 
 /// `GET /v1/organizations/:name/settings/members`: the members with their
@@ -742,9 +923,13 @@ async fn find_organization(
 async fn find_organization_detail(
     db: &worker::D1Database,
     name: &str,
+    viewer_id: Option<&Uuid>,
 ) -> std::result::Result<Option<OrganizationDetailRow>, ApiError> {
     db.prepare(SELECT_ORGANIZATION_DETAIL)
-        .bind_refs(&[D1Type::Text(name)])
+        .bind_refs(&[
+            D1Type::Text(name),
+            viewer_id.map_or(D1Type::Null, |id| D1Type::Blob(id.as_bytes())),
+        ])
         .map_err(storage_error)?
         .first(None)
         .await
@@ -795,6 +980,20 @@ async fn clear_organization_avatar(
         .await
         .map_err(storage_error)?;
     Ok(())
+}
+
+async fn list_followers(
+    db: &worker::D1Database,
+    name: &str,
+) -> std::result::Result<Vec<MemberRow>, ApiError> {
+    db.prepare(SELECT_ORGANIZATION_FOLLOWERS)
+        .bind_refs(&[D1Type::Text(name)])
+        .map_err(storage_error)?
+        .all()
+        .await
+        .map_err(storage_error)?
+        .results::<MemberRow>()
+        .map_err(storage_error)
 }
 
 async fn list_members(
@@ -1172,7 +1371,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_organization_detail_with_versioned_avatar_url() {
+    fn renders_organization_detail_and_follow_state() {
         let version = Uuid::from_u128(1);
         let detail = OrganizationDetail {
             name: "my-org".to_owned(),
@@ -1181,19 +1380,32 @@ mod tests {
                 "my-org",
                 version,
             )),
+            follower_count: 4,
+            following: true,
         };
         assert_eq!(
             serde_json::to_string(&detail).unwrap(),
-            r#"{"name":"my-org","avatarUrl":"https://worker.example/v1/organizations/my-org/avatar?v=00000000-0000-0000-0000-000000000001"}"#
+            r#"{"name":"my-org","avatarUrl":"https://worker.example/v1/organizations/my-org/avatar?v=00000000-0000-0000-0000-000000000001","followerCount":4,"following":true}"#
         );
 
         let detail = OrganizationDetail {
             name: "my-org".to_owned(),
             avatar_url: None,
+            follower_count: 0,
+            following: false,
         };
         assert_eq!(
             serde_json::to_string(&detail).unwrap(),
-            r#"{"name":"my-org","avatarUrl":null}"#
+            r#"{"name":"my-org","avatarUrl":null,"followerCount":0,"following":false}"#
+        );
+
+        let state = OrganizationFollowState {
+            following: false,
+            follower_count: 2,
+        };
+        assert_eq!(
+            serde_json::to_string(&state).unwrap(),
+            r#"{"following":false,"followerCount":2}"#
         );
     }
 
@@ -1697,6 +1909,7 @@ mod tests {
 
         let detail = sqlx::query(SELECT_ORGANIZATION_DETAIL)
             .bind("my-org")
+            .bind(Option::<Vec<u8>>::None)
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1743,6 +1956,7 @@ mod tests {
 
         let detail = sqlx::query(SELECT_ORGANIZATION_DETAIL)
             .bind("my-org")
+            .bind(Option::<Vec<u8>>::None)
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1810,5 +2024,184 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    #[tokio::test]
+    async fn reports_organization_follower_count_and_viewer_state() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let alice = Uuid::now_v7();
+        let bob = Uuid::now_v7();
+        let carol = Uuid::now_v7();
+        test_support::seed_user(&pool, &alice, "alice").await;
+        test_support::seed_user(&pool, &bob, "bob").await;
+        test_support::seed_user(&pool, &carol, "carol").await;
+
+        for user in [&alice, &bob, &alice] {
+            sqlx::query(INSERT_ORGANIZATION_FOLLOW)
+                .bind(user.as_bytes().to_vec())
+                .bind("my-org")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let anonymous = sqlx::query(SELECT_ORGANIZATION_DETAIL)
+            .bind("my-org")
+            .bind(Option::<Vec<u8>>::None)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(anonymous.try_get::<i64, _>("follower_count").unwrap(), 2);
+        assert_eq!(anonymous.try_get::<i64, _>("following").unwrap(), 0);
+
+        let follower = sqlx::query(SELECT_ORGANIZATION_DETAIL)
+            .bind("my-org")
+            .bind(alice.as_bytes().to_vec())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(follower.try_get::<i64, _>("follower_count").unwrap(), 2);
+        assert_eq!(follower.try_get::<i64, _>("following").unwrap(), 1);
+
+        let outsider = sqlx::query(SELECT_ORGANIZATION_DETAIL)
+            .bind("my-org")
+            .bind(carol.as_bytes().to_vec())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(outsider.try_get::<i64, _>("following").unwrap(), 0);
+
+        let missing = sqlx::query(SELECT_ORGANIZATION_DETAIL)
+            .bind("missing")
+            .bind(Option::<Vec<u8>>::None)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+
+        let state = sqlx::query(SELECT_ORGANIZATION_FOLLOW_DETAIL)
+            .bind(alice.as_bytes().to_vec())
+            .bind("my-org")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(state.try_get::<i64, _>("following").unwrap(), 1);
+        assert_eq!(state.try_get::<i64, _>("follower_count").unwrap(), 2);
+
+        let missing_state = sqlx::query(SELECT_ORGANIZATION_FOLLOW_DETAIL)
+            .bind(alice.as_bytes().to_vec())
+            .bind("missing")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(missing_state.is_none());
+    }
+
+    #[tokio::test]
+    async fn organization_follows_are_idempotent_and_delete_to_noop() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let alice = Uuid::now_v7();
+        test_support::seed_user(&pool, &alice, "alice").await;
+
+        for _ in 0..2 {
+            sqlx::query(INSERT_ORGANIZATION_FOLLOW)
+                .bind(alice.as_bytes().to_vec())
+                .bind("my-org")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let follows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM organization_follows")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(follows, 1);
+
+        for _ in 0..2 {
+            sqlx::query(DELETE_ORGANIZATION_FOLLOW)
+                .bind(alice.as_bytes().to_vec())
+                .bind("my-org")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let follows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM organization_follows")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(follows, 0);
+
+        // A missing organization inserts and deletes nothing.
+        sqlx::query(INSERT_ORGANIZATION_FOLLOW)
+            .bind(alice.as_bytes().to_vec())
+            .bind("missing")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(DELETE_ORGANIZATION_FOLLOW)
+            .bind(alice.as_bytes().to_vec())
+            .bind("missing")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let follows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM organization_follows")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(follows, 0);
+    }
+
+    #[tokio::test]
+    async fn lists_organization_followers_in_name_order() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let topi = Uuid::now_v7();
+        let alice = Uuid::now_v7();
+        let outsider = Uuid::now_v7();
+        test_support::seed_user(&pool, &topi, "topi").await;
+        test_support::seed_user(&pool, &alice, "alice").await;
+        test_support::seed_user(&pool, &outsider, "outsider").await;
+        sqlx::query("UPDATE users SET avatar_url = ? WHERE id = ?")
+            .bind("https://example.com/alice.png")
+            .bind(alice.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        for user in [&topi, &alice] {
+            sqlx::query(INSERT_ORGANIZATION_FOLLOW)
+                .bind(user.as_bytes().to_vec())
+                .bind("my-org")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let rows = sqlx::query(SELECT_ORGANIZATION_FOLLOWERS)
+            .bind("my-org")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let names: Vec<String> = rows
+            .iter()
+            .map(|row| row.try_get::<String, _>("display_name").unwrap())
+            .collect();
+        assert_eq!(names, ["alice", "topi"]);
+        assert_eq!(
+            rows[0].try_get::<Option<String>, _>("avatar_url").unwrap(),
+            Some("https://example.com/alice.png".to_owned())
+        );
+
+        let empty = sqlx::query(SELECT_ORGANIZATION_FOLLOWERS)
+            .bind("other")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
     }
 }

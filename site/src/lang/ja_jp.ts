@@ -408,11 +408,44 @@ export const copy: Dictionary = {
     members: "メンバー",
     summary: (repositories, members) =>
       `${repositories.toLocaleString("en-US")} リポジトリ / ${members.toLocaleString("en-US")} メンバー`,
+    followersCount: (count) =>
+      `${count.toLocaleString("en-US")} 人のフォロワー`,
+    follow: "フォローする",
+    following: "フォロー中",
+    followLabel: (following, name) =>
+      `${following ? "フォロー中" : "未フォロー"}、${name}。${
+        following ? "クリックでフォローを解除。" : "クリックでフォローする。"
+      }`,
+    followError: "フォロー状態を更新できませんでした。もう一度お試しください。",
     noRepositories: "リポジトリはまだありません。",
     noMembers: "メンバーはまだいません。",
     noDescription: "説明はありません。",
     member: "メンバー",
     settings: "設定",
+  },
+  organizationFollowers: {
+    meta: (name) => ({
+      title: `${name} のフォロワー — sekai`,
+      description: `${name} をフォローしている人の一覧。`,
+    }),
+    eyebrow: "followers",
+    loading: "フォロワーを読み込み中…",
+    notFoundLabel: "404 / organization",
+    notFoundTitle: "organization が見つかりません",
+    notFoundBody: (name) =>
+      `「${name}」という organization は、このホストに存在しません。`,
+    backHome: "ホームに戻る",
+    errorLabel: "followers",
+    errorTitle: "フォロワーを読み込めませんでした",
+    errorBody:
+      "フォロワーの一覧を取得できませんでした。時間をおいて、もう一度お試しください。",
+    retry: "再読み込み",
+    breadcrumb: "パンくずリスト",
+    heading: "フォロワー",
+    summary: (count) => `${count.toLocaleString("en-US")} 人のフォロワー`,
+    listTitle: "フォローしている人",
+    empty: "この organization にはまだフォロワーがいません。",
+    viewOrganization: "organization を開く",
   },
   organizationSettings: {
     meta: (name) => ({
@@ -602,6 +635,8 @@ export const copy: Dictionary = {
     followingCount: (count) => `${count.toLocaleString("en-US")} フォロー中`,
     followersCount: (count) =>
       `${count.toLocaleString("en-US")} 人のフォロワー`,
+    followingOrganizationsCount: (count) =>
+      `${count.toLocaleString("en-US")} organization`,
     organizations: "所属 organization",
     noOrganizations: "このアカウントはまだ organization に所属していません。",
     starredRepositories: "スターを付けたリポジトリ",
@@ -632,11 +667,15 @@ export const copy: Dictionary = {
     breadcrumb: "パンくずリスト",
     followingHeading: "フォロー中",
     followersHeading: "フォロワー",
+    organizationsHeading: "organization",
     tabsLabel: "フォロー一覧の切り替え",
     followingListTitle: "フォロー中のユーザー",
     followersListTitle: "フォロワー",
+    followingOrganizationsListTitle: "フォロー中の organization",
     followingEmpty: "このアカウントはまだ誰もフォローしていません。",
     followersEmpty: "このアカウントにはまだフォロワーがいません。",
+    followingOrganizationsEmpty:
+      "このアカウントはまだ organization をフォローしていません。",
     viewProfile: "プロフィールを開く",
   },
 };
