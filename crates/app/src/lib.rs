@@ -18,7 +18,8 @@
 //! it hands out: [`WorldHandle`](crate::instance::WorldHandle) for read-only
 //! work (`status`, `diff_world_*`) and
 //! [`WorldHandleMut`](crate::instance::WorldHandleMut) for runs that write
-//! the store or the world (`commit`, `checkout`, `restore`, `update_cache`).
+//! the store or the world (`commit`, `commit_with_cache`, `checkout`,
+//! `restore`, `update_cache`).
 //! Checkout and restore are entries over one rebuild engine; restore adds
 //! a source resolution and git-restore defaults.
 //!

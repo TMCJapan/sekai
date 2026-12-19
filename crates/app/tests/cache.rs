@@ -76,10 +76,20 @@ async fn committed_region_hash<S: SekaiStore>(
 /// The region node hash the file's own chunks produce, computed straight
 /// from the image: the cache key a full commit of this file must name.
 fn file_region_hash(path: impl AsRef<Path>) -> RegionHash {
-    let name = path.as_ref().file_name().unwrap().to_str().unwrap();
+    let path = path.as_ref();
+    let name = path.file_name().unwrap().to_str().unwrap();
     let (rx, rz) = sekai_anvil::parse_region_name(name).unwrap();
+    let kind = match path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+    {
+        Some("poi") => RegionKind::Poi,
+        Some("entities") => RegionKind::Entities,
+        _ => RegionKind::Region,
+    };
     let bytes = std::fs::read(path).unwrap();
-    let image = sekai_anvil::RegionImage::from_bytes(bytes, rx, rz).unwrap();
+    let image = sekai_anvil::RegionImage::from_bytes_with_kind(bytes, rx, rz, kind).unwrap();
     let mut entries = Vec::new();
     image
         .visit_chunks(|chunk| {
@@ -689,6 +699,213 @@ async fn update_cache_skips_empty_region_files() {
     let empty = RegionNode::new(Vec::new()).hash();
     assert_eq!(instance.store().meta().mca_hash(empty).await.unwrap(), None);
     assert_eq!(instance.list_commits().await.unwrap(), []);
+}
+
+/// A whole-world `commit_with_cache` keys cache entries under the committed
+/// region nodes and reports the same counts as the standalone update pass,
+/// including empty files.
+#[tokio::test]
+async fn fused_commit_matches_update_cache_population() {
+    let (root, _guard) = tempdir("cache-fused-world");
+    let world_path = root.join("world");
+    let mut world = HostWorldTree::new(&world_path).unwrap();
+    let store = root.join("store").to_string_lossy().into_owned();
+    let files = [
+        (
+            "region/r.0.0.mca",
+            Dimension::OVERWORLD,
+            RegionKind::Region,
+            vec![(0, 0, chunk_nbt("marker-0")), (1, 0, chunk_nbt("marker-1"))],
+        ),
+        (
+            "DIM-1/region/r.0.0.mca",
+            Dimension::NETHER,
+            RegionKind::Region,
+            vec![(0, 0, chunk_nbt("marker-2"))],
+        ),
+        (
+            "poi/r.0.0.mca",
+            Dimension::OVERWORLD,
+            RegionKind::Poi,
+            vec![(0, 0, chunk_nbt("marker-3"))],
+        ),
+        (
+            "entities/r.0.0.mca",
+            Dimension::OVERWORLD,
+            RegionKind::Entities,
+            vec![(0, 0, chunk_nbt("marker-4"))],
+        ),
+        (
+            "region/r.1.0.mca",
+            Dimension::OVERWORLD,
+            RegionKind::Region,
+            Vec::new(),
+        ),
+    ];
+    for (name, _, _, chunks) in &files {
+        write_region(world_path.join(name), chunks);
+    }
+
+    let mut instance = fixtures::init(&store).await.unwrap();
+    let (report, timings, update_report, update_timings) = instance
+        .world_mut(&mut world)
+        .commit_with_cache(options(), Scope::World, &())
+        .await
+        .unwrap();
+    assert_eq!(report.chunks, 5);
+    assert_eq!(instance.list_commits().await.unwrap().len(), 1);
+    assert_eq!(update_report.files, 5);
+    assert_eq!(update_report.chunks, 5);
+    assert_eq!(update_report.entries, 4);
+    assert_eq!(update_report.existing, 0);
+    assert_eq!(update_report.empty, 1);
+    // The fused run shares its ingest work with the cache: only the cache
+    // puts are reported as the update phase, inside the overall total.
+    assert!(update_timings.discover.is_zero());
+    assert!(update_timings.ingest.is_zero());
+    assert!(update_timings.hash.is_zero());
+    assert_eq!(update_timings.total, update_timings.cache);
+    assert!(timings.total >= update_timings.total);
+
+    for (name, dim, kind, chunks) in &files {
+        let path = world_path.join(name);
+        let (rx, rz) =
+            sekai_anvil::parse_region_name(path.file_name().unwrap().to_str().unwrap()).unwrap();
+        let key = RegionKey::new(*dim, *kind, rx, rz);
+        let committed = committed_region_hash(instance.store(), report.commit, key).await;
+        if chunks.is_empty() {
+            assert!(committed.is_none(), "empty file must name no region node");
+            continue;
+        }
+        let hash = committed.unwrap_or_else(|| panic!("no committed region node for {name}"));
+        assert_eq!(hash, file_region_hash(&path));
+        let image = std::fs::read(&path).unwrap();
+        assert_cached(instance.store(), hash, &image).await;
+    }
+
+    let standalone_store = root.join("store-standalone").to_string_lossy().into_owned();
+    let mut standalone = fixtures::init(&standalone_store).await.unwrap();
+    let (standalone_report, _) = standalone
+        .world_mut(&mut world)
+        .update_cache(update_options(), &())
+        .await
+        .unwrap();
+    assert_eq!(update_report, standalone_report);
+    for (name, _, _, chunks) in &files {
+        if chunks.is_empty() {
+            continue;
+        }
+        let path = world_path.join(name);
+        let image = std::fs::read(&path).unwrap();
+        assert_cached(standalone.store(), file_region_hash(&path), &image).await;
+    }
+}
+
+/// A repeated fused commit keeps the first cached image and reports the
+/// duplicate entry as existing, like the standalone update pass.
+#[tokio::test]
+async fn repeated_fused_commit_keeps_the_first_image() {
+    let (root, _guard) = tempdir("cache-fused-repeat");
+    let world_path = root.join("world");
+    let mut world = HostWorldTree::new(&world_path).unwrap();
+    let store = root.join("store").to_string_lossy().into_owned();
+    let path = world_path.join("region/r.0.0.mca");
+    let chunks = [(0, 0, chunk_nbt("marker-1")), (1, 0, chunk_nbt("marker-2"))];
+    write_region(&path, &chunks);
+    let first_image = std::fs::read(&path).unwrap();
+
+    let mut instance = fixtures::init(&store).await.unwrap();
+    let (first, _, first_update, _) = instance
+        .world_mut(&mut world)
+        .commit_with_cache(options(), Scope::World, &())
+        .await
+        .unwrap();
+    assert_eq!(first_update.entries, 1);
+    assert_eq!(first_update.existing, 0);
+    let key = RegionKey::new(Dimension::OVERWORLD, RegionKind::Region, 0, 0);
+    let hash = committed_region_hash(instance.store(), first.commit, key)
+        .await
+        .unwrap();
+
+    write_region_at(&path, &chunks, 7);
+    let second_image = std::fs::read(&path).unwrap();
+    assert_ne!(first_image, second_image);
+    let (second, _, second_update, _) = instance
+        .world_mut(&mut world)
+        .commit_with_cache(options(), Scope::World, &())
+        .await
+        .unwrap();
+    assert_eq!(second.new_blobs, 0);
+    assert_eq!(second_update.entries, 0);
+    assert_eq!(second_update.existing, 1);
+    assert_eq!(
+        committed_region_hash(instance.store(), second.commit, key).await,
+        Some(hash)
+    );
+    assert_cached(instance.store(), hash, &first_image).await;
+}
+
+/// A partial-scope `commit_with_cache` falls back to the standalone update
+/// pass over the whole world, then records only the scoped chunks.
+#[tokio::test]
+async fn partial_scope_commit_with_cache_falls_back_to_two_passes() {
+    let (root, _guard) = tempdir("cache-fused-partial");
+    let world_path = root.join("world");
+    let mut world = HostWorldTree::new(&world_path).unwrap();
+    let store = root.join("store").to_string_lossy().into_owned();
+    let path0 = world_path.join("region/r.0.0.mca");
+    write_region(&path0, &[(0, 0, chunk_nbt("a")), (1, 0, chunk_nbt("b"))]);
+    let image0 = std::fs::read(&path0).unwrap();
+    let path1 = world_path.join("region/r.1.0.mca");
+    write_region(&path1, &[(32, 0, chunk_nbt("c"))]);
+    let image1 = std::fs::read(&path1).unwrap();
+
+    let mut instance = fixtures::init(&store).await.unwrap();
+    let scope = Scope::Select {
+        kinds: Scope::all_kinds(),
+        areas: vec![(Dimension::OVERWORLD, Area::Rect(Rect::new(0, 0, 0, 0)))],
+    };
+    let (report, timings, update_report, update_timings) = instance
+        .world_mut(&mut world)
+        .commit_with_cache(options(), scope, &())
+        .await
+        .unwrap();
+
+    assert_eq!(report.chunks, 1);
+    assert_eq!(update_report.files, 2);
+    assert_eq!(update_report.chunks, 3);
+    assert_eq!(update_report.entries, 2);
+    assert_eq!(update_report.existing, 0);
+    assert_eq!(update_report.empty, 0);
+    assert_cached(instance.store(), file_region_hash(&path0), &image0).await;
+    assert_cached(instance.store(), file_region_hash(&path1), &image1).await;
+
+    // The scoped commit names a partial region node, which the whole-file
+    // update pass soundly did not cache; the out-of-scope file is untouched.
+    let key0 = RegionKey::new(Dimension::OVERWORLD, RegionKind::Region, 0, 0);
+    let committed0 = committed_region_hash(instance.store(), report.commit, key0)
+        .await
+        .unwrap();
+    assert_ne!(committed0, file_region_hash(&path0));
+    assert_eq!(
+        instance.store().meta().mca_hash(committed0).await.unwrap(),
+        None
+    );
+    let key1 = RegionKey::new(Dimension::OVERWORLD, RegionKind::Region, 1, 0);
+    assert!(
+        committed_region_hash(instance.store(), report.commit, key1)
+            .await
+            .is_none()
+    );
+
+    // The outer total spans both passes; the update timings carry the full
+    // update pass rather than the fused cache-put subset.
+    assert!(timings.total >= update_timings.total);
+    assert!(
+        update_timings.total
+            >= update_timings.discover + update_timings.ingest + update_timings.cache
+    );
+    assert!(update_timings.ingest >= update_timings.hash);
 }
 
 /// An update visits every dimension and region family, caching each file

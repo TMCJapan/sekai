@@ -120,7 +120,9 @@ The boundary rules:
 ## Data Flow
 
 ```text
-commit (sekai commit = update_cache, then commit; --no-cache skips the update):
+commit (sekai commit fuses cache population + record for a whole-world
+        scope; a partial scope runs update_cache, then commit; --no-cache
+        skips population):
   cache update: world read -> normalized region node hash -> cache put
   commit:
     world: region handle -> Vec<u8> image
@@ -340,22 +342,27 @@ See [ADR-0029](docs/adr/0029-region-image-cache.md),
 [ADR-0052](docs/adr/0052-hash-only-region-cache.md), and
 [ADR-0053](docs/adr/0053-meta-store-region-cache.md).
 
-`WorldHandleMut::update_cache` is the only population path: it reads and
-normalizes every discovered file exactly as commit ingest does and puts
+`WorldHandleMut::update_cache` is the standalone population pass: it reads
+and normalizes every discovered file exactly as commit ingest does and puts
 the image content hash under the file's own region node - no committed
 tree is needed to confirm it, and the pass works on an unborn store. The
 collected rows are written in one metadata transaction after the shared
-world lock drops, so one pass pays one durable commit rather than one
+world lock drops, so the pass pays one durable commit rather than one
 fsync per file. It fails loudly on an unhashable payload or a cache write
-failure, since updating the cache is its whole point. Commit itself
-records history only;
-`sekai commit` composes the two operations, running the update pass before
+failure, since updating the cache is its whole point. A whole-world
+`sekai commit` fuses population with the record into one ingest pass
+(`commit_with_cache`): each file is read, normalized, and hashed once, its
+chunk payloads reach the CAS, and the same image's content hash keys its
+cache entry under the region node its own chunks produce; the collected
+rows are still written together in one metadata transaction before the
+blob sync. A partial scope falls back to running the update pass before
 recording, so a stable world leaves the commit naming exactly the hashes
-just cached. `sekai commit --no-cache` skips the update pass and records
-history only, leaving the cache untouched (the same history-only choice a
-library caller makes by calling `commit` without `update_cache`).
-See [ADR-0033](docs/adr/0033-cache-update-commit-free-population.md) and
-[ADR-0034](docs/adr/0034-commit-as-cache-update-plus-record.md).
+just cached. `sekai commit --no-cache` records history only, leaving the
+cache untouched (the same history-only choice a library caller makes by
+calling `commit` without `update_cache`).
+See [ADR-0033](docs/adr/0033-cache-update-commit-free-population.md),
+[ADR-0034](docs/adr/0034-commit-as-cache-update-plus-record.md), and
+[ADR-0051](docs/adr/0051-fused-commit-cache-population.md).
 
 Diff and the status preview consume the cache as a best-effort proof pass:
 storage reads the region hashes the commit names (`commit_region_hashes`),

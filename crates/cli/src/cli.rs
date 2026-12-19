@@ -48,8 +48,8 @@ pub enum Command {
         /// Ingest worker count. `0` means one per CPU.
         #[arg(long, default_value = "0")]
         jobs: usize,
-        /// Skip the pre-commit cache update pass (ADR-0034): record
-        /// history only, leaving the region-image cache untouched.
+        /// Skip cache population (ADR-0051): record history only, leaving
+        /// the region-image cache untouched.
         #[arg(long)]
         no_cache: bool,
         /// World portion to record (default: whole world).

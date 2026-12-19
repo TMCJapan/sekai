@@ -68,6 +68,13 @@ error envelope (`short object ID <prefix> is ambiguous: <candidates>`),
 and a prefix matching nothing is `unknown commit: <prefix>`. Existing
 payload shapes are unchanged.
 
+Semantics change (ADR-0051): a whole-world `commit` fuses the cache update
+and the record into one pass. In `commit --timing`, `total_ms` is now the
+fused run's wall time (`CommitTimings.total`) rather than the sum of two
+passes, and `cache_ms` measures the cache-put subset of that run instead of
+a separate pre-commit pass. Field names and shapes are unchanged; a partial
+scope still runs the two passes (ADR-0034) and reports their sum.
+
 Change: `log` takes a range, `log <a>..<b>`: the commits `b`'s history
 holds and `a`'s does not, in the same order and shape as `log <b>`. An
 omitted side is HEAD (`main..`, `..dev`). A range with more than one
@@ -249,11 +256,15 @@ With `--timing` the `total_ms`/`phases`/`regions` block is appended:
 }
 ```
 
-`sekai commit` runs the commit-free cache update before recording
-(ADR-0034): `cache_ms` measures that update pass, `total_ms` spans both
-passes, and the remaining phases and `regions` rows describe the commit
-itself. With `--no-cache` the update pass is skipped: `cache_ms` is `0`,
-`total_ms` spans the commit alone, and the payload shape is unchanged.
+`sekai commit` populates the region-image cache in the same ingest for a
+whole-world scope (ADR-0051): `cache_ms` measures the cache-put subset of
+that run, `total_ms` spans the whole run, and the remaining phases and
+`regions` rows describe the shared ingest and record. A partial scope falls
+back to running the commit-free cache update before recording (ADR-0034):
+`cache_ms` measures that update pass, `total_ms` spans both passes, and the
+remaining phases and `regions` rows describe the commit itself. With
+`--no-cache` population is skipped: `cache_ms` is `0`, `total_ms` spans the
+commit alone, and the payload shape is unchanged.
 
 ### `status`
 

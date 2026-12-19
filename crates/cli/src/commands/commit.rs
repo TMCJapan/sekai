@@ -1,15 +1,13 @@
 //! Commit subcommand execution, DTOs, and output rendering.
 //!
-//! `sekai commit` is two sequential app operations (ADR-0034): the
-//! commit-free cache update warms the region-image cache from the live
-//! world, then the commit records history. The `cache_ms` phase reports
-//! the update pass; `total_ms` spans both. `--no-cache` skips the update
-//! pass, leaving `cache_ms` at zero and the cache untouched.
+//! `sekai commit` fuses the cache update and the record into one ingest pass
+//! for a whole-world scope (ADR-0051); a partial scope falls back to the two
+//! sequential operations (ADR-0034). `cache_ms` reports the cache puts and
+//! `total_ms` spans the whole run. `--no-cache` records history only, leaving
+//! `cache_ms` at zero and the cache untouched.
 
 use anyhow::Context as _;
-use sekai_app::{
-    CacheUpdateOptions, CacheUpdateTimings, CommitOptions, CommitReport, CommitTimings,
-};
+use sekai_app::{CacheUpdateTimings, CommitOptions, CommitReport, CommitTimings};
 use sekai_platform::thread::ThreadRunner;
 use sekai_storage_local::LocalStore;
 use sekai_world_local::HostWorldTree;
@@ -43,31 +41,25 @@ pub async fn run(
     .with_context(|| format!("commit of {} failed", world_path.as_ref().display()))?;
     let scope = resolve_selection(&instance, selection).await?;
     let bars = Bars::new(out.progress);
-    // Cache update first, record second: the update keys each file under
-    // the region node its own chunks produce, so a stable world leaves the
-    // commit naming exactly the hashes just cached (ADR-0034). `--no-cache`
-    // skips the pass; zero timings keep `cache_ms` at 0 and `total_ms`
-    // spanning the commit alone, so the payload shape is unchanged.
-    let update_timings = if no_cache {
-        CacheUpdateTimings::default()
-    } else {
-        let (_, update_timings) = instance
+    // A whole-world commit fuses the cache update and the record into one pass
+    // (ADR-0051); `commit_with_cache` falls back to the two-pass composition
+    // for a partial scope. `--no-cache` records history only, leaving the cache
+    // untouched and `cache_ms` at 0.
+    let (report, timings, update_timings) = if no_cache {
+        let (report, timings) = instance
             .world_mut(&mut world)
-            .update_cache(CacheUpdateOptions::default(), &bars)
+            .commit(CommitOptions::default(), scope, &bars)
             .await
-            .with_context(|| {
-                format!(
-                    "cache update before commit of {} failed",
-                    world_path.as_ref().display()
-                )
-            })?;
-        update_timings
+            .with_context(|| format!("commit of {} failed", world_path.as_ref().display()))?;
+        (report, timings, CacheUpdateTimings::default())
+    } else {
+        let (report, timings, _, update_timings) = instance
+            .world_mut(&mut world)
+            .commit_with_cache(CommitOptions::default(), scope, &bars)
+            .await
+            .with_context(|| format!("commit of {} failed", world_path.as_ref().display()))?;
+        (report, timings, update_timings)
     };
-    let (report, timings) = instance
-        .world_mut(&mut world)
-        .commit(CommitOptions::default(), scope, &bars)
-        .await
-        .with_context(|| format!("commit of {} failed", world_path.as_ref().display()))?;
     if out.json {
         println!(
             "{}",
@@ -119,7 +111,8 @@ struct CommitPhases {
     hash_ms: u128,
     cas_put_ms: u128,
     db_apply_ms: u128,
-    /// The cache update pass run before recording (ADR-0034).
+    /// The cache-put subset of the fused whole-world run, or the
+    /// standalone update pass total on a partial-scope fallback (ADR-0051).
     cache_ms: u128,
 }
 
@@ -154,7 +147,7 @@ fn commit_payload(
         // while `then_some` eagerly builds the timing block (and a copy of
         // every region's location) even without `--timing`.
         timing: timing.then(|| CommitTiming {
-            total_ms: (timings.total + update_timings.total).as_millis(),
+            total_ms: timings.total.as_millis(),
             phases: CommitPhases {
                 discover_ms: timings.discover.as_millis(),
                 universe_load_ms: timings.universe_load.as_millis(),
@@ -186,7 +179,7 @@ fn print_timing_table(timings: &CommitTimings, update_timings: &CacheUpdateTimin
         "{}",
         style.dim(&format!(
             "timing total={}ms discover={}ms universe={}ms open={}ms ingest={}ms (hash={}ms cas={}ms) db={}ms cache={}ms ingested_files={}",
-            (timings.total + update_timings.total).as_millis(),
+            timings.total.as_millis(),
             timings.discover.as_millis(),
             timings.universe_load.as_millis(),
             timings.region_open.as_millis(),
@@ -264,7 +257,7 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&payload_timed).unwrap(),
             format!(
-                r#"{{"commit":"{id}","chunks":40,"new_blobs":2,"tombstones":0,"total_ms":220,"phases":{{"discover_ms":1,"universe_load_ms":2,"region_open_ms":4,"ingest_ms":50,"hash_ms":6,"cas_put_ms":7,"db_apply_ms":8,"cache_ms":120}},"regions":[{{"path":"region/r.0.0.mca","chunks":32,"open_ms":4,"ingest_ms":5,"hash_ms":6,"cas_ms":7}}]}}"#
+                r#"{{"commit":"{id}","chunks":40,"new_blobs":2,"tombstones":0,"total_ms":100,"phases":{{"discover_ms":1,"universe_load_ms":2,"region_open_ms":4,"ingest_ms":50,"hash_ms":6,"cas_put_ms":7,"db_apply_ms":8,"cache_ms":120}},"regions":[{{"path":"region/r.0.0.mca","chunks":32,"open_ms":4,"ingest_ms":5,"hash_ms":6,"cas_ms":7}}]}}"#
             )
         );
     }
