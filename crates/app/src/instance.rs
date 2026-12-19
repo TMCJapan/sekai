@@ -115,7 +115,8 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             .ok_or(AppError::NoCommits)
     }
 
-    /// Resolve a revision (`HEAD`, a commit ID, or a branch, with an
+    /// Resolve a revision (`HEAD`, a full or abbreviated commit ID, or a
+    /// branch/tag/remote-tracking ref, with an
     /// optional `~<n>`) to a commit.
     pub async fn resolve_revision(&self, revision: &Revision) -> Result<CommitId, AppError> {
         sekai_storage::graph::resolve_revision(self.store.meta(), revision)

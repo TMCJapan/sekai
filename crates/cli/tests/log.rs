@@ -100,6 +100,19 @@ fn a_revision_starts_the_history_elsewhere() {
     assert_eq!(logged(&store, &["HEAD~1"]), history[1..]);
     assert_eq!(logged(&store, &[&history[1]]), history[1..]);
     assert_eq!(logged(&store, &["main"]), history);
+
+    // A short commit ID resolves like a full one, case-insensitively, and
+    // accepts a `~` step.
+    let short = &history[1][..7];
+    assert_eq!(logged(&store, &[short]), history[1..]);
+    assert_eq!(logged(&store, &[&short.to_ascii_uppercase()]), history[1..]);
+    let parent = format!("{}~", &history[0][..7]);
+    assert_eq!(logged(&store, &[&parent]), history[1..]);
+
+    let missing = sekai(&store, &["log", "0000000"]);
+    let (code, stderr) = failure(&missing);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("unknown commit: 0000000"), "{stderr}");
 }
 
 #[test]

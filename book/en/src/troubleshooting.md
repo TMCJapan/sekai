@@ -3,10 +3,13 @@
 - `no store at <path>` — the store was never initialized. Run
   `sekai init` (with the same `--store`) first; only `init` creates a
   store, every other command fails without creating anything.
-- `unknown commit: <hash>` — no commit with that hash exists in this
-  store. Check `log` and copy the full 64-character hash. IDs are
-  content-derived: the same parents, timestamp, and delta always produce
-  the same hash, so an identical history in another store shares it.
+- `unknown commit: <hash>` — no commit with that hash or short-hash
+  prefix exists in this store. Check `log` and copy the full 64-character
+  hash or a unique prefix of at least 4 hex digits. `short object ID
+  <prefix> is ambiguous` means several commits share that prefix; use a
+  longer prefix. IDs are content-derived: the same parents, timestamp, and
+  delta always produce the same hash, so an identical history in another
+  store shares it.
 - `you must specify path(s) to restore` — restore requires a selection,
   like git restore's pathspec. Spell areas with `--in`/`--region` or
   name a saved scope with `--scope`; `--kind` alone spells no path.

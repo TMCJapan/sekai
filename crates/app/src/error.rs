@@ -51,6 +51,8 @@ pub(crate) fn revision_error(error: ResolveError<StorageError>) -> AppError {
     match error {
         ResolveError::Meta(source) => AppError::Storage(source),
         other @ (ResolveError::UnknownCommit { .. }
+        | ResolveError::UnknownCommitPrefix { .. }
+        | ResolveError::AmbiguousCommit { .. }
         | ResolveError::UnknownRef { .. }
         | ResolveError::AmbiguousRef { .. }
         | ResolveError::UnbornHead { .. }
