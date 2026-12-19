@@ -201,3 +201,44 @@ impl core::error::Error for ChunkHashError {
         }
     }
 }
+
+/// Why a chunk payload failed verification against an expected hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChunkVerifyError {
+    /// The stored payload could not be decompressed.
+    Decompress(AnvilError),
+    /// The payload decoded, but normalized to a different hash.
+    Mismatch {
+        /// Hash the payload normalized to.
+        actual: sekai_util::ChunkHash,
+    },
+    /// The payload is neither a `region` level chunk nor valid NBT matching
+    /// the expected raw-NBT digest.
+    NotAChunk,
+}
+
+impl fmt::Display for ChunkVerifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decompress(source) => {
+                write!(f, "payload is not a decodable chunk: {source}")
+            }
+            Self::Mismatch { actual } => write!(f, "normalized to {actual}, not its key"),
+            Self::NotAChunk => {
+                write!(
+                    f,
+                    "payload is not a normalized chunk for either accepted kind"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for ChunkVerifyError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Decompress(source) => Some(source),
+            Self::Mismatch { .. } | Self::NotAChunk => None,
+        }
+    }
+}

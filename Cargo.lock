@@ -2440,6 +2440,7 @@ dependencies = [
  "futures-util",
  "jiff",
  "postcard",
+ "sekai-anvil",
  "sekai-remote-client",
  "sekai-storage",
  "sekai-util",

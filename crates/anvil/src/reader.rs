@@ -2,9 +2,9 @@
 
 use alloc::vec::Vec;
 
-use sekai_util::{ChunkHash, RegionKind};
+use sekai_util::{ChunkHash, RegionKind, hash_bytes};
 
-use crate::error::{AnvilError, ChunkHashError};
+use crate::error::{AnvilError, ChunkHashError, ChunkVerifyError};
 use crate::region::{FIRST_DATA_SECTOR, RegionLoc, SECTOR_LEN, TABLE_ENTRIES};
 
 /// One present chunk and its exact stored payload.
@@ -62,6 +62,30 @@ impl<'a> Chunk<'a> {
     /// avoid a second pass. The result matches [`Self::normalized_hash`].
     pub fn normalized_hash_from_nbt(&self, raw_nbt: &[u8]) -> Result<ChunkHash, ChunkHashError> {
         crate::nbt::chunk_key(self.kind, raw_nbt)
+    }
+}
+
+/// Verifies that `payload` decodes and normalizes to `expected` under either
+/// legal chunk-key rule.
+///
+/// The remote wire format does not carry the region kind, so a received
+/// payload is accepted when either the raw-NBT digest used by the
+/// `entities`/`poi` families or the `region` normalized digest matches
+/// `expected`. The payload is decompressed once, and a raw digest that
+/// already matches skips the level-chunk parse.
+pub fn verify_chunk_hash(expected: ChunkHash, payload: &[u8]) -> Result<(), ChunkVerifyError> {
+    let mut raw_nbt = Vec::new();
+    crate::codec::decompress_into(payload, &mut raw_nbt).map_err(ChunkVerifyError::Decompress)?;
+
+    let raw_hash = ChunkHash::new(hash_bytes(&raw_nbt));
+    if raw_hash == expected && crate::nbt::validate_nbt(&raw_nbt).is_ok() {
+        return Ok(());
+    }
+
+    match Chunk::new(RegionKind::Region, 0, 0, payload).normalized_hash_from_nbt(&raw_nbt) {
+        Ok(actual) if actual == expected => Ok(()),
+        Ok(actual) => Err(ChunkVerifyError::Mismatch { actual }),
+        Err(_) => Err(ChunkVerifyError::NotAChunk),
     }
 }
 

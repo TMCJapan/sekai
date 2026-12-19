@@ -18,6 +18,7 @@ base64 = "0.23"
 futures-util.workspace = true
 jiff.workspace = true
 postcard.workspace = true
+sekai-anvil.workspace = true
 sekai-remote-client.workspace = true
 sekai-storage.workspace = true
 sekai-util.workspace = true

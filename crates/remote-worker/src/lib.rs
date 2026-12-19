@@ -6,14 +6,14 @@
 //! registry bound as `DB` (ADR-0044). `GET /health`, `/v1/organizations`,
 //! its public detail, avatar and member listings, `GET /v1/repos`, repository
 //! create/detail, one-star-per-user toggles, public user profiles, and the
-//! read side of the sync protocol (`info/refs` and `fetch`) exist so far;
+//! sync protocol (`info/refs`, `fetch`, and `push`) exist so far;
 //! organizations group users and own the repository namespace, so creation
 //! and listing share the registry, keyed by immutable UUID v7 ids so rename
 //! and transfer can move the address (ADR-0042, ADR-0043, ADR-0045,
 //! ADR-0046). Public profiles also expose follow counts, a follow toggle,
 //! and following / follower listings (ADR-0054), and accounts can follow
 //! organizations with follower and followed-organization listings
-//! (ADR-0057). The push side of the sync surface grows as ADR-0041 lands.
+//! (ADR-0057).
 //!
 //! `/api/auth` backs the static site's account pages. Account state lives in
 //! the same D1 database through the `DB` binding; the site itself ships no

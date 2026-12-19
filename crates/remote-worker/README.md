@@ -15,8 +15,9 @@ the native `remote` crate.
 
 `GET /health`, `/v1/organizations`, `GET /v1/repos`, `POST /v1/repos`,
 repository detail, repository stars, the public stargazer listing, the
-public user profile, and the sync read endpoints (`info/refs` and `fetch`)
-are implemented so far. An
+public user profile, and the sync endpoints (`info/refs`, `fetch`, and
+`push`) are implemented so far. Push requires a signed-in member of the
+repository's owning organization. An
 organization owns a namespace and records its members:
 `POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
@@ -110,6 +111,7 @@ anonymous:
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
 | GET    | `/v1/repos/:organization/:name/info/refs` | Advertise the repository's refs (sync entry point) |
 | POST   | `/v1/repos/:organization/:name/fetch` | Stream the wanted object closure minus what the client has |
+| POST   | `/v1/repos/:organization/:name/push` | Verify objects and apply compare-and-swap ref commands (signed in, organization member) |
 | GET    | `/v1/users/:id`       | Public profile, follow counts, viewer state, organizations, and starred repositories |
 | GET    | `/v1/users/:id/following` | Public accounts the user follows              |
 | GET    | `/v1/users/:id/following/organizations` | Public organizations the user follows |
@@ -190,8 +192,8 @@ an allowed `Origin` (`403 invalid_origin` otherwise); an explicit
 `Authorization: Bearer` header is exempt because it is not an ambient
 credential - a cross-site form cannot set it, and a cross-site fetch
 that does triggers a preflight the boundary already gates - so the CLI
-works without an `Origin`. The `/v1` writes (repository create/star and
-organization create/members) share this one check (`origin::csrf_allows`).
+works without an `Origin`. The `/v1` writes (repository create/star, push,
+and organization create/members) share this one check (`origin::csrf_allows`).
 See `.dev.vars.example` for the split-deployment variables.
 
 ## Develop
