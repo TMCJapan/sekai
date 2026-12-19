@@ -48,8 +48,13 @@ display-name order ([ADR-0049](../../docs/adr/0049-repository-stargazers.md)).
 The public organization member listing carries the same public account id,
 which is the profile address.
 `GET /v1/users/:id` answers the account's display name, avatar, join date,
-organization memberships, and starred repositories in one response
-([ADR-0050](../../docs/adr/0050-user-profile-page.md)).
+follower/following counts, the viewer's follow state, organization
+memberships, and starred repositories in one response
+([ADR-0050](../../docs/adr/0050-user-profile-page.md)). Signed-in users can
+follow an account once (`POST`/`DELETE /v1/users/:id/follow`), and the
+public following/follower listings read the same relationship
+([ADR-0054](../../docs/adr/0054-user-follows.md),
+`migrations/0008_user_follows.sql`).
 
 `/api/auth` backs the static site's sign-in, account, and session pages
 against the same `DB` database (`migrations/0002_auth.sql`):
@@ -83,7 +88,11 @@ anonymous:
 | GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles with account ids |
 | POST   | `/v1/repos/:organization/:name/star` | Star the repository (signed in, idempotent) |
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
-| GET    | `/v1/users/:id`       | Public profile, organizations, and starred repositories |
+| GET    | `/v1/users/:id`       | Public profile, follow counts, viewer state, organizations, and starred repositories |
+| GET    | `/v1/users/:id/following` | Public accounts the user follows              |
+| GET    | `/v1/users/:id/followers` | Public accounts following the user            |
+| POST   | `/v1/users/:id/follow` | Follow the account (signed in, idempotent)         |
+| DELETE | `/v1/users/:id/follow` | Unfollow the account (signed in, idempotent)       |
 
 `GET /api/auth/session` refreshes the cookie so its lifetime slides with
 the stored 30-day expiry.
@@ -384,8 +393,9 @@ One-time setup:
   `0003_organization_members.sql` joins the two,
   `0004_device_auth.sql` adds the CLI device flow,
   `0005_repository_stars.sql` adds stars, `0006_commits.sql` adds the
-  content-addressed commit graph, and `0007_refs.sql` adds per-repository
-  refs. A repository is born into a `histories` namespace; a fork shares
+  content-addressed commit graph, `0007_refs.sql` adds per-repository
+  refs, and `0008_user_follows.sql` adds directed account follows. A
+  repository is born into a `histories` namespace; a fork shares
   its source's history so the network stores each commit once, while
   unrelated repositories stay isolated (ADR-0050). The schema is
   pre-release: databases that applied an older migration version must be
@@ -397,10 +407,11 @@ One-time setup:
   `src/routes/auth/store.rs` tests, covering the sign-in batch, the
   owner-guarded link, single-use/provider-bound flow consumption,
   pending-flow caps, device-flow approval and single-use token consumption,
-  and cleanup. The organization/repository SQL has its own SQLite tests in
-  `src/routes/organizations.rs` and `src/routes/repos.rs`, and the
-  commit-graph schema (shared histories, fork isolation, and the cascade
-  rules) is tested in `src/routes/commits.rs`. The D1 JS bridge
+  and cleanup. The organization/repository/user SQL has its own SQLite
+  tests in `src/routes/organizations.rs`, `src/routes/repos.rs`, and
+  `src/routes/users.rs`, and the commit-graph schema (shared histories,
+  fork isolation, and the cascade rules) is tested in
+  `src/routes/commits.rs`. The D1 JS bridge
   itself is verified by the wasm build and a `wrangler dev` round trip.
 - `compatibility_date` is pinned to the newest date the local workerd
   supports; bump it together with wrangler upgrades.

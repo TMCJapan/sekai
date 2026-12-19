@@ -4,7 +4,8 @@
 //! new endpoints register here. `auth` serves the static site's account
 //! pages, `organizations` owns the namespace and membership, `repos` owns
 //! the repository registry, detail, and stars, and `users` owns the public
-//! profile pages; the sync push/pull surface grows as ADR-0041 lands.
+//! profile pages and follows; the sync push/pull surface grows as ADR-0041
+//! lands.
 
 mod auth;
 mod health;
@@ -89,6 +90,10 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         )
         .post_async("/v1/repos/:organization/:name/star", repos::star)
         .delete_async("/v1/repos/:organization/:name/star", repos::unstar)
+        .get_async("/v1/users/:id/following", users::following)
+        .get_async("/v1/users/:id/followers", users::followers)
+        .post_async("/v1/users/:id/follow", users::follow)
+        .delete_async("/v1/users/:id/follow", users::unfollow)
         .get_async("/v1/users/:id", users::detail)
         .get_async("/api/auth/session", auth::session)
         .post_async("/api/auth/logout", auth::logout)

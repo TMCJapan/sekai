@@ -417,11 +417,39 @@ export interface Dictionary {
     memberSince: (date: string) => string;
     accountId: string;
     accountSettings: string;
+    follow: string;
+    following: string;
+    followLabel: (following: boolean, name: string) => string;
+    followError: string;
+    followingCount: (count: number) => string;
+    followersCount: (count: number) => string;
     organizations: string;
     noOrganizations: string;
     starredRepositories: string;
     noStarredRepositories: string;
     noDescription: string;
+  };
+  userFollows: {
+    meta: { title: string; description: string };
+    eyebrow: string;
+    loading: string;
+    notFoundLabel: string;
+    notFoundTitle: string;
+    notFoundBody: (id: string) => string;
+    backHome: string;
+    errorLabel: string;
+    errorTitle: string;
+    errorBody: string;
+    retry: string;
+    breadcrumb: string;
+    followingHeading: string;
+    followersHeading: string;
+    tabsLabel: string;
+    followingListTitle: string;
+    followersListTitle: string;
+    followingEmpty: string;
+    followersEmpty: string;
+    viewProfile: string;
   };
 }
 

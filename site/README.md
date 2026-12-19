@@ -5,8 +5,10 @@ The site for sekai: a landing page plus `/login`, `/account`, `/new`,
 `/<organization-name>`, the public repository page at
 `/<organization-name>/<repository-name>`, its stargazers page at
 `/<organization-name>/<repository-name>/stargazers`, the public user page
-at `/users/<account-id>`, and organization settings at
-`/organizations/<organization-name>/settings`, built as a Vue 3
+at `/users/<account-id>`, its following/follower lists at
+`/users/<account-id>/following` and `/users/<account-id>/followers`, and
+organization settings at `/organizations/<organization-name>/settings`,
+built as a Vue 3
 single-page app with [Vue Router](https://router.vuejs.org) and compiled by
 [Vize](https://vizejs.dev) through
 [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
@@ -88,12 +90,22 @@ with no stars shows an empty list. The repository page's Details panel links
 its star count to this page.
 
 `/users/<account-id>` is public as well. It reads `GET /v1/users/<id>`, which
-returns the account's display name, avatar, join date, organization
-memberships, and starred repositories in one response. An unknown or
-malformed id shows the not-found state. Public organization member and
-stargazer listings now include the account id, so their names link to the
-user page; the account page links a signed-in visitor to their own public
-profile.
+returns the account's display name, avatar, join date, follower/following
+counts, the viewer's follow state, organization memberships, and starred
+repositories in one response. An unknown or malformed id shows the
+not-found state. Public organization member and stargazer listings now
+include the account id, so their names link to the user page; the account
+page links a signed-in visitor to their own public profile. The profile
+shows the `<n> Following` and `<n> Followers` counts as links to the follow
+lists; another account's profile also renders a follow toggle (`POST` or
+`DELETE /v1/users/<id>/follow`) and an anonymous click returns to `/login`
+with the profile as `next`.
+
+`/users/<account-id>/following` and `/users/<account-id>/followers` show the
+public follow lists read from `GET /v1/users/<id>/following` and
+`GET /v1/users/<id>/followers`. The two tabs switch between the lists and
+show the live counts, while each row links to the account's profile; an
+unknown account shows the not-found state.
 
 The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
 browser only receives an opaque session cookie; the database stores its SHA-256
@@ -166,6 +178,7 @@ run with `bunx -b`.
   - `repository/index.vue` — `/<organization-name>/<repository-name>`
   - `repository-stargazers/index.vue` — `/<organization-name>/<repository-name>/stargazers`
   - `user/index.vue` — `/users/<account-id>`
+  - `user-follows/index.vue` — `/users/<account-id>/following` and `/users/<account-id>/followers`
   - `organization-settings/index.vue` — `/organizations/<name>/settings`
     shell; `general.vue` and `members.vue` are its tab panels
 - `src/App.vue` — app shell around the router view
@@ -177,7 +190,7 @@ run with `bunx -b`.
   settings members, member search, add/remove, and creation
 - `src/repos.ts` — repository listing, detail resolution, creation, star
   toggles and stargazer listing, and client-side address validation
-- `src/users.ts` — public account profile reads
+- `src/users.ts` — public account profile reads, follow toggle, and following/follower listings
 - `src/api.ts` — API base URL, shared request helper, and OAuth start links
 - `src/api-types.ts` — wire types mirroring the Rust DTOs
 - `src/styles.css` — design tokens and shared primitives

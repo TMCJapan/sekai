@@ -5,8 +5,10 @@
  * The public organization detail and member listing live under
  * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`;
  * the public stargazer listing lives under
- * `GET /v1/repos/:organization/:name/stargazers`, and the public profile
- * under `GET /v1/users/:id`.
+ * `GET /v1/repos/:organization/:name/stargazers`, and the public profile,
+ * follow toggle, and following/follower listings live under
+ * `GET /v1/users/:id`, `POST`/`DELETE /v1/users/:id/follow`, and
+ * `GET /v1/users/:id/following` / `GET /v1/users/:id/followers`.
  *
  * Keep these in sync with the Rust DTOs in
  * `crates/remote-worker/src/routes/auth/dto.rs`,
@@ -131,8 +133,26 @@ export interface UserProfile {
   displayName: string;
   avatarUrl: string | null;
   createdAt: string;
+  followerCount: number;
+  followingCount: number;
+  following: boolean;
   organizations: OrganizationSummary[];
   starredRepositories: RepositorySummary[];
+}
+
+/** One public account shown on a following or follower listing. */
+export interface FollowUser {
+  /** Account id, used as the public profile address. */
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+/** `POST`/`DELETE /v1/users/:id/follow`; idempotent. */
+export interface UserFollowState {
+  following: boolean;
+  followerCount: number;
+  followingCount: number;
 }
 
 /**
