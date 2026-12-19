@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 base64 = "0.23"
 jiff.workspace = true
+sekai-storage.workspace = true
 sekai-util.workspace = true
 serde.workspace = true
 sha2.workspace = true
