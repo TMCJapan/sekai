@@ -13,7 +13,7 @@ use core::str::FromStr;
 use sekai_platform::{thread::ThreadRunner, time::Clock};
 use sekai_remote_client::{RemoteClient, RemoteObject, RemoteRef};
 use sekai_storage::{DimNode, RegionNode, RootNode, TreeNodes};
-use sekai_util::{Commit, CommitId, Ref, RefKind, RefName, Remote};
+use sekai_util::{ChunkHash, Commit, CommitId, Ref, RefKind, RefName, Remote};
 
 use crate::error::AppError;
 use crate::instance::SekaiInstance;
@@ -231,13 +231,13 @@ async fn receive_objects<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
 ) -> Result<(), AppError> {
     let mut nodes = TreeNodes::default();
     let mut commits: BTreeMap<CommitId, Commit> = BTreeMap::new();
-    let mut new_blobs = 0usize;
+    let mut blobs: Vec<(ChunkHash, Vec<u8>)> = Vec::new();
+    let mut received_blobs = BTreeSet::new();
     for object in objects {
         match object {
             RemoteObject::Blob { hash, payload } => {
-                if instance.put_blob(hash, &payload).await? {
-                    new_blobs += 1;
-                }
+                received_blobs.insert(hash);
+                blobs.push((hash, payload));
             }
             RemoteObject::Root { hash, payload } => {
                 nodes.root.insert(hash, payload);
@@ -253,13 +253,22 @@ async fn receive_objects<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
             }
         }
     }
+    for commit in commits.values() {
+        if commit.parents.len() > 1 {
+            return Err(fetch_error(format!(
+                "fetched commit {} has multiple parents; merge commits are not supported",
+                commit.id
+            )));
+        }
+    }
+    let new_blobs = instance.put_blobs(blobs).await?;
     if new_blobs > 0 {
         instance
             .sync_blobs()
             .await
             .map_err(|err| fetch_error(format!("failed to sync fetched blobs: {err}")))?;
     }
-    validate_closure(instance, &commits, &nodes).await?;
+    validate_closure(instance, &commits, &nodes, &received_blobs).await?;
     let ordered = order_commits(commits)?;
     instance
         .receive_objects(&ordered, &nodes)
@@ -271,10 +280,14 @@ async fn receive_objects<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
 /// Verify that every received commit's tree and blob closure is complete,
 /// using received objects and the local store together, before any
 /// metadata names them.
+///
+/// Locally stored nodes were validated when stored, so a subtree already
+/// present locally is only checked for existence and not walked again.
 async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
     instance: &SekaiInstance<S, T, B>,
     commits: &BTreeMap<CommitId, Commit>,
     nodes: &TreeNodes,
+    received_blobs: &BTreeSet<ChunkHash>,
 ) -> Result<(), AppError> {
     for commit in commits.values() {
         for parent in &commit.parents {
@@ -287,71 +300,68 @@ async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
         }
     }
 
-    let mut pending_roots: BTreeSet<_> = commits.values().map(|commit| commit.root).collect();
-    let mut seen_roots = BTreeSet::new();
+    let roots: BTreeSet<_> = commits.values().map(|commit| commit.root).collect();
     let mut pending_dims = BTreeSet::new();
-    let mut seen_dims = BTreeSet::new();
-    let mut pending_regions = BTreeSet::new();
-    let mut seen_regions = BTreeSet::new();
-    let mut blobs = BTreeSet::new();
+    for root in roots {
+        if let Some(bytes) = nodes.root.get(&root) {
+            let node = RootNode::decode(bytes, root).map_err(|err| {
+                fetch_error(format!("fetched root node {root} is invalid: {err}"))
+            })?;
+            pending_dims.extend(node.entries().iter().map(sekai_storage::RootEntry::hash));
+        } else {
+            instance.read_root_node(root).await.map_err(|err| {
+                fetch_error(format!(
+                    "fetched commit tree is missing root node {root}: {err}"
+                ))
+            })?;
+        }
+    }
 
-    while let Some(hash) = pending_roots.pop_first() {
-        if !seen_roots.insert(hash) {
-            continue;
-        }
-        let node = if let Some(bytes) = nodes.root.get(&hash) {
-            RootNode::decode(bytes, hash)
-                .map_err(|err| fetch_error(format!("fetched root node {hash} is invalid: {err}")))?
+    let mut pending_regions = BTreeSet::new();
+    let mut local_dims = Vec::new();
+    for hash in pending_dims {
+        if let Some(bytes) = nodes.dim.get(&hash) {
+            let node = DimNode::decode(bytes, hash)
+                .map_err(|err| fetch_error(format!("fetched dim node {hash} is invalid: {err}")))?;
+            pending_regions.extend(node.entries().iter().map(sekai_storage::DimEntry::hash));
         } else {
-            instance.read_root_node(hash).await.map_err(|err| {
-                fetch_error(format!(
-                    "fetched commit tree is missing root node {hash}: {err}"
-                ))
-            })?
-        };
-        for entry in node.entries() {
-            pending_dims.insert(entry.hash());
+            local_dims.push(hash);
         }
     }
-    while let Some(hash) = pending_dims.pop_first() {
-        if !seen_dims.insert(hash) {
-            continue;
-        }
-        let node = if let Some(bytes) = nodes.dim.get(&hash) {
-            DimNode::decode(bytes, hash)
-                .map_err(|err| fetch_error(format!("fetched dim node {hash} is invalid: {err}")))?
-        } else {
-            instance.read_dim_node(hash).await.map_err(|err| {
-                fetch_error(format!(
-                    "fetched commit tree is missing dim node {hash}: {err}"
-                ))
-            })?
-        };
-        for entry in node.entries() {
-            pending_regions.insert(entry.hash());
-        }
+    if !local_dims.is_empty() {
+        instance.read_dim_nodes(&local_dims).await.map_err(|err| {
+            fetch_error(format!("fetched commit tree is missing dim node: {err}"))
+        })?;
     }
-    while let Some(hash) = pending_regions.pop_first() {
-        if !seen_regions.insert(hash) {
-            continue;
-        }
-        let node = if let Some(bytes) = nodes.region.get(&hash) {
-            RegionNode::decode(bytes, hash).map_err(|err| {
+
+    let mut blobs: BTreeSet<ChunkHash> = BTreeSet::new();
+    let mut local_regions = Vec::new();
+    for hash in pending_regions {
+        if let Some(bytes) = nodes.region.get(&hash) {
+            let node = RegionNode::decode(bytes, hash).map_err(|err| {
                 fetch_error(format!("fetched region node {hash} is invalid: {err}"))
-            })?
+            })?;
+            blobs.extend(node.entries().iter().map(|entry| entry.hash));
         } else {
-            instance.read_region_node(hash).await.map_err(|err| {
-                fetch_error(format!(
-                    "fetched commit tree is missing region node {hash}: {err}"
-                ))
-            })?
-        };
-        for entry in node.entries() {
-            blobs.insert(entry.hash);
+            local_regions.push(hash);
         }
     }
-    for blob in blobs {
-        if !instance.blob_exists(blob).await? {
+    if !local_regions.is_empty() {
+        instance
+            .read_region_nodes(&local_regions)
+            .await
+            .map_err(|err| {
+                fetch_error(format!("fetched commit tree is missing region node: {err}"))
+            })?;
+    }
+
+    let to_check: Vec<ChunkHash> = blobs
+        .into_iter()
+        .filter(|hash| !received_blobs.contains(hash))
+        .collect();
+    if !to_check.is_empty() {
+        let present = instance.blobs_exist(&to_check).await?;
+        if let Some((blob, _)) = to_check.iter().zip(present).find(|(_, exists)| !exists) {
             return Err(fetch_error(format!(
                 "fetched commit tree references missing blob {blob}"
             )));
@@ -361,26 +371,46 @@ async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
 }
 
 /// Order received commits parents-first for detached insertion.
+///
+/// Kahn's algorithm with a sorted ready frontier keeps the order
+/// deterministic in O(n log n) over the received commit graph.
 fn order_commits(mut pending: BTreeMap<CommitId, Commit>) -> Result<Vec<Commit>, AppError> {
+    let mut remaining: BTreeMap<CommitId, usize> = BTreeMap::new();
+    let mut children: BTreeMap<CommitId, Vec<CommitId>> = BTreeMap::new();
+    for (id, commit) in &pending {
+        let parents: BTreeSet<CommitId> = commit
+            .parents
+            .iter()
+            .filter(|parent| pending.contains_key(parent))
+            .copied()
+            .collect();
+        remaining.insert(*id, parents.len());
+        for parent in parents {
+            children.entry(parent).or_default().push(*id);
+        }
+    }
+    let mut ready: BTreeSet<CommitId> = remaining
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(id, _)| *id)
+        .collect();
     let mut ordered = Vec::with_capacity(pending.len());
-    while !pending.is_empty() {
-        let ready = pending
-            .values()
-            .filter(|commit| {
-                commit
-                    .parents
-                    .iter()
-                    .all(|parent| !pending.contains_key(parent))
-            })
-            .map(|commit| commit.id)
-            .min();
-        let Some(id) = ready else {
-            return Err(fetch_error(String::from("fetched commits contain a cycle")));
-        };
+    while let Some(id) = ready.pop_first() {
         let Some(commit) = pending.remove(&id) else {
             continue;
         };
         ordered.push(commit);
+        for child in children.get(&id).into_iter().flatten() {
+            if let Some(count) = remaining.get_mut(child) {
+                *count -= 1;
+                if *count == 0 {
+                    ready.insert(*child);
+                }
+            }
+        }
+    }
+    if !pending.is_empty() {
+        return Err(fetch_error(String::from("fetched commits contain a cycle")));
     }
     Ok(ordered)
 }
@@ -434,19 +464,26 @@ fn resolve_source<'a>(
             return Err(fetch_error(format!("couldn't find remote ref '{raw}'")));
         }
     }
-    if let Some(entry) = advertised
+    let matches: Vec<&RemoteRef> = advertised
         .iter()
-        .find(|entry| entry.name.kind == RefKind::Branch && entry.name.name.as_str() == raw)
-    {
-        return Ok(entry);
+        .filter(|entry| entry.name.name.as_str() == raw)
+        .collect();
+    if matches.is_empty() {
+        return Err(fetch_error(format!("couldn't find remote ref '{raw}'")));
     }
-    if let Some(entry) = advertised
-        .iter()
-        .find(|entry| entry.name.kind == RefKind::Tag && entry.name.name.as_str() == raw)
-    {
-        return Ok(entry);
+    if matches.len() == 1 {
+        return Ok(matches[0]);
     }
-    Err(fetch_error(format!("couldn't find remote ref '{raw}'")))
+    let mut listed = String::new();
+    for (index, entry) in matches.iter().enumerate() {
+        if index > 0 {
+            listed.push_str(", ");
+        }
+        listed.push_str(&entry.name.full_name());
+    }
+    Err(fetch_error(format!(
+        "refname '{raw}' is ambiguous: {listed}"
+    )))
 }
 
 fn default_destination(remote: &Remote, source: &Ref) -> Result<Ref, AppError> {
@@ -526,19 +563,20 @@ fn select_refs(
 }
 
 fn dedup_bindings(bindings: Vec<RefBinding>) -> Result<Vec<RefBinding>, AppError> {
-    let mut seen: BTreeMap<Ref, CommitId> = BTreeMap::new();
-    let mut out = Vec::with_capacity(bindings.len());
+    let mut seen: BTreeMap<Ref, (CommitId, usize)> = BTreeMap::new();
+    let mut out: Vec<RefBinding> = Vec::with_capacity(bindings.len());
     for binding in bindings {
-        if let Some(existing) = seen.get(&binding.destination) {
-            if *existing != binding.target {
+        if let Some(&(target, index)) = seen.get(&binding.destination) {
+            if target != binding.target {
                 return Err(fetch_error(format!(
                     "refspecs update {} from two different commits",
                     binding.destination
                 )));
             }
+            out[index].force |= binding.force;
             continue;
         }
-        seen.insert(binding.destination.clone(), binding.target);
+        seen.insert(binding.destination.clone(), (binding.target, out.len()));
         out.push(binding);
     }
     Ok(out)
@@ -617,22 +655,26 @@ async fn plan_ref_updates<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
                 RefKind::Branch | RefKind::Remote => {
                     let target_known = instance.lookup_commit(binding.target).await?.is_some();
                     if target_known {
-                        let fast_forward = instance
-                            .is_ancestor(old_commit, binding.target)
+                        let fast_forward = is_ancestor(instance, old_commit, binding.target)
                             .await
                             .map_err(|err| {
-                            fetch_error(format!(
-                                "failed to check update of {}: {err}",
-                                binding.destination
-                            ))
-                        })?;
+                                fetch_error(format!(
+                                    "failed to check update of {}: {err}",
+                                    binding.destination
+                                ))
+                            })?;
                         if !fast_forward {
                             return Err(fetch_error(format!(
                                 "non-fast-forward update to {}: {} is not an ancestor of {}; use --force",
                                 binding.destination, old_commit, binding.target
                             )));
                         }
-                    } else if !options.dry_run {
+                    } else if options.dry_run {
+                        return Err(fetch_error(format!(
+                            "cannot verify fast-forward update to {} in --dry-run: target commit {} is not stored locally",
+                            binding.destination, binding.target
+                        )));
+                    } else {
                         return Err(fetch_error(format!(
                             "non-fast-forward update to {}: target commit {} is missing",
                             binding.destination, binding.target
@@ -649,6 +691,36 @@ async fn plan_ref_updates<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
         });
     }
     Ok(changes)
+}
+
+/// Whether `ancestor` is `descendant` or one of its first-parent ancestors.
+///
+/// The history model is linear, so a multi-parent commit is reported as an
+/// unsupported error instead of reaching the panicking graph walk.
+async fn is_ancestor<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
+    instance: &SekaiInstance<S, T, B>,
+    ancestor: CommitId,
+    descendant: CommitId,
+) -> Result<bool, AppError> {
+    let mut current = descendant;
+    loop {
+        if current == ancestor {
+            return Ok(true);
+        }
+        let Some(commit) = instance.lookup_commit(current).await? else {
+            return Err(fetch_error(format!("unknown commit: {current}")));
+        };
+        if commit.parents.len() > 1 {
+            return Err(fetch_error(format!(
+                "commit {} has multiple parents; merge commits are not supported",
+                commit.id
+            )));
+        }
+        let Some(parent) = commit.parents.first().copied() else {
+            return Ok(false);
+        };
+        current = parent;
+    }
 }
 
 #[cfg(test)]
@@ -769,5 +841,47 @@ mod tests {
         let ordered = order_commits(pending).unwrap();
         assert_eq!(ordered[0].id, CommitId([1; 32]));
         assert_eq!(ordered[1].id, CommitId([2; 32]));
+    }
+
+    #[test]
+    fn rejects_cyclic_received_commits() {
+        let root_hash = RootHash::new([9; 32]);
+        let a = CommitId([1; 32]);
+        let b = CommitId([2; 32]);
+        let mut pending = BTreeMap::new();
+        pending.insert(a, Commit::new(a, 1, vec![b], root_hash));
+        pending.insert(b, Commit::new(b, 2, vec![a], root_hash));
+        let err = order_commits(pending).unwrap_err().to_string();
+        assert!(err.contains("cycle"), "{err}");
+    }
+
+    #[test]
+    fn ambiguous_short_source_is_rejected() {
+        let refs = advertised(&[("refs/heads/main", 1), ("refs/tags/main", 2)]);
+        let err = select_refs(&refs, &remote(), &options(&["main"]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ambiguous"), "{err}");
+        assert!(err.contains("refs/heads/main"), "{err}");
+        assert!(err.contains("refs/tags/main"), "{err}");
+
+        let tag_only = advertised(&[("refs/tags/v1", 3)]);
+        let selected = select_refs(&tag_only, &remote(), &options(&["v1"])).unwrap();
+        assert_eq!(selected[0].source.full_name(), "refs/tags/v1");
+        let qualified = select_refs(&refs, &remote(), &options(&["heads/main"])).unwrap();
+        assert_eq!(qualified[0].source.full_name(), "refs/heads/main");
+    }
+
+    #[test]
+    fn duplicate_destination_refspecs_merge_force() {
+        let advertised = advertised(&[("refs/heads/main", 1)]);
+        for refspecs in [
+            ["main:refs/remotes/origin/x", "+main:refs/remotes/origin/x"],
+            ["+main:refs/remotes/origin/x", "main:refs/remotes/origin/x"],
+        ] {
+            let selected = select_refs(&advertised, &remote(), &options(&refspecs)).unwrap();
+            assert_eq!(selected.len(), 1);
+            assert!(selected[0].force);
+        }
     }
 }

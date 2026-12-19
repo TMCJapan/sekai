@@ -50,7 +50,8 @@ sekai remote add origin my-org/my-world --remote https://sekai.example
   なければなりません。`fetch` がローカルブランチやタグを移動することは
   ありません。
   - `<source>` はリモートの広告と照合されます。存在しない場合は
-    `couldn't find remote ref ...` エラーになります。
+    `couldn't find remote ref ...` エラーになり、短い名前が複数の広告
+    ref と一致する場合は曖昧さのエラーになります。
   - destination を省略した場合、ブランチは
     `refs/remotes/<remote>/<branch>` に、タグは `refs/tags/<tag>` に
     割り当てられます。
@@ -71,12 +72,11 @@ sekai remote add origin my-org/my-world --remote https://sekai.example
   ブランチは削除しません。
 - **`--dry-run`** はリモートの広告だけを取得し、予定されている ref 更新と
   削除を表示します。オブジェクトのダウンロードやストアへの書き込み、
-  ref の更新は行いません。
+  ref の更新は行いません。対象コミットがローカルになく fast-forward を
+  検証できない更新は、妥当として報告せずエラーになります。
 - **`--quiet` (`-q`)** は通常出力の ref ごとの行を抑制します。
-  `--verbose`、`--progress`、`--json` とは併用できません。
+  `--verbose`、`--json` とは併用できません。
 - **`--verbose` (`-v`)** は既に最新だった ref も一覧に表示します。
-- **`--progress`** は標準エラー出力の進捗表示用に受け付けます（標準エラー
-  出力が TTY でない場合は表示されません）。`--json` とは併用できません。
 - **`--json`** は標準の JSON エンベロープを出力します。結果は 1 リモート分の
   レポートオブジェクトで、`--all` の場合はレポートの配列になります:
 

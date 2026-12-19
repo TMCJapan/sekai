@@ -428,3 +428,66 @@ fn dry_run_reports_without_writing_objects_or_refs() {
     let log = sekai(&store, &["log", "origin/main", "--json"]);
     assert_eq!(log.status.code(), Some(1));
 }
+
+#[test]
+fn dry_run_rejects_an_unverifiable_fast_forward_update() {
+    let fixture = fixture();
+    let refs = |commit: CommitId| {
+        format!(
+            r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{commit}","active":true}}]}}"#
+        )
+    };
+    let root = tempdir("fetch-dry-run-ff");
+    let store = init(root.path());
+    let (next, _) = commit_record(&[fixture.commit], 1_700_000_000_001, fixture.root);
+    let (url, server) = mock_remote_plan(vec![
+        (refs(fixture.commit), fixture.object_stream.clone()),
+        (refs(fixture.commit), fixture.object_stream),
+        (refs(next), Vec::new()),
+    ]);
+    stdout(&sekai(
+        &store,
+        &["remote", "add", "origin", "foo/bar", "--remote", &url],
+    ));
+    stdout(&sekai(&store, &["fetch"]));
+
+    let output = sekai(&store, &["fetch", "--dry-run"]);
+    server.join().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot verify fast-forward update"),
+        "{stderr}"
+    );
+    let log = sekai(&store, &["log", "origin/main", "--json"]);
+    let log_json: serde_json::Value = serde_json::from_str(stdout(&log)).unwrap();
+    assert_eq!(log_json["result"][0]["id"], fixture.commit.to_string());
+}
+
+#[test]
+fn fetch_rejects_merge_commits_without_panicking() {
+    let fixture = fixture();
+    let left = CommitId([1; 32]);
+    let right = CommitId([2; 32]);
+    let (merge, merge_record) = commit_record(&[left, right], 1_700_000_000_001, fixture.root);
+    let refs =
+        format!(r#"{{"protocol":1,"refs":[{{"name":"main","commit":"{merge}","active":true}}]}}"#);
+    let (url, server) = mock_remote(refs, merge_record, 2);
+    let root = tempdir("fetch-merge");
+    let store = init(root.path());
+    stdout(&sekai(
+        &store,
+        &["remote", "add", "origin", "foo/bar", "--remote", &url],
+    ));
+
+    let output = sekai(&store, &["fetch"]);
+    server.join().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("multiple parents") && stderr.contains("merge commits are not supported"),
+        "{stderr}"
+    );
+    let log = sekai(&store, &["log", "origin/main", "--json"]);
+    assert_eq!(log.status.code(), Some(1));
+}

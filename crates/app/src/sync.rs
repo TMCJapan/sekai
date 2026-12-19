@@ -11,19 +11,19 @@ use alloc::vec::Vec;
 use sekai_platform::{thread::ThreadRunner, time::Clock};
 use sekai_storage::{BlobStore as _, DimNode, MetaStore as _, RegionNode, RootNode, TreeNodes};
 use sekai_util::{
-    ChunkHash, Commit, CommitEntry, CommitId, CommitRef, DimHash, Ref, RefKind, RegionHash,
-    RootHash,
+    ChunkHash, Commit, CommitId, CommitRef, DimHash, Ref, RefKind, RegionHash, RootHash,
 };
 
 use crate::error::{AppError, commit_error};
 use crate::instance::SekaiInstance;
 
 impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
-    /// Store a received chunk payload in CAS, returning whether it was new.
-    pub async fn put_blob(&mut self, hash: ChunkHash, payload: &[u8]) -> Result<bool, AppError> {
+    /// Store received chunk payloads in CAS in one batch, returning how many
+    /// were newly inserted.
+    pub async fn put_blobs(&mut self, blobs: Vec<(ChunkHash, Vec<u8>)>) -> Result<usize, AppError> {
         self.store
             .blob_mut()
-            .put(&hash, payload)
+            .put_batch(blobs)
             .await
             .map_err(AppError::Storage)
     }
@@ -37,11 +37,12 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             .map_err(AppError::Storage)
     }
 
-    /// Whether a chunk payload is already present in CAS.
-    pub async fn blob_exists(&self, hash: ChunkHash) -> Result<bool, AppError> {
+    /// Whether each chunk payload in `hashes` is already present in CAS,
+    /// in input order.
+    pub async fn blobs_exist(&self, hashes: &[ChunkHash]) -> Result<Vec<bool>, AppError> {
         self.store
             .blob()
-            .contains(&hash)
+            .contains_batch(hashes)
             .await
             .map_err(AppError::Storage)
     }
@@ -85,19 +86,18 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             .map_err(commit_error)
     }
 
-    /// Create `name` at `commit`, or move it when it already exists.
+    /// Create `name` at `commit`, or move it when it already exists, in one
+    /// store operation.
     pub async fn update_ref(
         &mut self,
         name: &Ref,
         commit: CommitId,
     ) -> Result<CommitRef, AppError> {
-        let exists = self.store.meta().lookup_ref(name).await?.is_some();
-        let meta = self.store.meta_mut();
-        if exists {
-            meta.move_ref(name, commit).await?;
-        } else {
-            meta.create_ref(name, commit).await?;
-        }
+        self.store
+            .meta_mut()
+            .set_ref(name, commit)
+            .await
+            .map_err(AppError::Storage)?;
         Ok(CommitRef::new(name.clone(), commit))
     }
 
@@ -119,46 +119,26 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             .map_err(AppError::Storage)
     }
 
-    /// Read and verify one dimension snapshot-tree node.
-    pub async fn read_dim_node(&self, hash: DimHash) -> Result<DimNode, AppError> {
+    /// Read and verify several dimension snapshot-tree nodes in one backend
+    /// read.
+    pub async fn read_dim_nodes(&self, hashes: &[DimHash]) -> Result<Vec<DimNode>, AppError> {
         self.store
             .meta()
-            .read_dim_node(hash)
+            .read_dim_nodes(hashes)
             .await
             .map_err(AppError::Storage)
     }
 
-    /// Read and verify one region snapshot-tree node.
-    pub async fn read_region_node(&self, hash: RegionHash) -> Result<RegionNode, AppError> {
-        self.store
-            .meta()
-            .read_region_node(hash)
-            .await
-            .map_err(AppError::Storage)
-    }
-
-    /// Every present chunk entry of a commit's snapshot.
-    pub async fn commit_chunks(&self, commit: CommitId) -> Result<Vec<CommitEntry>, AppError> {
-        let mut entries = Vec::new();
-        self.store
-            .meta()
-            .visit_commit_chunks(commit, |entry| {
-                entries.push(*entry);
-                true
-            })
-            .await
-            .map_err(AppError::Storage)?;
-        Ok(entries)
-    }
-
-    /// Whether `ancestor` is `descendant` or one of its ancestors.
-    pub async fn is_ancestor(
+    /// Read and verify several region snapshot-tree nodes in one backend
+    /// read.
+    pub async fn read_region_nodes(
         &self,
-        ancestor: CommitId,
-        descendant: CommitId,
-    ) -> Result<bool, AppError> {
-        sekai_storage::graph::is_ancestor(self.store.meta(), ancestor, descendant)
+        hashes: &[RegionHash],
+    ) -> Result<Vec<RegionNode>, AppError> {
+        self.store
+            .meta()
+            .read_region_nodes(hashes)
             .await
-            .map_err(commit_error)
+            .map_err(AppError::Storage)
     }
 }
