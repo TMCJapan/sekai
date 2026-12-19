@@ -3,7 +3,7 @@ use clap::Parser as _;
 const H1: &str = "0101010101010101010101010101010101010101010101010101010101010101";
 const H2: &str = "0202020202020202020202020202020202020202020202020202020202020202";
 const H3: &str = "0303030303030303030303030303030303030303030303030303030303030303";
-use sekai_app::{Dimension, Rect, Ref, RefName, RemoteName, Revision};
+use sekai_app::{Dimension, Rect, Ref, RefKind, RefName, RemoteName, Revision};
 use sekai_cli::{
     cli::{
         AuthCommand, BranchArgs, CacheCommand, Cli, Command, ConfigArgs, DiffArgs, InlineSelection,
@@ -1571,6 +1571,128 @@ fn parses_fetch() {
             "{args:?} must be refused"
         );
     }
+}
+
+#[test]
+fn parses_push() {
+    let cli = Cli::try_parse_from(["sekai", "push"]).expect("bare push parses");
+    let Command::Push(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert!(args.remote.is_none());
+    assert_eq!(args.refspecs, []);
+    assert!(!args.force);
+    assert!(!args.delete);
+    assert!(!args.tags);
+    assert!(!args.all);
+    assert!(!args.dry_run);
+    assert!(!args.quiet);
+    assert!(!args.verbose);
+    assert!(!args.json);
+    assert_eq!(cli.command.name(), "push");
+    assert!(!cli.command.output_json());
+
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "push",
+        "origin",
+        "main",
+        "+feature/nightly:refs/heads/nightly",
+        "refs/heads/old:new",
+        "--force",
+        "--dry-run",
+        "--verbose",
+        "--json",
+    ])
+    .expect("push with refspecs parses");
+    let Command::Push(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert_eq!(args.remote.as_ref().map(RemoteName::as_str), Some("origin"));
+    assert_eq!(args.refspecs.len(), 3);
+    assert_eq!(args.refspecs[0].as_str(), "main");
+    assert_eq!(
+        args.refspecs[0].source().map(Revision::as_str),
+        Some("main")
+    );
+    assert!(args.refspecs[0].destination().is_none());
+    assert!(!args.refspecs[0].force());
+    assert_eq!(
+        args.refspecs[1].as_str(),
+        "+feature/nightly:refs/heads/nightly"
+    );
+    assert_eq!(
+        args.refspecs[1].source().map(Revision::as_str),
+        Some("feature/nightly")
+    );
+    let destination = args.refspecs[1].destination().unwrap();
+    assert_eq!(destination.as_str(), "refs/heads/nightly");
+    assert_eq!(destination.name().as_str(), "nightly");
+    assert_eq!(destination.kind(), Some(RefKind::Branch));
+    assert!(args.refspecs[1].force());
+    let destination = args.refspecs[2].destination().unwrap();
+    assert_eq!(destination.as_str(), "new");
+    assert_eq!(destination.kind(), None);
+    assert!(args.force);
+    assert!(args.dry_run);
+    assert!(args.verbose);
+    assert!(args.json);
+    assert!(cli.command.output_json());
+
+    let cli = Cli::try_parse_from(["sekai", "push", "origin", "--delete", "old"])
+        .expect("push --delete parses");
+    let Command::Push(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert!(args.delete);
+    assert_eq!(args.refspecs.len(), 1);
+    assert_eq!(args.refspecs[0].source().map(Revision::as_str), Some("old"));
+
+    let cli = Cli::try_parse_from(["sekai", "push", "origin", ":refs/heads/old"])
+        .expect("deletion refspec parses");
+    let Command::Push(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert!(args.refspecs[0].is_delete());
+    assert!(args.refspecs[0].source().is_none());
+    assert_eq!(
+        args.refspecs[0]
+            .destination()
+            .map(sekai_app::PushDestination::as_str),
+        Some("refs/heads/old")
+    );
+
+    for args in [
+        // `--delete` requires refs; `--all` excludes refspecs/deletion.
+        vec!["sekai", "push", "origin", "--delete"],
+        vec!["sekai", "push", "--all", "origin", "main"],
+        vec!["sekai", "push", "--all", "--delete", "main"],
+        vec!["sekai", "push", "--delete", "old", "--tags"],
+        // Mutually exclusive output modes.
+        vec!["sekai", "push", "--quiet", "--verbose"],
+        vec!["sekai", "push", "--quiet", "--json"],
+        // Malformed refspecs and destinations.
+        vec!["sekai", "push", "origin", "main:"],
+        vec!["sekai", "push", "origin", ":"],
+        vec!["sekai", "push", "origin", "main:foo:bar"],
+        vec!["sekai", "push", "origin", "main:refs/remotes/origin/main"],
+        vec!["sekai", "push", "origin", "refs/heads/*"],
+        vec!["sekai", "push", "origin", "bad name"],
+        vec!["sekai", "push", "bad remote"],
+    ] {
+        assert!(
+            Cli::try_parse_from(&args).is_err(),
+            "{args:?} must be refused"
+        );
+    }
+
+    let cli = Cli::try_parse_from(["sekai", "push", "--all", "--tags"])
+        .expect("push --all --tags parses");
+    let Command::Push(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert!(args.all);
+    assert!(args.tags);
 }
 
 #[test]
