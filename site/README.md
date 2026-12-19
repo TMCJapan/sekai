@@ -2,13 +2,15 @@
 
 The site for sekai: a landing page plus `/login`, `/account`, `/new`,
 `/organizations/new`, the public organization page at
-`/<organization-name>`, the public repository page at
-`/<organization-name>/<repository-name>`, its stargazers page at
+`/<organization-name>`, its follower page at
+`/organizations/<organization-name>/followers`, the public repository page
+at `/<organization-name>/<repository-name>`, its stargazers page at
 `/<organization-name>/<repository-name>/stargazers`, the public user page
 at `/users/<account-id>`, its following/follower lists at
-`/users/<account-id>/following` and `/users/<account-id>/followers`, and
-organization settings at `/organizations/<organization-name>/settings`,
-built as a Vue 3
+`/users/<account-id>/following` and `/users/<account-id>/followers`, its
+followed-organization list at
+`/users/<account-id>/following/organizations`, and organization settings at
+`/organizations/<organization-name>/settings`, built as a Vue 3
 single-page app with [Vue Router](https://router.vuejs.org) and compiled by
 [Vize](https://vizejs.dev) through
 [`@vizejs/vite-plugin`](https://www.npmjs.com/package/@vizejs/vite-plugin).
@@ -60,10 +62,19 @@ offered.
 
 `/<organization-name>` is public and needs no session. It loads the
 organization's repository list from `GET /v1/repos?organization=<name>`,
-its member list from `GET /v1/organizations/<name>/members`, and confirms
-the organization exists through `GET /v1/organizations/<name>`. An unknown
-name shows a not-found state instead of the empty sections. The public page
-labels every member the same, and signed-in visitors get a settings link.
+its member list from `GET /v1/organizations/<name>/members`, and its
+detail (name, follower count, and viewer follow state) from
+`GET /v1/organizations/<name>`. An unknown name shows a not-found state
+instead of the empty sections. The public page labels every member the
+same, links its follower count to `/organizations/<name>/followers`, and
+gives signed-in visitors a settings link; any visitor can toggle a follow
+(`POST` or `DELETE /v1/organizations/<name>/follow`, with an anonymous click
+returning to `/login`).
+
+`/organizations/<organization-name>/followers` lists the public accounts
+following an organization from `GET /v1/organizations/<name>/followers`.
+An unknown organization shows the not-found state; an organization without
+followers shows an empty list.
 
 `/organizations/<name>/settings` is the settings shell. Its general tab
 shows the organization avatar with controls to upload or remove it (PNG,
@@ -106,9 +117,12 @@ with the profile as `next`.
 
 `/users/<account-id>/following` and `/users/<account-id>/followers` show the
 public follow lists read from `GET /v1/users/<id>/following` and
-`GET /v1/users/<id>/followers`. The two tabs switch between the lists and
-show the live counts, while each row links to the account's profile; an
-unknown account shows the not-found state.
+`GET /v1/users/<id>/followers`. The shared page also has an Organizations
+tab at `/users/<account-id>/following/organizations` that reads
+`GET /v1/users/<id>/following/organizations`. The tabs switch between the
+lists and show their counts: account rows link to the account's profile,
+while organization rows link to the organization page. An unknown account
+shows the not-found state.
 
 The API lives in `crates/remote-worker` (Rust, Cloudflare Workers + D1). The
 browser only receives an opaque session cookie; the database stores its SHA-256
@@ -169,7 +183,7 @@ run with `bunx -b`.
 ## Layout
 
 - `src/main.ts` — creates the app and installs the router
-- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, `/<organization-name>/<repository-name>`, its stargazers page, `/users/<account-id>`, and organization settings
+- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, its follower page, `/<organization-name>/<repository-name>`, its stargazers page, `/users/<account-id>`, its follow lists and followed organizations, and organization settings
 - `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
   components used only by that page live beside it
   - `home/index.vue` — `/` (the landing page and its sections)
@@ -178,10 +192,11 @@ run with `bunx -b`.
   - `new/index.vue` — `/new`
   - `new-organization/index.vue` — `/organizations/new`
   - `organization/index.vue` — `/<organization-name>`
+  - `organization-followers/index.vue` — `/organizations/<organization-name>/followers`
   - `repository/index.vue` — `/<organization-name>/<repository-name>`
   - `repository-stargazers/index.vue` — `/<organization-name>/<repository-name>/stargazers`
   - `user/index.vue` — `/users/<account-id>`
-  - `user-follows/index.vue` — `/users/<account-id>/following` and `/users/<account-id>/followers`
+  - `user-follows/index.vue` — `/users/<account-id>/following`, `/users/<account-id>/followers`, and `/users/<account-id>/following/organizations`
   - `organization-settings/index.vue` — `/organizations/<name>/settings`
     shell; `general.vue` and `members.vue` are its tab panels
 - `src/App.vue` — app shell around the router view
@@ -190,10 +205,11 @@ run with `bunx -b`.
 - `src/world.ts` — deterministic 32 × 32 chunk map and demo commits
 - `src/auth.ts` — session state and the authenticated account operations
 - `src/organizations.ts` — organization listing, public detail and members,
-  settings members, member search, add/remove, and creation
+  follower listing, follow toggle, settings members, member search,
+  add/remove, and creation
 - `src/repos.ts` — repository listing, detail resolution, creation, star
   toggles and stargazer listing, and client-side address validation
-- `src/users.ts` — public account profile reads, follow toggle, and following/follower listings
+- `src/users.ts` — public account profile reads, follow toggle, following/follower listings, and followed organizations
 - `src/initials.ts` — shared display-name initial helper for avatar fallbacks
 - `src/route-params.ts` — shared helper that coerces a route parameter to a string
 - `src/api.ts` — API base URL, shared request helper, and OAuth start links

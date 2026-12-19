@@ -28,6 +28,7 @@ const SELECT_PROFILE: &str = "\
 SELECT u.id AS user_id, u.display_name, u.avatar_url, u.created_at,
        COALESCE(m.follower_counts, 0) AS follower_count,
        COALESCE(m.following_user_counts, 0) AS following_count,
+       COALESCE(m.following_organization_counts, 0) AS following_organization_count,
        EXISTS (SELECT 1
                FROM user_follows f
                WHERE f.followee_id = u.id AND f.follower_id = ?2) AS following
@@ -53,6 +54,14 @@ JOIN repositories r ON r.id = s.repository_id
 JOIN organizations o ON o.id = r.organization
 WHERE s.user_id = ?1
 ORDER BY o.name, r.name";
+
+/// Organizations the user ?1 follows, in name order (ADR-0057).
+const SELECT_FOLLOWING_ORGANIZATIONS: &str = "\
+SELECT o.name
+FROM organization_follows f
+JOIN organizations o ON o.id = f.organization_id
+WHERE f.user_id = ?1
+ORDER BY o.name";
 
 const SELECT_USER_EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1) AS exists_flag";
 
@@ -111,6 +120,7 @@ struct UserRow {
     created_at: i64,
     follower_count: i64,
     following_count: i64,
+    following_organization_count: i64,
     following: i64,
 }
 
@@ -139,6 +149,7 @@ struct UserProfile {
     created_at: i64,
     follower_count: i64,
     following_count: i64,
+    following_organization_count: i64,
     following: bool,
     organizations: Vec<ProfileOrganization>,
     starred_repositories: Vec<ProfileRepository>,
@@ -256,6 +267,7 @@ async fn find_profile(
         created_at: profile.created_at,
         follower_count: profile.follower_count,
         following_count: profile.following_count,
+        following_organization_count: profile.following_organization_count,
         following: profile.following != 0,
         organizations: organizations
             .results::<ProfileOrganization>()
@@ -276,6 +288,34 @@ pub async fn following(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<R
 /// the user, in display-name order.
 pub async fn followers(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
     list_follows(ctx, SELECT_FOLLOWERS, "followers").await
+}
+
+/// `GET /v1/users/:id/following/organizations`: public names of the
+/// organizations the user follows, in name order.
+pub async fn following_organizations(
+    _: Request,
+    ctx: RouteContext<AllowedOrigin>,
+) -> Result<Response> {
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_error(err).respond(500),
+    };
+    let Some(raw) = ctx.param("id").cloned() else {
+        return user_not_found("").respond(404);
+    };
+    let Ok(user_id) = Uuid::parse_str(raw.trim()) else {
+        return user_not_found(&raw).respond(404);
+    };
+    console_log!("GET /v1/users/{user_id}/following/organizations");
+    match user_exists(&db, &user_id).await {
+        Ok(true) => {}
+        Ok(false) => return user_not_found(&raw).respond(404),
+        Err(err) => return err.respond(500),
+    }
+    match list_following_organizations(&db, &user_id).await {
+        Ok(organizations) => Response::from_json(&organizations),
+        Err(err) => err.respond(500),
+    }
 }
 
 async fn list_follows(
@@ -328,6 +368,20 @@ async fn list_follow_users(
         .await
         .map_err(storage_error)?
         .results::<FollowUserRow>()
+        .map_err(storage_error)
+}
+
+async fn list_following_organizations(
+    db: &D1Database,
+    user_id: &Uuid,
+) -> std::result::Result<Vec<ProfileOrganization>, ApiError> {
+    db.prepare(SELECT_FOLLOWING_ORGANIZATIONS)
+        .bind_refs(&[D1Type::Blob(user_id.as_bytes())])
+        .map_err(storage_error)?
+        .all()
+        .await
+        .map_err(storage_error)?
+        .results::<ProfileOrganization>()
         .map_err(storage_error)
 }
 
@@ -464,6 +518,7 @@ mod tests {
             created_at: 0,
             follower_count: 2,
             following_count: 3,
+            following_organization_count: 1,
             following: true,
             organizations: vec![ProfileOrganization {
                 name: "my-org".to_owned(),
@@ -476,14 +531,14 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&profile).unwrap(),
-            r#"{"id":"00000000-0000-0000-0000-000000000001","displayName":"topi","avatarUrl":null,"createdAt":"1970-01-01T00:00:00Z","followerCount":2,"followingCount":3,"following":true,"organizations":[{"name":"my-org"}],"starredRepositories":[{"organization":"my-org","name":"my-project","description":"held"}]}"#
+            r#"{"id":"00000000-0000-0000-0000-000000000001","displayName":"topi","avatarUrl":null,"createdAt":"1970-01-01T00:00:00Z","followerCount":2,"followingCount":3,"followingOrganizationCount":1,"following":true,"organizations":[{"name":"my-org"}],"starredRepositories":[{"organization":"my-org","name":"my-project","description":"held"}]}"#
         );
     }
 
     #[test]
     fn reads_the_profile_row() {
         let row: UserRow = serde_json::from_str(
-            r#"{"user_id":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16],"display_name":"topi","avatar_url":null,"created_at":1700000000000,"follower_count":2,"following_count":3,"following":1}"#,
+            r#"{"user_id":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16],"display_name":"topi","avatar_url":null,"created_at":1700000000000,"follower_count":2,"following_count":3,"following_organization_count":1,"following":1}"#,
         )
         .unwrap();
         assert_eq!(
@@ -495,6 +550,7 @@ mod tests {
         assert_eq!(row.created_at, 1_700_000_000_000);
         assert_eq!(row.follower_count, 2);
         assert_eq!(row.following_count, 3);
+        assert_eq!(row.following_organization_count, 1);
         assert_eq!(row.following, 1);
     }
 
@@ -589,6 +645,15 @@ mod tests {
             .unwrap();
     }
 
+    async fn follow_organization(pool: &SqlitePool, user: &Uuid, organization: &Uuid) {
+        sqlx::query("INSERT INTO organization_follows (user_id, organization_id) VALUES (?, ?)")
+            .bind(user.as_bytes().to_vec())
+            .bind(organization.as_bytes().to_vec())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
     async fn follow_rows(pool: &SqlitePool) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM user_follows")
             .fetch_one(pool)
@@ -636,6 +701,11 @@ mod tests {
         );
         assert_eq!(row.try_get::<i64, _>("follower_count").unwrap(), 0);
         assert_eq!(row.try_get::<i64, _>("following_count").unwrap(), 0);
+        assert_eq!(
+            row.try_get::<i64, _>("following_organization_count")
+                .unwrap(),
+            0
+        );
         assert_eq!(row.try_get::<i64, _>("following").unwrap(), 0);
 
         let organizations = sqlx::query(SELECT_PROFILE_ORGANIZATIONS)
@@ -856,6 +926,52 @@ mod tests {
             .await
             .unwrap();
         assert!(missing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn profile_and_listing_include_followed_organizations() {
+        let pool = test_support::pool().await;
+        let topi = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        test_support::seed_user(&pool, &topi, "topi").await;
+        test_support::seed_user(&pool, &other, "other").await;
+        let zeta = Uuid::now_v7();
+        let alpha = Uuid::now_v7();
+        test_support::seed_organization(&pool, &zeta, "zeta").await;
+        test_support::seed_organization(&pool, &alpha, "alpha").await;
+        follow_organization(&pool, &topi, &zeta).await;
+        follow_organization(&pool, &topi, &alpha).await;
+        follow_organization(&pool, &other, &zeta).await;
+
+        let row = sqlx::query(SELECT_PROFILE)
+            .bind(topi.as_bytes().to_vec())
+            .bind(Option::<Vec<u8>>::None)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            row.try_get::<i64, _>("following_organization_count")
+                .unwrap(),
+            2
+        );
+
+        let organizations = sqlx::query(SELECT_FOLLOWING_ORGANIZATIONS)
+            .bind(topi.as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let names: Vec<String> = organizations
+            .iter()
+            .map(|row| row.try_get::<String, _>("name").unwrap())
+            .collect();
+        assert_eq!(names, ["alpha", "zeta"]);
+
+        let empty = sqlx::query(SELECT_FOLLOWING_ORGANIZATIONS)
+            .bind(Uuid::now_v7().as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
     }
 
     #[tokio::test]

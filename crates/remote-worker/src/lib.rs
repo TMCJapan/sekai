@@ -11,8 +11,9 @@
 //! share the registry, keyed by immutable UUID v7 ids so rename and transfer
 //! can move the address (ADR-0042, ADR-0043, ADR-0045, ADR-0046). Public
 //! profiles also expose follow counts, a follow toggle, and following /
-//! follower listings (ADR-0054). The rest of the `/v1/repos` surface lands
-//! with the `remote` crate's wire codec.
+//! follower listings (ADR-0054), and accounts can follow organizations with
+//! follower and followed-organization listings (ADR-0057). The rest of the
+//! `/v1/repos` surface lands with the `remote` crate's wire codec.
 //!
 //! `/api/auth` backs the static site's account pages. Account state lives in
 //! the same D1 database through the `DB` binding; the site itself ships no

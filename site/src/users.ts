@@ -1,5 +1,10 @@
 import { apiRequest } from "./api";
-import type { FollowUser, UserFollowState, UserProfile } from "./api-types";
+import type {
+  FollowUser,
+  OrganizationSummary,
+  UserFollowState,
+  UserProfile,
+} from "./api-types";
 
 function userPath(id: string): string {
   return `/v1/users/${encodeURIComponent(id)}`;
@@ -18,6 +23,15 @@ export async function listUserFollowing(id: string): Promise<FollowUser[]> {
 /** List the public accounts following this user, in display-name order. */
 export async function listUserFollowers(id: string): Promise<FollowUser[]> {
   return apiRequest<FollowUser[]>(`${userPath(id)}/followers`);
+}
+
+/** List the organizations this user follows, in name order. */
+export async function listUserFollowingOrganizations(
+  id: string,
+): Promise<OrganizationSummary[]> {
+  return apiRequest<OrganizationSummary[]>(
+    `${userPath(id)}/following/organizations`,
+  );
 }
 
 /**

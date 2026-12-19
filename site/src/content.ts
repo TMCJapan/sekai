@@ -278,11 +278,35 @@ export interface Dictionary {
     repositories: string;
     members: string;
     summary: (repositories: number, members: number) => string;
+    followersCount: (count: number) => string;
+    follow: string;
+    following: string;
+    followLabel: (following: boolean, name: string) => string;
+    followError: string;
     noRepositories: string;
     noMembers: string;
     noDescription: string;
     member: string;
     settings: string;
+  };
+  organizationFollowers: {
+    meta: (name: string) => { title: string; description: string };
+    eyebrow: string;
+    loading: string;
+    notFoundLabel: string;
+    notFoundTitle: string;
+    notFoundBody: (name: string) => string;
+    backHome: string;
+    errorLabel: string;
+    errorTitle: string;
+    errorBody: string;
+    retry: string;
+    breadcrumb: string;
+    heading: string;
+    summary: (count: number) => string;
+    listTitle: string;
+    empty: string;
+    viewOrganization: string;
   };
   organizationSettings: {
     meta: (name: string) => { title: string; description: string };
@@ -443,6 +467,7 @@ export interface Dictionary {
     followError: string;
     followingCount: (count: number) => string;
     followersCount: (count: number) => string;
+    followingOrganizationsCount: (count: number) => string;
     organizations: string;
     noOrganizations: string;
     starredRepositories: string;
@@ -466,11 +491,14 @@ export interface Dictionary {
     breadcrumb: string;
     followingHeading: string;
     followersHeading: string;
+    organizationsHeading: string;
     tabsLabel: string;
     followingListTitle: string;
     followersListTitle: string;
+    followingOrganizationsListTitle: string;
     followingEmpty: string;
     followersEmpty: string;
+    followingOrganizationsEmpty: string;
     viewProfile: string;
   };
 }
