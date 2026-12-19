@@ -49,7 +49,8 @@ Positional arguments are `[REMOTE] [REFSPEC]...`.
   ref under `refs/remotes/` (`refs/remotes/<remote>/<name>`); `fetch` never
   moves local branches or tags.
   - `<source>` is matched against the remote advertisement; a missing
-    source is an error (`couldn't find remote ref ...`).
+    source is an error (`couldn't find remote ref ...`), and a short name
+    matching more than one advertised ref is an ambiguity error.
   - Without a destination, a branch maps to
     `refs/remotes/<remote>/<branch>` and a tag maps to `refs/tags/<tag>`.
   - A leading `+` forces that ref's destination update even when it is not
@@ -69,12 +70,11 @@ Positional arguments are `[REMOTE] [REFSPEC]...`.
   branches are not pruned.
 - **`--dry-run`** reads the remote advertisement and reports planned ref
   updates and prunes without downloading objects or writing refs to the
-  store.
+  store. A fast-forward check that needs a target commit not stored
+  locally fails instead of being reported as valid.
 - **`--quiet` (`-q`)** suppresses per-ref human output. It conflicts with
-  `--verbose`, `--progress`, and `--json`.
+  `--verbose` and `--json`.
 - **`--verbose` (`-v`)** also lists refs that were already up to date.
-- **`--progress`** is accepted for a stderr progress display (silent
-  without a stderr TTY) and conflicts with `--json`.
 - **`--json`** emits the standard envelope. The result is one remote
   report object, or an array of reports with `--all`:
 

@@ -200,6 +200,18 @@ pub trait MetaStore {
         commit: CommitId,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
+    /// Create `name` at `commit`, or move it there when it already exists,
+    /// in one atomic step.
+    ///
+    /// Fails when `commit` does not exist, and when `name` is any
+    /// worktree's HEAD, unborn too, like [`Self::create_ref`] and
+    /// [`Self::move_ref`].
+    fn set_ref(
+        &mut self,
+        name: &Ref,
+        commit: CommitId,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
     /// Rename `old` to `new`, moving every worktree HEAD that names `old`
     /// along in the same step. Returns the commit `old` named, `None` when
     /// it is unborn: a HEAD names it with no ref behind it, and only the

@@ -254,6 +254,33 @@ where
     );
 }
 
+/// `set_ref` creates a missing ref, moves an existing one atomically, and
+/// refuses a missing commit.
+pub async fn set_ref_flow<M>(meta: &mut M)
+where
+    M: MetaStore,
+    M::Error: core::fmt::Debug,
+{
+    let first = meta.create_commit(1_000, &[]).await.unwrap();
+    let second = meta.create_commit(2_000, &[first]).await.unwrap();
+    let name = Ref::remote(RefName::parse("origin/main").unwrap());
+    let target = async |meta: &M| {
+        meta.lookup_ref(&name)
+            .await
+            .unwrap()
+            .map(|record| record.commit)
+    };
+
+    assert_eq!(target(&*meta).await, None);
+    meta.set_ref(&name, first).await.unwrap();
+    assert_eq!(target(&*meta).await, Some(first));
+    meta.set_ref(&name, second).await.unwrap();
+    assert_eq!(target(&*meta).await, Some(second));
+    let missing = CommitId([0xEE; 32]);
+    assert!(meta.set_ref(&name, missing).await.is_err());
+    assert_eq!(target(&*meta).await, Some(second));
+}
+
 /// Commit CRUD plus point lookups.
 pub async fn commit_lifecycle<M>(meta: &mut M)
 where
@@ -476,7 +503,7 @@ where
 /// CAS put/fetch/dedup/visit contract.
 pub async fn cas_roundtrip<C>(cas: &mut C)
 where
-    C: BlobStore + Send,
+    C: BlobStore + Send + Sync,
     C::Error: core::fmt::Debug,
 {
     let hash = ChunkHash::new(sekai_util::hash_bytes(b"payload"));
@@ -484,6 +511,8 @@ where
     assert!(cas.put(&hash, b"payload").await.unwrap());
     assert!(!cas.put(&hash, b"payload").await.unwrap());
     assert!(cas.contains(&hash).await.unwrap());
+    assert_eq!(cas.contains_batch(&[]).await.unwrap(), [] as [bool; 0]);
+    assert_eq!(cas.contains_batch(&[hash]).await.unwrap(), [true]);
     // An existing hash is never rewritten, even if handed different bytes.
     assert!(!cas.put(&hash, b"replacement").await.unwrap());
     let mut out = Vec::new();
@@ -514,6 +543,13 @@ where
         cas.fetch_into(&stored, &mut out).await.unwrap();
         assert_eq!(out, payload);
     }
+    let missing = ChunkHash::new(sekai_util::hash_bytes(b"missing"));
+    assert_eq!(
+        cas.contains_batch(&[third, missing, hash, other])
+            .await
+            .unwrap(),
+        [true, false, true, true]
+    );
     assert_eq!(cas.put_batch(Vec::new()).await.unwrap(), 0);
     let mut count = 0;
     cas.visit_blobs(|_| {
