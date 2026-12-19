@@ -22,19 +22,17 @@ use crate::origin::{self, AllowedOrigin};
 
 /// The public profile row. `?1` is the profile account and `?2` the viewer
 /// (or NULL when anonymous), whose follow state fills `following`.
-/// `created_at` is Unix millis until serialization.
+/// `created_at` is Unix millis until serialization. Counts come from the
+/// trigger-maintained `user_metadata` row (ADR-0055), not a relation scan.
 const SELECT_PROFILE: &str = "\
 SELECT u.id AS user_id, u.display_name, u.avatar_url, u.created_at,
-       (SELECT COUNT(*)
-        FROM user_follows f
-        WHERE f.followee_id = u.id) AS follower_count,
-       (SELECT COUNT(*)
-        FROM user_follows f
-        WHERE f.follower_id = u.id) AS following_count,
+       COALESCE(m.follower_counts, 0) AS follower_count,
+       COALESCE(m.following_user_counts, 0) AS following_count,
        EXISTS (SELECT 1
                FROM user_follows f
                WHERE f.followee_id = u.id AND f.follower_id = ?2) AS following
 FROM users u
+LEFT JOIN user_metadata m ON m.user_id = u.id
 WHERE u.id = ?1";
 
 /// Organizations the account belongs to, in name order. Organization
@@ -91,18 +89,16 @@ DELETE FROM user_follows
 WHERE follower_id = ?1 AND followee_id = ?2";
 
 /// The follow state of account ?2 as seen by follower ?1, used after a write
-/// so the toggle reports authoritative counts.
+/// so the toggle reports authoritative counts. The counts are the
+/// trigger-maintained `user_metadata` columns (ADR-0055).
 const SELECT_FOLLOW_DETAIL: &str = "\
 SELECT EXISTS (SELECT 1
                FROM user_follows f
                WHERE f.follower_id = ?1 AND f.followee_id = u.id) AS following,
-       (SELECT COUNT(*)
-        FROM user_follows f
-        WHERE f.followee_id = u.id) AS follower_count,
-       (SELECT COUNT(*)
-        FROM user_follows f
-        WHERE f.follower_id = u.id) AS following_count
+       COALESCE(m.follower_counts, 0) AS follower_count,
+       COALESCE(m.following_user_counts, 0) AS following_count
 FROM users u
+LEFT JOIN user_metadata m ON m.user_id = u.id
 WHERE u.id = ?2";
 
 /// A row of the `users` table joined with the profile follow counters.

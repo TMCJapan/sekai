@@ -1,6 +1,7 @@
 # ADR-0050: Public user profile page
 
-- Status: Accepted
+- Status: Accepted (profile follow counts are now read from
+  `user_metadata`; see [ADR-0055](0055-entity-counts.md))
 - Date: 2026-12-13
 
 ## Context
