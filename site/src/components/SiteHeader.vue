@@ -4,14 +4,12 @@ import { RouterLink } from "vue-router";
 import { useAuth } from "../auth";
 import { repoUrl } from "../content";
 import { useI18n } from "../i18n";
+import { initialOf } from "../initials";
 
 const { t, locale, setLocale } = useI18n();
 const { user, ready } = useAuth();
 
-const initial = computed(() => {
-  const name = user.value?.displayName.trim() ?? "";
-  return name ? name.slice(0, 1).toUpperCase() : "?";
-});
+const initial = computed(() => initialOf(user.value?.displayName ?? ""));
 </script>
 
 <template>

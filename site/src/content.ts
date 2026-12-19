@@ -440,6 +440,7 @@ export interface Dictionary {
     errorLabel: string;
     errorTitle: string;
     errorBody: string;
+    listError: string;
     retry: string;
     breadcrumb: string;
     followingHeading: string;

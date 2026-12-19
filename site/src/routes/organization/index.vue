@@ -5,6 +5,7 @@ import { ApiError } from "../../api";
 import type { OrganizationMember, RepositorySummary } from "../../api-types";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import { getOrganization, listOrganizationMembers } from "../../organizations";
 import { listRepositories } from "../../repos";
 
@@ -25,15 +26,7 @@ const members = ref<OrganizationMember[]>([]);
 
 let generation = 0;
 
-const initial = computed(() => {
-  const value = name.value.trim();
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-});
-
-function memberInitial(member: OrganizationMember): string {
-  const value = member.displayName.trim();
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-}
+const initial = computed(() => initialOf(name.value));
 
 async function load(): Promise<void> {
   const current = ++generation;
@@ -194,7 +187,7 @@ watch(requestedName, () => void load(), { immediate: true });
                   class="member-avatar member-avatar--fallback"
                   aria-hidden="true"
                 >
-                  {{ memberInitial(member) }}
+                  {{ initialOf(member.displayName) }}
                 </span>
                 <RouterLink
                   class="member-name member-name-link"

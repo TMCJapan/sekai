@@ -4,9 +4,11 @@ import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
 import type { FollowUser, UserProfile } from "../../api-types";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import { getUser, listUserFollowers, listUserFollowing } from "../../users";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
+type ListState = "loading" | "ready" | "error";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -20,8 +22,10 @@ const isFollowers = computed(() => route.name === "user-followers");
 const profile = ref<UserProfile | null>(null);
 const people = ref<FollowUser[]>([]);
 const state = ref<PageState>("loading");
+const listState = ref<ListState>("loading");
 
-let generation = 0;
+let profileGeneration = 0;
+let listGeneration = 0;
 
 const heading = computed(() =>
   isFollowers.value
@@ -41,16 +45,10 @@ const emptyMessage = computed(() =>
     : t.value.userFollows.followingEmpty,
 );
 
-function userInitial(person: FollowUser): string {
-  const value = person.displayName.trim();
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-}
-
-async function load(): Promise<void> {
-  const current = ++generation;
+async function loadProfile(): Promise<void> {
+  const current = ++profileGeneration;
   const requested = requestedId.value;
   profile.value = null;
-  people.value = [];
 
   if (!requested) {
     state.value = "not-found";
@@ -58,20 +56,15 @@ async function load(): Promise<void> {
   }
 
   state.value = "loading";
-  const followers = isFollowers.value;
   try {
-    const [loadedProfile, loadedPeople] = await Promise.all([
-      getUser(requested),
-      followers ? listUserFollowers(requested) : listUserFollowing(requested),
-    ]);
-    if (current !== generation) {
+    const loaded = await getUser(requested);
+    if (current !== profileGeneration) {
       return;
     }
-    profile.value = loadedProfile;
-    people.value = loadedPeople;
+    profile.value = loaded;
     state.value = "ready";
   } catch (error) {
-    if (current !== generation) {
+    if (current !== profileGeneration) {
       return;
     }
     state.value =
@@ -79,7 +72,46 @@ async function load(): Promise<void> {
   }
 }
 
-watch([requestedId, isFollowers], () => void load(), { immediate: true });
+async function loadList(): Promise<void> {
+  const current = ++listGeneration;
+  const requested = requestedId.value;
+  const followers = isFollowers.value;
+  people.value = [];
+
+  if (!requested) {
+    listState.value = "ready";
+    return;
+  }
+
+  listState.value = "loading";
+  try {
+    const loaded = await (followers
+      ? listUserFollowers(requested)
+      : listUserFollowing(requested));
+    if (current !== listGeneration) {
+      return;
+    }
+    people.value = loaded;
+    listState.value = "ready";
+  } catch (error) {
+    if (current !== listGeneration) {
+      return;
+    }
+    if (error instanceof ApiError && error.status === 404) {
+      state.value = "not-found";
+      return;
+    }
+    listState.value = "error";
+  }
+}
+
+function load(): void {
+  void loadProfile();
+  void loadList();
+}
+
+watch(requestedId, () => void loadProfile(), { immediate: true });
+watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
 </script>
 
 <template>
@@ -164,7 +196,24 @@ watch([requestedId, isFollowers], () => void load(), { immediate: true });
             <h2 class="follows-panel-title">{{ listTitle }}</h2>
             <span class="follows-count">{{ people.length }}</span>
           </div>
-          <p v-if="people.length === 0" class="follows-empty">
+          <div
+            v-if="listState === 'loading'"
+            class="follows-panel-status"
+            role="status"
+          >
+            <p class="auth-loading">{{ t.userFollows.loading }}</p>
+          </div>
+          <div
+            v-else-if="listState === 'error'"
+            class="follows-panel-error"
+            role="alert"
+          >
+            <p>{{ t.userFollows.listError }}</p>
+            <button class="follows-retry" type="button" @click="loadList">
+              {{ t.userFollows.retry }}
+            </button>
+          </div>
+          <p v-else-if="people.length === 0" class="follows-empty">
             {{ emptyMessage }}
           </p>
           <ul v-else class="follows-list">
@@ -188,7 +237,7 @@ watch([requestedId, isFollowers], () => void load(), { immediate: true });
                 class="follows-avatar follows-avatar--fallback"
                 aria-hidden="true"
               >
-                {{ userInitial(person) }}
+                {{ initialOf(person.displayName) }}
               </span>
               <RouterLink
                 class="follows-name follows-name-link"
@@ -420,6 +469,39 @@ watch([requestedId, isFollowers], () => void load(), { immediate: true });
   color: var(--ink-faint);
   font-size: 0.78rem;
   line-height: 1.8;
+}
+
+.follows-panel-status {
+  display: grid;
+  min-height: 10rem;
+  place-items: center;
+  padding: 1.3rem;
+}
+
+.follows-panel-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.3rem clamp(1rem, 2vw, 1.35rem);
+  color: var(--accent-pink);
+  font-size: 0.78rem;
+  line-height: 1.8;
+}
+
+.follows-retry {
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-block-end: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-data);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  cursor: pointer;
 }
 
 .follows-back {

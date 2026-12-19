@@ -578,8 +578,9 @@ export const copy: Dictionary = {
         following ? "クリックでフォローを解除。" : "クリックでフォローする。"
       }`,
     followError: "フォロー状態を更新できませんでした。もう一度お試しください。",
-    followingCount: (count) => `${count.toLocaleString("en-US")}フォロー中`,
-    followersCount: (count) => `${count.toLocaleString("en-US")}人のフォロワー`,
+    followingCount: (count) => `${count.toLocaleString("en-US")} フォロー中`,
+    followersCount: (count) =>
+      `${count.toLocaleString("en-US")} 人のフォロワー`,
     organizations: "所属 organization",
     noOrganizations: "このアカウントはまだ organization に所属していません。",
     starredRepositories: "スターを付けたリポジトリ",
@@ -604,6 +605,7 @@ export const copy: Dictionary = {
     errorTitle: "フォロー一覧を読み込めませんでした",
     errorBody:
       "フォロー一覧を取得できませんでした。時間をおいて、もう一度お試しください。",
+    listError: "この一覧を読み込めませんでした。もう一度お試しください。",
     retry: "再読み込み",
     breadcrumb: "パンくずリスト",
     followingHeading: "フォロー中",

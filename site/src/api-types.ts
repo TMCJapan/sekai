@@ -88,13 +88,16 @@ export interface OrganizationDetail {
   name: string;
 }
 
-/** One public member shown on an organization page. */
-export interface OrganizationMember {
+/** One public account shown in organization, stargazer, and follow listings. */
+export interface PublicAccount {
   /** Account id, used as the public profile address. */
   userId: string;
   displayName: string;
   avatarUrl: string | null;
 }
+
+/** One public member shown on an organization page. */
+export type OrganizationMember = PublicAccount;
 
 /** One member as the settings page sees them, including the account id. */
 export type OrganizationSettingsMember = OrganizationMember;
@@ -141,12 +144,7 @@ export interface UserProfile {
 }
 
 /** One public account shown on a following or follower listing. */
-export interface FollowUser {
-  /** Account id, used as the public profile address. */
-  userId: string;
-  displayName: string;
-  avatarUrl: string | null;
-}
+export type FollowUser = PublicAccount;
 
 /** `POST`/`DELETE /v1/users/:id/follow`; idempotent. */
 export interface UserFollowState {
@@ -176,12 +174,7 @@ export interface RepositoryStarState {
 }
 
 /** One public stargazer shown on the repository stargazers page. */
-export interface RepositoryStargazer {
-  /** Account id, used as the public profile address. */
-  userId: string;
-  displayName: string;
-  avatarUrl: string | null;
-}
+export type RepositoryStargazer = PublicAccount;
 
 export const ORGANIZATION_ERROR = {
   badRequest: "bad_request",

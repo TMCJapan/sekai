@@ -8,6 +8,7 @@ import type {
 } from "../../api-types";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import {
   getOrganization,
   getOrganizationMemberSettings,
@@ -33,10 +34,7 @@ let generation = 0;
 let redirecting = false;
 
 const name = computed(() => organization.value?.name ?? requestedName.value);
-const initial = computed(() => {
-  const value = name.value.trim();
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-});
+const initial = computed(() => initialOf(name.value));
 const isMembersTab = computed(
   () => route.name === "organization-settings-members",
 );

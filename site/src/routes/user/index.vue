@@ -5,12 +5,13 @@ import { ApiError } from "../../api";
 import type { UserProfile } from "../../api-types";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import { getUser, setUserFollow } from "../../users";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
 
 const { t, locale } = useI18n();
-const { user } = useAuth();
+const { user, ready } = useAuth();
 const route = useRoute();
 const router = useRouter();
 
@@ -32,10 +33,7 @@ const dateFormat = computed(
     }),
 );
 
-const initial = computed(() => {
-  const value = profile.value?.displayName.trim() ?? "";
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-});
+const initial = computed(() => initialOf(profile.value?.displayName ?? ""));
 
 const joined = computed(() =>
   profile.value
@@ -44,13 +42,11 @@ const joined = computed(() =>
 );
 
 const isSelf = computed(
-  () => profile.value !== null && profile.value.id === user.value?.id,
+  () =>
+    ready.value &&
+    profile.value !== null &&
+    profile.value.id === user.value?.id,
 );
-
-function organizationInitial(name: string): string {
-  const value = name.trim();
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-}
 
 async function toggleFollow(): Promise<void> {
   if (followPending.value || !profile.value) {
@@ -203,7 +199,7 @@ watch(requestedId, () => void load(), { immediate: true });
             {{ t.user.accountSettings }}
           </RouterLink>
           <button
-            v-else
+            v-else-if="ready"
             class="user-follow"
             :class="{ 'user-follow--on': profile.following }"
             type="button"
@@ -263,7 +259,7 @@ watch(requestedId, () => void load(), { immediate: true });
                     :class="`user-org-mark--${index % 4}`"
                     aria-hidden="true"
                   >
-                    {{ organizationInitial(organization.name) }}
+                    {{ initialOf(organization.name) }}
                   </span>
                   <span class="user-row-title">{{ organization.name }}</span>
                   <span class="user-row-arrow" aria-hidden="true">→</span>

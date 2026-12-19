@@ -10,6 +10,7 @@ import {
 } from "../../api-types";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import {
   addOrganizationMember,
   removeOrganizationMember,
@@ -35,11 +36,6 @@ const actionError = ref<string | null>(null);
 const notice = ref<string | null>(null);
 
 const currentUserId = computed(() => user.value?.id ?? null);
-
-function initial(value: string): string {
-  const trimmed = value.trim();
-  return trimmed ? trimmed.slice(0, 1).toUpperCase() : "?";
-}
 
 function errorMessage(error: unknown): string {
   const messages = t.value.organizationSettings.members.errors;
@@ -253,7 +249,7 @@ async function remove(member: OrganizationSettingsMember): Promise<void> {
             class="member-avatar member-avatar--fallback"
             aria-hidden="true"
           >
-            {{ initial(candidate.displayName) }}
+            {{ initialOf(candidate.displayName) }}
           </span>
           <div class="candidate-body">
             <p class="member-name">{{ candidate.displayName }}</p>
@@ -301,7 +297,7 @@ async function remove(member: OrganizationSettingsMember): Promise<void> {
           class="member-avatar member-avatar--fallback"
           aria-hidden="true"
         >
-          {{ initial(member.displayName) }}
+          {{ initialOf(member.displayName) }}
         </span>
         <div class="member-body">
           <p class="member-name">

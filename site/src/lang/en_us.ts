@@ -611,6 +611,7 @@ export const copy: Dictionary = {
     errorTitle: "Could not load follows",
     errorBody:
       "The server did not return the follow list. Please try again later.",
+    listError: "Could not load this list. Please try again.",
     retry: "Try again",
     breadcrumb: "Breadcrumb",
     followingHeading: "Following",

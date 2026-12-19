@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
 import type { RepositoryStargazer } from "../../api-types";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import { listRepositoryStargazers } from "../../repos";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
@@ -23,11 +24,6 @@ const stargazers = ref<RepositoryStargazer[]>([]);
 const state = ref<PageState>("loading");
 
 let generation = 0;
-
-function stargazerInitial(stargazer: RepositoryStargazer): string {
-  const value = stargazer.displayName.trim();
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-}
 
 async function load(): Promise<void> {
   const current = ++generation;
@@ -183,7 +179,7 @@ watch([requestedOrganization, requestedName], () => void load(), {
                 class="stargazers-avatar stargazers-avatar--fallback"
                 aria-hidden="true"
               >
-                {{ stargazerInitial(stargazer) }}
+                {{ initialOf(stargazer.displayName) }}
               </span>
               <RouterLink
                 class="stargazers-name stargazers-name-link"

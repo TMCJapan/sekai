@@ -63,8 +63,8 @@ followers for a followed account.
 ### Site
 
 - The user profile header shows the counts as links:
-  `<n> Following` / `<n> Followers` (Japanese: `<n>フォロー中` /
-  `<n>人のフォロワー`), navigating to `/users/:id/following` and
+  `<n> Following` / `<n> Followers` (Japanese: `<n> フォロー中` /
+  `<n> 人のフォロワー`), navigating to `/users/:id/following` and
   `/users/:id/followers`. Another account's profile renders a follow toggle
   with `aria-pressed`; an anonymous click routes to
   `/login?next=<profile path>`. The toggle ignores responses that arrive
@@ -75,8 +75,8 @@ followers for a followed account.
   reads the profile and the active list, renders tab-like links between
   the two directions with their counts, and lists each account with an
   avatar (or initial fallback) and a link to its profile. Switching tabs
-  reloads the active list; unknown accounts render the shared not-found
-  state.
+  reloads only the active list, keeping the profile and tabs visible while
+  the panel loads; unknown accounts render the shared not-found state.
 
 ## Consequences
 
