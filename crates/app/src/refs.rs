@@ -15,6 +15,8 @@
 //! check inside its transaction.
 
 use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use sekai_platform::{thread::ThreadRunner, time::Clock};
@@ -169,6 +171,97 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             },
         };
         self.write_ref(name, commit, exists).await
+    }
+
+    /// Create the local branch `branch` at `commit` and point the opened
+    /// worktree's HEAD at it, without touching the world. A fresh clone
+    /// uses this to turn the remote's active branch into the checked-out
+    /// local branch before or after rebuilding the world.
+    ///
+    /// A fresh store starts with HEAD unborn on the default branch, and a
+    /// branch a HEAD names cannot be created directly (only a commit moves
+    /// a checked-out branch). When `branch` is that very unborn branch, the
+    /// unborn HEAD is first renamed aside, the branch is created at
+    /// `commit`, and HEAD is switched onto it, leaving the temporary name
+    /// with no ref behind. An already existing branch must name `commit`;
+    /// HEAD then switches onto it when it was elsewhere.
+    pub async fn activate_branch(
+        &mut self,
+        branch: RefName,
+        commit: CommitId,
+    ) -> Result<CommitRef, AppError> {
+        let target = Ref::branch(branch.clone());
+        let head = self.store.meta().head().await?;
+        if let Some(existing) = self.store.meta().lookup_ref(&target).await? {
+            if existing.commit != commit {
+                return Err(AppError::AlreadyExists {
+                    kind: NameKind::Branch,
+                    name: branch.as_str().to_owned(),
+                });
+            }
+            if head.branch() != Some(&branch) {
+                self.store
+                    .meta_mut()
+                    .switch_head(&head, &branch, commit)
+                    .await?;
+            }
+            return Ok(existing);
+        }
+        if head.branch() == Some(&branch) {
+            let temp = self.unused_clone_branch().await?;
+            let from = Ref::branch(branch.clone());
+            let to = Ref::branch(temp.clone());
+            self.store.meta_mut().rename_ref(&from, &to, false).await?;
+            if let Err(error) = self.store.meta_mut().create_ref(&target, commit).await {
+                let _ = self.store.meta_mut().rename_ref(&to, &from, false).await;
+                return Err(error.into());
+            }
+            if let Err(error) = self
+                .store
+                .meta_mut()
+                .switch_head(&Head::Branch(temp.clone()), &branch, commit)
+                .await
+            {
+                let _ = self.store.meta_mut().delete_ref(&target).await;
+                let _ = self.store.meta_mut().rename_ref(&to, &from, false).await;
+                return Err(error.into());
+            }
+        } else {
+            self.store.meta_mut().create_ref(&target, commit).await?;
+            if let Err(error) = self
+                .store
+                .meta_mut()
+                .switch_head(&head, &branch, commit)
+                .await
+            {
+                let _ = self.store.meta_mut().delete_ref(&target).await;
+                return Err(error.into());
+            }
+        }
+        Ok(CommitRef::new(target, commit))
+    }
+
+    /// A branch name no ref or worktree HEAD uses, for temporarily moving
+    /// an unborn HEAD out of a clone branch's way.
+    async fn unused_clone_branch(&self) -> Result<RefName, AppError> {
+        for index in 0..=999u32 {
+            let raw = if index == 0 {
+                String::from("sekai-clone-unborn")
+            } else {
+                format!("sekai-clone-unborn-{index}")
+            };
+            let name = RefName::parse(&raw)
+                .map_err(|err| AppError::Fetch(format!("invalid internal branch name: {err}")))?;
+            let reference = Ref::branch(name.clone());
+            if self.store.meta().lookup_ref(&reference).await?.is_none()
+                && !self.store.meta().checked_out(&reference).await?
+            {
+                return Ok(name);
+            }
+        }
+        Err(AppError::Fetch(String::from(
+            "no free temporary branch name for the unborn HEAD",
+        )))
     }
 
     /// Point `name` at `commit`: move it when it `exists`, create it
