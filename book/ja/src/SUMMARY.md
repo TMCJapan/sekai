@@ -14,6 +14,7 @@
 - [検証・検査](commands/inspection.md)
 - [ワークツリー](commands/worktree.md)
 - [キャッシュ](commands/cache.md)
+- [クローン](commands/clone.md)
 - [フェッチ](commands/fetch.md)
 - [自動化](automation.md)
 - [トラブルシューティング](troubleshooting.md)

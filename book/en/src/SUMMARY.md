@@ -14,6 +14,7 @@
 - [Inspection](commands/inspection.md)
 - [Worktrees](commands/worktree.md)
 - [Cache](commands/cache.md)
+- [Clone](commands/clone.md)
 - [Fetch](commands/fetch.md)
 - [Automation](automation.md)
 - [Troubleshooting](troubleshooting.md)

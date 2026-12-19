@@ -4,6 +4,7 @@ mod auth;
 mod branch;
 mod cache;
 mod checkout;
+mod clone;
 mod commit;
 mod config;
 mod diff;
@@ -92,6 +93,7 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
     let style = Styler::new(cli.color);
     match &cli.command {
         Command::Init { json } => init::run(&cli.store, *json, style).await,
+        Command::Clone(args) => clone::run(&cli.store, args, style).await,
         Command::Commit {
             world,
             output,
