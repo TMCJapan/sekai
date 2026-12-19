@@ -4,8 +4,8 @@ use crate::style::ColorChoice;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use sekai_app::{
-    Area, ChunkCoord, Dimension, FetchRefspec, Rect, RefName, RegionKind, RemoteName, Revision,
-    RevisionRange, Scope, ScopeName,
+    Area, ChunkCoord, Dimension, FetchRefspec, PushRefspec, Rect, RefName, RegionKind, RemoteName,
+    Revision, RevisionRange, Scope, ScopeName,
 };
 use sekai_storage_local::config::ConfigKey;
 use sekai_util::{RepoAddress, RepoName};
@@ -169,6 +169,9 @@ pub enum Command {
     /// Download objects and remote-tracking refs from a remote, leaving
     /// local refs and the world untouched (like `git fetch`).
     Fetch(FetchArgs),
+    /// Push local refs and the objects they need to a remote (like
+    /// `git push`).
+    Push(PushArgs),
     /// Sign in to a sekai remote, or inspect and remove the credential
     /// stored for it.
     Auth {
@@ -198,6 +201,7 @@ impl Command {
             Self::Repo { .. } => "repo",
             Self::Remote { .. } => "remote",
             Self::Fetch(_) => "fetch",
+            Self::Push(_) => "push",
             Self::Auth { .. } => "auth",
         }
     }
@@ -222,6 +226,7 @@ impl Command {
             Self::Repo { action } => action.output_json(),
             Self::Remote { action } => action.output_json(),
             Self::Fetch(args) => args.json,
+            Self::Push(args) => args.json,
             Self::Auth { action } => action.output_json(),
         }
     }
@@ -932,6 +937,65 @@ pub struct FetchArgs {
     #[arg(short = 'q', long, conflicts_with_all = ["verbose", "json"])]
     pub quiet: bool,
     /// Show one line per ref fetched or pruned.
+    #[arg(short = 'v', long)]
+    pub verbose: bool,
+    /// Emit output as JSON instead of human text. See docs/json.md.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `push` arguments, mirroring
+/// `git push [<options>] [<repository> [<refspec>...]]`.
+///
+/// Only the subset sekai's repository model can express is adopted:
+/// remotes are registered names, and refs are branches and tags. Git's
+/// remote groups, submodule recursion, atomic/lease switches, tags
+/// following, and push options have no counterpart here. The server
+/// already applies all ref moves atomically.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent Git switches; clap enforces the conflicts"
+)]
+#[derive(Debug, clap::Args)]
+pub struct PushArgs {
+    /// Remote to push to: a name registered with `remote add`.
+    /// Defaults to `origin`.
+    #[arg(value_name = "REMOTE", value_parser = RemoteName::parse)]
+    pub remote: Option<RemoteName>,
+    /// Refs to push, `[+][<source>][:<destination>]`; a leading `+` forces
+    /// a non-fast-forward update. A source is a local revision (default:
+    /// the current branch), and an omitted destination uses the same ref
+    /// name. `:<destination>` deletes a remote ref. With `--delete`, each
+    /// value names the remote ref to delete.
+    #[arg(value_name = "REFSPEC")]
+    pub refspecs: Vec<PushRefspec>,
+    /// Force every selected ref update, allowing non-fast-forward moves
+    /// and tag replacement.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+    /// Delete the named remote refs instead of pushing them.
+    #[arg(
+        short = 'd',
+        long,
+        requires = "refspecs",
+        conflicts_with_all = ["tags", "all"]
+    )]
+    pub delete: bool,
+    /// Push every local tag in addition to (or instead of) the selected
+    /// branch refspecs.
+    #[arg(long, conflicts_with = "delete")]
+    pub tags: bool,
+    /// Push every local branch.
+    #[arg(long, conflicts_with_all = ["refspecs", "delete"])]
+    pub all: bool,
+    /// Report planned ref updates without uploading objects or moving
+    /// refs.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    /// Suppress per-ref output.
+    #[arg(short = 'q', long, conflicts_with_all = ["verbose", "json"])]
+    pub quiet: bool,
+    /// Also list selected refs that are already up to date.
     #[arg(short = 'v', long)]
     pub verbose: bool,
     /// Emit output as JSON instead of human text. See docs/json.md.

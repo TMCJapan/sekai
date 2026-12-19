@@ -38,6 +38,7 @@ mod error;
 mod fetch;
 pub mod instance;
 mod progress;
+mod push;
 mod rebuild;
 mod refs;
 mod regions;
@@ -58,6 +59,7 @@ pub use error::{AppError, Lookup, NameKind, RefOperation};
 pub use fetch::{FetchChange, FetchOptions, FetchPrune, FetchRefspec, FetchReport};
 pub use instance::SekaiInstance;
 pub use progress::{BuildProgress, Progress};
+pub use push::{PushChange, PushDestination, PushOptions, PushRefspec, PushReport};
 pub use rebuild::{
     MissingBlobPolicy, MissingFilePolicy, RebuildError, RebuildOptions, RebuildReport,
     RebuildTimings,
@@ -65,7 +67,7 @@ pub use rebuild::{
 pub use refs::{ListedBranch, RenamedBranch};
 pub use restore::RestoreOptions;
 pub use sekai_remote_client::{
-    RemoteClient, RemoteError, RemoteObject, RemoteRef, RepoRecord, RepoSummary,
+    RemoteClient, RemoteError, RemoteObject, RemotePushCommand, RemoteRef, RepoRecord, RepoSummary,
 };
 pub use sekai_storage::{
     CommitStats, DimNode, RegionNode, RootNode, SekaiStore, SekaiStoreOpener, TreeNodes,

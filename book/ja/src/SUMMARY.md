@@ -16,5 +16,6 @@
 - [キャッシュ](commands/cache.md)
 - [クローン](commands/clone.md)
 - [フェッチ](commands/fetch.md)
+- [プッシュ](commands/push.md)
 - [自動化](automation.md)
 - [トラブルシューティング](troubleshooting.md)

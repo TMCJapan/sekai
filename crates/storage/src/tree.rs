@@ -182,7 +182,7 @@ impl RootNode {
     }
 
     /// Canonical encoding (the hash preimage without the domain tag).
-    fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.entries.len() * ROOT_ENTRY_LEN);
         for entry in &self.entries {
             push_i32(&mut out, entry.dim);
@@ -302,7 +302,7 @@ impl DimNode {
     }
 
     /// Canonical encoding (the hash preimage without the domain tag).
-    fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.entries.len() * DIM_ENTRY_LEN);
         for entry in &self.entries {
             push_i32(&mut out, i32::from(entry.kind.raw()));
@@ -402,7 +402,7 @@ impl RegionNode {
     }
 
     /// Canonical encoding (the hash preimage without the domain tag).
-    fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.entries.len() * REGION_ENTRY_LEN);
         for entry in &self.entries {
             out.push(entry.cx);

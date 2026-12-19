@@ -131,6 +131,9 @@ pub enum AppError {
     /// Remote sync planning or object validation failed.
     #[error("{0}")]
     Fetch(String),
+    /// Push planning or object upload failed.
+    #[error("{0}")]
+    Push(String),
     /// Region image failed to parse or build.
     #[error(transparent)]
     Anvil(#[from] sekai_anvil::AnvilError),
