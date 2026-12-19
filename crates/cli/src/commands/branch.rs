@@ -119,16 +119,14 @@ async fn rename(
     Ok(())
 }
 
-/// Advice for a person after a refused `-d`, as Git gives it; JSON
-/// carries none.
-pub(crate) fn hint(err: &anyhow::Error) -> Option<String> {
-    err.chain()
-        .find_map(|cause| match cause.downcast_ref::<AppError>() {
-            Some(AppError::NotMerged { name }) => Some(format!(
-                "If you are sure you want to delete it, run 'sekai branch -D {name}'"
-            )),
-            _ => None,
-        })
+/// Advice after a refused `-d`, as Git gives it.
+pub(super) fn hint(err: &AppError) -> Option<String> {
+    let AppError::NotMerged { name } = err else {
+        return None;
+    };
+    Some(format!(
+        "If you are sure you want to delete it, run 'sekai branch -D {name}'"
+    ))
 }
 
 /// A listed branch as Git prints it: `* ` and green for HEAD's branch,
@@ -310,17 +308,17 @@ mod tests {
 
     #[test]
     fn hints_at_force_only_for_a_refused_merge_check() {
-        let not_merged = anyhow::Error::from(AppError::NotMerged {
+        let not_merged = AppError::NotMerged {
             name: "topic".to_owned(),
-        });
+        };
         assert_eq!(
             hint(&not_merged).as_deref(),
             Some("If you are sure you want to delete it, run 'sekai branch -D topic'")
         );
-        let not_found = anyhow::Error::from(AppError::NotFound {
+        let not_found = AppError::NotFound {
             kind: sekai_app::Lookup::Branch,
             name: "topic".to_owned(),
-        });
+        };
         assert_eq!(hint(&not_found), None);
     }
 

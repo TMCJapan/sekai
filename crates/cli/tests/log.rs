@@ -1,49 +1,15 @@
 //! `sekai log` run as a process over a local store, so stdout and the
 //! exit code are what a script sees.
 
+mod common;
+
+use common::{failure, sekai, stdout, tempdir};
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use sekai_app::SekaiStoreOpener as _;
 use sekai_storage_local::LocalStore;
 use sekai_util::{RefName, worktree::Head};
-
-/// A temp dir whose name starts with the calling test's name (tempfile
-/// appends a random suffix), removed when its guard is dropped.
-fn tempdir(name: &str) -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix(&format!("sekai-cli-{name}-"))
-        .tempdir()
-        .unwrap()
-}
-
-fn sekai(store: impl AsRef<Path>, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sekai"))
-        .arg("--store")
-        .arg(store.as_ref())
-        .args(["--color", "never"])
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn stdout(output: &Output) -> &str {
-    assert!(
-        output.status.success(),
-        "sekai failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    std::str::from_utf8(&output.stdout).unwrap()
-}
-
-/// A failed run: its exit code and stderr.
-fn failure(output: &Output) -> (Option<i32>, &str) {
-    assert!(!output.status.success(), "sekai succeeded");
-    (
-        output.status.code(),
-        std::str::from_utf8(&output.stderr).unwrap(),
-    )
-}
 
 /// A store under `root` and an empty world to commit.
 fn init(root: impl AsRef<Path>) -> (PathBuf, PathBuf) {

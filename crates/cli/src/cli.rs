@@ -110,6 +110,23 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = OnMissingFile::SiblingFirst)]
         on_missing_file: OnMissingFile,
     },
+    /// Switch to a branch: rebuild the whole world from the branch's
+    /// commit, then point HEAD at the branch. Uncommitted world changes
+    /// are overwritten.
+    Switch {
+        /// World directory to rebuild in place.
+        world: PathBuf,
+        /// Branch to switch to. It must exist, and no other worktree's
+        /// HEAD may name it.
+        #[arg(value_parser = RefName::parse)]
+        branch: RefName,
+        /// Human or JSON rendering plus optional phase timings.
+        #[command(flatten)]
+        output: TimingArgs,
+        /// Rebuild worker count. `0` means one per CPU.
+        #[arg(long, default_value = "0")]
+        jobs: usize,
+    },
     /// Show the history of HEAD, or of a revision, newest first.
     Log {
         /// Revision whose history to show: a full or abbreviated commit
@@ -183,6 +200,7 @@ impl Command {
             Self::Commit { .. } => "commit",
             Self::Status { .. } => "status",
             Self::Checkout { .. } => "checkout",
+            Self::Switch { .. } => "switch",
             Self::Log { .. } => "log",
             Self::Scope { .. } => "scope",
             Self::Cache { .. } => "cache",
@@ -205,7 +223,8 @@ impl Command {
         match self {
             Self::Commit { output, .. }
             | Self::Status { output, .. }
-            | Self::Checkout { output, .. } => output.json,
+            | Self::Checkout { output, .. }
+            | Self::Switch { output, .. } => output.json,
             Self::Init { json } | Self::Log { json, .. } => *json,
             Self::Scope { action } => action.output_json(),
             Self::Cache { action } => action.output_json(),

@@ -3,40 +3,15 @@
 //! Linked worktrees are registered through `LocalStore::add_worktree`: the
 //! CLI has no `worktree add` yet.
 
+mod common;
+
+use common::{sekai, stdout, tempdir};
+
 use std::path::Path;
-use std::process::{Command, Output};
 
 use sekai_app::SekaiStoreOpener as _;
 use sekai_storage_local::LocalStore;
 use sekai_util::{RefName, worktree::Head};
-
-/// A temp dir whose name starts with the calling test's name (tempfile
-/// appends a random suffix), removed when its guard is dropped.
-fn tempdir(name: &str) -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix(&format!("sekai-cli-{name}-"))
-        .tempdir()
-        .unwrap()
-}
-
-fn sekai(store: impl AsRef<Path>, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sekai"))
-        .arg("--store")
-        .arg(store.as_ref())
-        .args(["--color", "never"])
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn stdout(output: &Output) -> &str {
-    assert!(
-        output.status.success(),
-        "sekai failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    std::str::from_utf8(&output.stdout).unwrap()
-}
 
 /// The location a store link at `link` is listed at: its parent directory
 /// resolved through the filesystem (macOS temp dirs sit behind a symlink),

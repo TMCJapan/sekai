@@ -19,19 +19,24 @@ mod repo;
 mod restore;
 mod scopes;
 mod status;
+mod switch;
 mod tag;
 mod worktree;
 
 use anyhow::Context as _;
-use sekai_app::{Scope, SekaiInstance, SekaiStore};
+use sekai_app::{AppError, Scope, SekaiInstance, SekaiStore};
 use sekai_platform::{thread::ThreadRunner, time::Clock};
 
 use crate::cli::{Cli, Command, Selection, TimingArgs};
 use crate::style::Styler;
 
 /// Advice for a person after a failure, shown after the error and never
-/// in JSON. Only a refused `branch -d` has any yet.
-pub(crate) use branch::hint;
+/// in JSON.
+pub(crate) fn hint(err: &anyhow::Error) -> Option<String> {
+    err.chain()
+        .filter_map(|cause| cause.downcast_ref::<AppError>())
+        .find_map(|err| branch::hint(err).or_else(|| switch::hint(err)))
+}
 
 /// Render Unix milliseconds as RFC 3339, falling back to raw millis when
 /// the timestamp does not fit.
@@ -144,6 +149,21 @@ pub async fn run(cli: &Cli) -> anyhow::Result<()> {
                     on_missing_file: *on_missing_file,
                     jobs: *jobs,
                 },
+                ReportOut::of(*output, style),
+            )
+            .await
+        }
+        Command::Switch {
+            world,
+            branch,
+            output,
+            jobs,
+        } => {
+            switch::run(
+                &cli.store,
+                world,
+                branch,
+                *jobs,
                 ReportOut::of(*output, style),
             )
             .await
