@@ -603,6 +603,22 @@ impl MetaStore for MemMeta {
         core::future::ready(result)
     }
 
+    fn set_ref(
+        &mut self,
+        name: &Ref,
+        commit: CommitId,
+    ) -> impl Future<Output = Result<(), MemError>> + Send {
+        if !self.holds_commit(commit) {
+            return core::future::ready(Err(MemError::UnknownCommit { id: commit }));
+        }
+        if self.is_checked_out(name) {
+            return core::future::ready(Err(MemError::BranchCheckedOut { name: name.clone() }));
+        }
+        self.refs
+            .insert(name.clone(), CommitRef::new(name.clone(), commit));
+        core::future::ready(Ok(()))
+    }
+
     fn rename_ref(
         &mut self,
         old: &Ref,
@@ -1065,6 +1081,35 @@ mod tests {
         assert_eq!(
             block_on(nowhere.switch_head(&on("main"), &dev, root)),
             Err(MemError::UnknownWorktree)
+        );
+    }
+
+    #[test]
+    fn set_ref_creates_or_moves_without_disturbing_heads() {
+        let mut meta = store_with_ref();
+        let first = block_on(meta.create_commit(1_000, &[])).unwrap();
+        let second = block_on(meta.create_commit(2_000, &[first])).unwrap();
+        let dev = branch("dev");
+        block_on(meta.set_ref(&dev, first)).unwrap();
+        block_on(meta.set_ref(&dev, second)).unwrap();
+        assert_eq!(
+            block_on(meta.lookup_ref(&dev)).unwrap().unwrap().commit,
+            second
+        );
+        let missing = CommitId([0xEE; 32]);
+        assert_eq!(
+            block_on(meta.set_ref(&dev, missing)),
+            Err(MemError::UnknownCommit { id: missing })
+        );
+        assert_eq!(
+            block_on(meta.set_ref(&branch("main"), first)),
+            Err(MemError::BranchCheckedOut {
+                name: branch("main")
+            })
+        );
+        assert_eq!(
+            block_on(meta.lookup_ref(&dev)).unwrap().unwrap().commit,
+            second
         );
     }
 

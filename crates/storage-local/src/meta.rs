@@ -1057,6 +1057,23 @@ impl sekai_storage::MetaStore for SqliteMeta {
         Ok(())
     }
 
+    async fn set_ref(&mut self, name: &Ref, commit: CommitId) -> Result<(), StorageError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        check_commit_exists(&mut tx, commit).await?;
+        ensure_not_checked_out(&mut *tx, name).await?;
+        sqlx::query(
+            "INSERT INTO refs (name, commit_id) VALUES (?, ?)
+             ON CONFLICT(name) DO UPDATE SET commit_id = excluded.commit_id",
+        )
+        .bind(name.full_name())
+        .bind(commit_param(commit))
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
     async fn rename_ref(
         &mut self,
         old: &Ref,

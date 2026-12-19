@@ -800,15 +800,11 @@ pub struct FetchArgs {
     #[arg(long)]
     pub dry_run: bool,
     /// Suppress per-ref output.
-    #[arg(short = 'q', long, conflicts_with_all = ["verbose", "progress", "json"])]
+    #[arg(short = 'q', long, conflicts_with_all = ["verbose", "json"])]
     pub quiet: bool,
     /// Show one line per ref fetched or pruned.
     #[arg(short = 'v', long)]
     pub verbose: bool,
-    /// Show a progress bar on stderr. Refused with `--json`, and silent
-    /// without a stderr TTY.
-    #[arg(long, conflicts_with = "json")]
-    pub progress: bool,
     /// Emit output as JSON instead of human text. See docs/json.md.
     #[arg(long)]
     pub json: bool,
