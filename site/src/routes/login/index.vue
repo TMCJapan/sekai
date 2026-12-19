@@ -5,6 +5,7 @@ import type { AuthErrorCode } from "../../api-types";
 import { authStartUrl } from "../../api";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import DiscordMark from "../../components/DiscordMark.vue";
 import GitHubMark from "../../components/GitHubMark.vue";
 
@@ -50,10 +51,7 @@ const errorMessage = computed(() => {
 
 const primaryIdentity = computed(() => identities.value[0] ?? null);
 
-const initial = computed(() => {
-  const name = user.value?.displayName.trim() ?? "";
-  return name ? name.slice(0, 1).toUpperCase() : "?";
-});
+const initial = computed(() => initialOf(user.value?.displayName ?? ""));
 
 async function signOut(): Promise<void> {
   signingOut.value = true;

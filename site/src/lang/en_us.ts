@@ -562,7 +562,7 @@ export const copy: Dictionary = {
     meta: {
       title: "User profile — sekai",
       description:
-        "A public sekai account profile with its organizations and starred repositories.",
+        "A public sekai account profile with its followers, following, organizations, and starred repositories.",
     },
     eyebrow: "user",
     loading: "Loading profile…",
@@ -577,11 +577,52 @@ export const copy: Dictionary = {
     memberSince: (date) => `Member since ${date}`,
     accountId: "Account ID",
     accountSettings: "Account settings",
+    follow: "Follow",
+    following: "Following",
+    followLabel: (following, name) =>
+      `${following ? "Following" : "Not following"} ${name}. ${
+        following ? "Click to unfollow." : "Click to follow."
+      }`,
+    followError: "Could not update the follow state. Please try again.",
+    followingCount: (count) => `${count.toLocaleString("en-US")} Following`,
+    followersCount: (count) =>
+      `${count.toLocaleString("en-US")} ${
+        count === 1 ? "Follower" : "Followers"
+      }`,
     organizations: "Organizations",
     noOrganizations: "This account does not belong to any organization yet.",
     starredRepositories: "Starred repositories",
     noStarredRepositories: "This account has not starred any repositories yet.",
     noDescription: "No description.",
+  },
+  userFollows: {
+    meta: {
+      title: "Follows — sekai",
+      description:
+        "Accounts a sekai user follows and the accounts that follow them.",
+    },
+    eyebrow: "follows",
+    loading: "Loading follows…",
+    notFoundLabel: "404 / user",
+    notFoundTitle: "User not found",
+    notFoundBody: (id) => `No account with the id "${id}" exists on this host.`,
+    backHome: "Back to home",
+    errorLabel: "follows",
+    errorTitle: "Could not load follows",
+    errorBody:
+      "The server did not return the follow list. Please try again later.",
+    listError: "Could not load this list. Please try again.",
+    listNotFound: "This account could not be found.",
+    retry: "Try again",
+    breadcrumb: "Breadcrumb",
+    followingHeading: "Following",
+    followersHeading: "Followers",
+    tabsLabel: "Follow lists",
+    followingListTitle: "Accounts followed",
+    followersListTitle: "Accounts that follow",
+    followingEmpty: "This account is not following anyone yet.",
+    followersEmpty: "This account has no followers yet.",
+    viewProfile: "Open profile",
   },
 };
 

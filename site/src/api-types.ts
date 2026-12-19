@@ -5,8 +5,10 @@
  * The public organization detail and member listing live under
  * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`;
  * the public stargazer listing lives under
- * `GET /v1/repos/:organization/:name/stargazers`, and the public profile
- * under `GET /v1/users/:id`.
+ * `GET /v1/repos/:organization/:name/stargazers`, and the public profile,
+ * follow toggle, and following/follower listings live under
+ * `GET /v1/users/:id`, `POST`/`DELETE /v1/users/:id/follow`, and
+ * `GET /v1/users/:id/following` / `GET /v1/users/:id/followers`.
  *
  * Keep these in sync with the Rust DTOs in
  * `crates/remote-worker/src/routes/auth/dto.rs`,
@@ -86,13 +88,16 @@ export interface OrganizationDetail {
   name: string;
 }
 
-/** One public member shown on an organization page. */
-export interface OrganizationMember {
+/** One public account shown in organization, stargazer, and follow listings. */
+export interface PublicAccount {
   /** Account id, used as the public profile address. */
   userId: string;
   displayName: string;
   avatarUrl: string | null;
 }
+
+/** One public member shown on an organization page. */
+export type OrganizationMember = PublicAccount;
 
 /** One member as the settings page sees them, including the account id. */
 export type OrganizationSettingsMember = OrganizationMember;
@@ -131,8 +136,21 @@ export interface UserProfile {
   displayName: string;
   avatarUrl: string | null;
   createdAt: string;
+  followerCount: number;
+  followingCount: number;
+  following: boolean;
   organizations: OrganizationSummary[];
   starredRepositories: RepositorySummary[];
+}
+
+/** One public account shown on a following or follower listing. */
+export type FollowUser = PublicAccount;
+
+/** `POST`/`DELETE /v1/users/:id/follow`; idempotent. */
+export interface UserFollowState {
+  following: boolean;
+  followerCount: number;
+  followingCount: number;
 }
 
 /**
@@ -156,12 +174,7 @@ export interface RepositoryStarState {
 }
 
 /** One public stargazer shown on the repository stargazers page. */
-export interface RepositoryStargazer {
-  /** Account id, used as the public profile address. */
-  userId: string;
-  displayName: string;
-  avatarUrl: string | null;
-}
+export type RepositoryStargazer = PublicAccount;
 
 export const ORGANIZATION_ERROR = {
   badRequest: "bad_request",

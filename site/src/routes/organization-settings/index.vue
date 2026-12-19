@@ -8,10 +8,12 @@ import type {
 } from "../../api-types";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import {
   getOrganization,
   getOrganizationMemberSettings,
 } from "../../organizations";
+import { routeParam } from "../../route-params";
 
 type PageState = "loading" | "ready" | "not-found" | "forbidden" | "error";
 
@@ -20,10 +22,7 @@ const { user, ready } = useAuth();
 const route = useRoute();
 const router = useRouter();
 
-const requestedName = computed(() => {
-  const value = route.params.org;
-  return typeof value === "string" ? value : "";
-});
+const requestedName = computed(() => routeParam(route.params.org));
 const organization = ref<OrganizationDetail | null>(null);
 const members = ref<OrganizationSettingsMember[]>([]);
 const state = ref<PageState>("loading");
@@ -33,10 +32,7 @@ let generation = 0;
 let redirecting = false;
 
 const name = computed(() => organization.value?.name ?? requestedName.value);
-const initial = computed(() => {
-  const value = name.value.trim();
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-});
+const initial = computed(() => initialOf(name.value));
 const isMembersTab = computed(
   () => route.name === "organization-settings-members",
 );

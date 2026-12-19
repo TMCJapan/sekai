@@ -1,24 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RouterLink, useRoute } from "vue-router";
+import { RouterLink, useRoute, useRouter } from "vue-router";
 import { ApiError } from "../../api";
 import type { UserProfile } from "../../api-types";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
-import { getUser } from "../../users";
+import { initialOf } from "../../initials";
+import { routeParam } from "../../route-params";
+import { getUser, setUserFollow } from "../../users";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
 
 const { t, locale } = useI18n();
-const { user } = useAuth();
+const { user, ready } = useAuth();
 const route = useRoute();
+const router = useRouter();
 
-const requestedId = computed(() => {
-  const value = route.params.id;
-  return typeof value === "string" ? value : "";
-});
+const requestedId = computed(() => routeParam(route.params.id));
 const profile = ref<UserProfile | null>(null);
 const state = ref<PageState>("loading");
+const followPending = ref(false);
+const followError = ref<string | null>(null);
 
 let generation = 0;
 
@@ -29,10 +31,7 @@ const dateFormat = computed(
     }),
 );
 
-const initial = computed(() => {
-  const value = profile.value?.displayName.trim() ?? "";
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-});
+const initial = computed(() => initialOf(profile.value?.displayName ?? ""));
 
 const joined = computed(() =>
   profile.value
@@ -41,18 +40,57 @@ const joined = computed(() =>
 );
 
 const isSelf = computed(
-  () => profile.value !== null && profile.value.id === user.value?.id,
+  () =>
+    ready.value &&
+    profile.value !== null &&
+    profile.value.id === user.value?.id,
 );
 
-function organizationInitial(name: string): string {
-  const value = name.trim();
-  return value ? value.slice(0, 1).toUpperCase() : "?";
+async function toggleFollow(): Promise<void> {
+  if (followPending.value || !profile.value) {
+    return;
+  }
+  const current = generation;
+  const targetProfile = profile.value;
+  const returnPath = route.fullPath;
+  followPending.value = true;
+  followError.value = null;
+  try {
+    const next = await setUserFollow(
+      targetProfile.id,
+      !targetProfile.following,
+    );
+    if (current !== generation) {
+      return;
+    }
+    targetProfile.following = next.following;
+    targetProfile.followerCount = next.followerCount;
+    targetProfile.followingCount = next.followingCount;
+  } catch (error) {
+    if (current !== generation) {
+      return;
+    }
+    if (error instanceof ApiError && error.status === 401) {
+      void router.push({
+        name: "login",
+        query: { next: returnPath },
+      });
+      return;
+    }
+    followError.value = t.value.user.followError;
+  } finally {
+    if (current === generation) {
+      followPending.value = false;
+    }
+  }
 }
 
 async function load(): Promise<void> {
   const current = ++generation;
   const requested = requestedId.value;
   profile.value = null;
+  followPending.value = false;
+  followError.value = null;
 
   if (!requested) {
     state.value = "not-found";
@@ -129,6 +167,26 @@ watch(requestedId, () => void load(), { immediate: true });
             <p class="auth-eyebrow">{{ t.user.eyebrow }}</p>
             <h1 class="user-name">{{ profile.displayName }}</h1>
             <p class="user-summary">{{ t.user.memberSince(joined) }}</p>
+            <p class="user-stats">
+              <RouterLink
+                class="user-stat-link"
+                :to="{
+                  name: 'user-following',
+                  params: { id: profile.id },
+                }"
+              >
+                {{ t.user.followingCount(profile.followingCount) }}
+              </RouterLink>
+              <RouterLink
+                class="user-stat-link"
+                :to="{
+                  name: 'user-followers',
+                  params: { id: profile.id },
+                }"
+              >
+                {{ t.user.followersCount(profile.followerCount) }}
+              </RouterLink>
+            </p>
             <p class="user-id">
               <span>{{ t.user.accountId }}</span>
               <code>{{ profile.id }}</code>
@@ -138,7 +196,34 @@ watch(requestedId, () => void load(), { immediate: true });
           <RouterLink v-if="isSelf" class="user-account-link" to="/account">
             {{ t.user.accountSettings }}
           </RouterLink>
+          <button
+            v-else-if="ready"
+            class="user-follow"
+            :class="{ 'user-follow--on': profile.following }"
+            type="button"
+            :aria-pressed="profile.following"
+            :aria-label="
+              t.user.followLabel(profile.following, profile.displayName)
+            "
+            :disabled="followPending"
+            @click="toggleFollow"
+          >
+            <svg
+              class="user-follow-icon"
+              viewBox="0 0 16 16"
+              aria-hidden="true"
+            >
+              <path v-if="profile.following" d="M3.5 8.5l3 3 6-7" />
+              <path v-else d="M8 3v10M3 8h10" />
+            </svg>
+            <span>{{
+              profile.following ? t.user.following : t.user.follow
+            }}</span>
+          </button>
         </header>
+        <p v-if="followError" class="user-follow-error" role="alert">
+          {{ followError }}
+        </p>
 
         <div class="user-grid">
           <section
@@ -172,7 +257,7 @@ watch(requestedId, () => void load(), { immediate: true });
                     :class="`user-org-mark--${index % 4}`"
                     aria-hidden="true"
                   >
-                    {{ organizationInitial(organization.name) }}
+                    {{ initialOf(organization.name) }}
                   </span>
                   <span class="user-row-title">{{ organization.name }}</span>
                   <span class="user-row-arrow" aria-hidden="true">→</span>
@@ -325,6 +410,30 @@ watch(requestedId, () => void load(), { immediate: true });
   text-transform: uppercase;
 }
 
+.user-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+  margin-block-start: 0.55rem;
+  font-family: var(--font-data);
+  font-size: 0.7rem;
+  line-height: 1.6;
+}
+
+.user-stat-link {
+  color: var(--ink-soft);
+  text-decoration: none;
+  border-block-end: 1px solid transparent;
+  transition:
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.user-stat-link:hover {
+  border-block-end-color: var(--accent);
+  color: var(--accent);
+}
+
 .user-id {
   display: flex;
   flex-wrap: wrap;
@@ -363,6 +472,65 @@ watch(requestedId, () => void load(), { immediate: true });
 
 .user-account-link:hover {
   border-color: var(--ink);
+}
+
+.user-follow {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 42px;
+  margin-inline-start: auto;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  font-family: var(--font-data);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.user-follow:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+.user-follow:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.user-follow--on {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.user-follow--on:hover:not(:disabled) {
+  border-color: #333333;
+  background: #333333;
+}
+
+.user-follow-icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.4;
+}
+
+.user-follow-error {
+  margin-block-start: 0.7rem;
+  color: var(--accent-pink);
+  font-size: 0.74rem;
+  line-height: 1.7;
 }
 
 .user-grid {
@@ -532,7 +700,8 @@ watch(requestedId, () => void load(), { immediate: true });
     flex-wrap: wrap;
   }
 
-  .user-account-link {
+  .user-account-link,
+  .user-follow {
     margin-inline-start: 0;
   }
 }

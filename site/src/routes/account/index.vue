@@ -5,6 +5,7 @@ import type { AuthErrorCode, AuthSessionSummary } from "../../api-types";
 import { ApiError, AUTH_PROVIDERS, authStartUrl } from "../../api";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import DiscordMark from "../../components/DiscordMark.vue";
 import GitHubMark from "../../components/GitHubMark.vue";
 
@@ -72,10 +73,7 @@ const unlinkedProviders = computed(() =>
   ),
 );
 
-const initial = computed(() => {
-  const name = user.value?.displayName.trim() ?? "";
-  return name ? name.slice(0, 1).toUpperCase() : "?";
-});
+const initial = computed(() => initialOf(user.value?.displayName ?? ""));
 
 function formatDate(value: string): string {
   return dateFormat.value.format(new Date(value));

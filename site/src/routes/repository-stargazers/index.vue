@@ -4,30 +4,23 @@ import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
 import type { RepositoryStargazer } from "../../api-types";
 import { useI18n } from "../../i18n";
+import { initialOf } from "../../initials";
 import { listRepositoryStargazers } from "../../repos";
+import { routeParam } from "../../route-params";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
 
 const { t } = useI18n();
 const route = useRoute();
 
-function param(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-const requestedOrganization = computed(() => param(route.params.org));
-const requestedName = computed(() => param(route.params.repo));
+const requestedOrganization = computed(() => routeParam(route.params.org));
+const requestedName = computed(() => routeParam(route.params.repo));
 const organization = ref("");
 const name = ref("");
 const stargazers = ref<RepositoryStargazer[]>([]);
 const state = ref<PageState>("loading");
 
 let generation = 0;
-
-function stargazerInitial(stargazer: RepositoryStargazer): string {
-  const value = stargazer.displayName.trim();
-  return value ? value.slice(0, 1).toUpperCase() : "?";
-}
 
 async function load(): Promise<void> {
   const current = ++generation;
@@ -183,7 +176,7 @@ watch([requestedOrganization, requestedName], () => void load(), {
                 class="stargazers-avatar stargazers-avatar--fallback"
                 aria-hidden="true"
               >
-                {{ stargazerInitial(stargazer) }}
+                {{ initialOf(stargazer.displayName) }}
               </span>
               <RouterLink
                 class="stargazers-name stargazers-name-link"

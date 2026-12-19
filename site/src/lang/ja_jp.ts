@@ -554,7 +554,7 @@ export const copy: Dictionary = {
     meta: {
       title: "ユーザープロフィール — sekai",
       description:
-        "sekai アカウントの公開プロフィールと、所属 organization、スターを付けたリポジトリ。",
+        "sekai アカウントの公開プロフィールと、フォロー・フォロワー、所属 organization、スターを付けたリポジトリ。",
     },
     eyebrow: "user",
     loading: "プロフィールを読み込み中…",
@@ -571,12 +571,52 @@ export const copy: Dictionary = {
     memberSince: (date) => `${date} から利用`,
     accountId: "アカウント ID",
     accountSettings: "アカウント設定",
+    follow: "フォローする",
+    following: "フォロー中",
+    followLabel: (following, name) =>
+      `${following ? "フォロー中" : "未フォロー"}、${name}。${
+        following ? "クリックでフォローを解除。" : "クリックでフォローする。"
+      }`,
+    followError: "フォロー状態を更新できませんでした。もう一度お試しください。",
+    followingCount: (count) => `${count.toLocaleString("en-US")} フォロー中`,
+    followersCount: (count) =>
+      `${count.toLocaleString("en-US")} 人のフォロワー`,
     organizations: "所属 organization",
     noOrganizations: "このアカウントはまだ organization に所属していません。",
     starredRepositories: "スターを付けたリポジトリ",
     noStarredRepositories:
       "このアカウントはまだリポジトリにスターを付けていません。",
     noDescription: "説明はありません。",
+  },
+  userFollows: {
+    meta: {
+      title: "フォロー — sekai",
+      description:
+        "sekai ユーザーがフォローしているアカウントと、そのユーザーをフォローしているアカウントの一覧。",
+    },
+    eyebrow: "follows",
+    loading: "フォロー一覧を読み込み中…",
+    notFoundLabel: "404 / user",
+    notFoundTitle: "ユーザーが見つかりません",
+    notFoundBody: (id) =>
+      `「${id}」という ID のアカウントは、このホストに存在しません。`,
+    backHome: "ホームに戻る",
+    errorLabel: "follows",
+    errorTitle: "フォロー一覧を読み込めませんでした",
+    errorBody:
+      "フォロー一覧を取得できませんでした。時間をおいて、もう一度お試しください。",
+    listError: "この一覧を読み込めませんでした。もう一度お試しください。",
+    listNotFound: "このアカウントは見つかりません。",
+    retry: "再読み込み",
+    breadcrumb: "パンくずリスト",
+    followingHeading: "フォロー中",
+    followersHeading: "フォロワー",
+    tabsLabel: "フォロー一覧の切り替え",
+    followingListTitle: "フォロー中のユーザー",
+    followersListTitle: "フォロワー",
+    followingEmpty: "このアカウントはまだ誰もフォローしていません。",
+    followersEmpty: "このアカウントにはまだフォロワーがいません。",
+    viewProfile: "プロフィールを開く",
   },
 };
 
