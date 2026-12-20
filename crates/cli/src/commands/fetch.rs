@@ -20,7 +20,7 @@ use crate::style::Styler;
 type Instance = SekaiInstance<LocalStore>;
 
 /// Download objects and remote-tracking refs from a remote.
-pub async fn run(store: &str, args: &FetchArgs, _style: Styler) -> anyhow::Result<()> {
+pub async fn run(store: &str, args: &FetchArgs, style: Styler) -> anyhow::Result<()> {
     let mut instance = Instance::open(store).await?;
     let remotes = if args.all {
         instance
@@ -51,14 +51,20 @@ pub async fn run(store: &str, args: &FetchArgs, _style: Styler) -> anyhow::Resul
         dry_run: args.dry_run,
     };
     let mut reports = Vec::with_capacity(remotes.len());
+    let mut failures = Vec::new();
     for remote in &remotes {
-        let report = fetch_remote(&mut instance, remote, &options)
-            .await
-            .with_context(|| format!("fetch from remote {} failed", remote.name))?;
-        reports.push(report);
+        match fetch_remote(&mut instance, remote, &options).await {
+            Ok(report) => reports.push(report),
+            Err(err) => {
+                failures.push(err.context(format!("fetch from remote {} failed", remote.name)));
+            }
+        }
     }
 
     if args.json {
+        if !failures.is_empty() {
+            return Err(combine_failures(failures));
+        }
         if args.all {
             let payload: Vec<FetchRemoteJson> = reports.iter().map(FetchRemoteJson::from).collect();
             println!("{}", envelope_ok("fetch", &payload)?);
@@ -70,9 +76,27 @@ pub async fn run(store: &str, args: &FetchArgs, _style: Styler) -> anyhow::Resul
         return Ok(());
     }
     if !args.quiet {
-        render_human(&reports, args);
+        render_human(&reports, args, style);
+    }
+    if !failures.is_empty() {
+        return Err(combine_failures(failures));
     }
     Ok(())
+}
+
+fn combine_failures(mut failures: Vec<anyhow::Error>) -> anyhow::Error {
+    if failures.len() == 1 {
+        return failures.remove(0);
+    }
+    let details: Vec<String> = failures
+        .iter()
+        .map(|failure| format!("{failure:#}"))
+        .collect();
+    anyhow::anyhow!(
+        "fetch failed for {} remotes:\n{}",
+        failures.len(),
+        details.join("\n")
+    )
 }
 
 async fn fetch_remote(
@@ -92,7 +116,7 @@ fn short_commit(commit: sekai_app::CommitId) -> String {
     commit.to_string()[..7].to_owned()
 }
 
-fn render_human(reports: &[FetchReport], args: &FetchArgs) {
+fn render_human(reports: &[FetchReport], args: &FetchArgs, style: Styler) {
     for report in reports {
         let mut lines = Vec::new();
         for change in &report.changes {
@@ -100,8 +124,8 @@ fn render_human(reports: &[FetchReport], args: &FetchArgs) {
             if unchanged && !args.verbose {
                 continue;
             }
-            let destination = change.destination.name.as_str();
-            let source = change.source.name.as_str();
+            let destination = style.bold(change.destination.name.as_str());
+            let source = style.bold(change.source.name.as_str());
             if unchanged {
                 lines.push(format!(" = [up to date]      {source} -> {destination}"));
                 continue;
@@ -123,18 +147,19 @@ fn render_human(reports: &[FetchReport], args: &FetchArgs) {
         for prune in &report.pruned {
             lines.push(format!(
                 " - [deleted]         (none) -> {}",
-                prune.name.name
+                style.bold(prune.name.name.as_str())
             ));
         }
         if lines.is_empty() {
             continue;
         }
         let prefix = if report.dry_run { "(dry run) " } else { "" };
-        println!(
+        let header = format!(
             "{prefix}From {}/v1/repos/{}",
             report.remote.base_uri.trim_end_matches('/'),
             report.remote.repo
         );
+        println!("{}", style.bold(&header));
         for line in lines {
             println!("{line}");
         }

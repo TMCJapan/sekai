@@ -205,7 +205,7 @@ pub trait MetaStore {
     ///
     /// Fails when `commit` does not exist, and when `name` is any
     /// worktree's HEAD, unborn too, like [`Self::create_ref`] and
-    /// [`Self::move_ref`].
+    /// [`Self::move_ref`] (listed in [`Self::checked_out`]).
     fn set_ref(
         &mut self,
         name: &Ref,
@@ -238,8 +238,8 @@ pub trait MetaStore {
 
     /// Whether some worktree's HEAD names `name`, born or unborn, the
     /// opened worktree included. The ref writes ([`Self::create_ref`],
-    /// [`Self::move_ref`], [`Self::delete_ref`], and [`Self::rename_ref`]
-    /// for its new name) refuse such a branch.
+    /// [`Self::move_ref`], [`Self::set_ref`], [`Self::delete_ref`], and
+    /// [`Self::rename_ref`] for its new name) refuse such a branch.
     fn checked_out(&self, name: &Ref) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Visit refs in full refname order (byte-wise).

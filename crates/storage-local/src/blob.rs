@@ -263,7 +263,7 @@ impl BlobStore for SledBlob {
         .await
     }
 
-    /// One blocking-pool hop for every probe in the batch.
+    /// One blocking-pool hop for the whole batch.
     async fn contains_batch(&self, hashes: &[ChunkHash]) -> Result<Vec<bool>, Self::Error> {
         if hashes.is_empty() {
             return Ok(Vec::new());

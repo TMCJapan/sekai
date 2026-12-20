@@ -465,6 +465,125 @@ fn dry_run_rejects_an_unverifiable_fast_forward_update() {
 }
 
 #[test]
+fn fetch_discards_unreachable_nodes_and_rejects_later_incomplete_root() {
+    let fixture = fixture();
+    let missing_dim = [0xCD; 32];
+    let mut planted = Vec::new();
+    planted.extend_from_slice(&0i32.to_be_bytes());
+    planted.extend_from_slice(&missing_dim);
+    let mut tagged = b"sekai-root-tree-v1\0".to_vec();
+    tagged.extend_from_slice(&planted);
+    let planted_hash = hash_bytes(&tagged);
+
+    let mut stream = fixture.object_stream;
+    stream.extend(record(2, &planted_hash, &planted));
+    let refs_first = format!(
+        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{commit}","active":true}}]}}"#,
+        commit = fixture.commit
+    );
+    let (child, child_record) = commit_record(
+        &[fixture.commit],
+        1_700_000_000_001,
+        RootHash::new(planted_hash),
+    );
+    let refs_second = format!(
+        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{child}","active":true}}]}}"#
+    );
+    let (url, server) = mock_remote_plan(vec![
+        (refs_first.clone(), stream.clone()),
+        (refs_first, stream),
+        (refs_second.clone(), child_record.clone()),
+        (refs_second, child_record),
+    ]);
+    let root = tempdir("fetch-planted-node");
+    let store = init(root.path());
+    stdout(&sekai(
+        &store,
+        &["remote", "add", "origin", "foo/bar", "--remote", &url],
+    ));
+    stdout(&sekai(&store, &["fetch"]));
+
+    let output = sekai(&store, &["fetch"]);
+    server.join().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("missing root node"), "{stderr}");
+    let log = sekai(&store, &["log", "origin/main", "--json"]);
+    let log_json: serde_json::Value = serde_json::from_str(stdout(&log)).unwrap();
+    assert_eq!(log_json["result"][0]["id"], fixture.commit.to_string());
+}
+
+#[test]
+fn prune_preserves_tracking_refs_owned_by_a_longer_remote_name() {
+    let fixture = fixture();
+    let stream = fixture.object_stream;
+    let feature = format!(
+        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/feature","commit":"{c}","active":true}}]}}"#,
+        c = fixture.commit
+    );
+    let other = format!(
+        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/other","commit":"{c}","active":true}}]}}"#,
+        c = fixture.commit
+    );
+    let (url, server) = mock_remote_plan(vec![
+        (feature.clone(), stream.clone()),
+        (feature, stream),
+        (other, Vec::new()),
+    ]);
+    let root = tempdir("fetch-slash-remote");
+    let store = init(root.path());
+    for name in ["hub/main", "hub"] {
+        stdout(&sekai(
+            &store,
+            &["remote", "add", name, "foo/bar", "--remote", &url],
+        ));
+    }
+    stdout(&sekai(&store, &["fetch", "hub/main"]));
+    stdout(&sekai(&store, &["fetch", "hub", "--prune"]));
+    server.join().unwrap();
+
+    let log = sekai(&store, &["log", "hub/main/feature", "--json"]);
+    stdout(&log);
+    let log = sekai(&store, &["log", "hub/other", "--json"]);
+    stdout(&log);
+}
+
+#[test]
+fn fetch_all_continues_after_a_failed_remote_and_prints_successes() {
+    let fixture = fixture();
+    let refs = format!(
+        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
+        fixture.commit
+    );
+    let (good_url, server) = mock_remote(refs, fixture.object_stream, 2);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let bad_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+
+    let root = tempdir("fetch-all-partial");
+    let store = init(root.path());
+    stdout(&sekai(
+        &store,
+        &["remote", "add", "bad", "foo/bar", "--remote", &bad_url],
+    ));
+    stdout(&sekai(
+        &store,
+        &["remote", "add", "good", "foo/bar", "--remote", &good_url],
+    ));
+    let output = sekai(&store, &["fetch", "--all"]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2, "the good remote was still fetched");
+    assert_eq!(output.status.code(), Some(1));
+    let out_text = String::from_utf8_lossy(&output.stdout);
+    assert!(out_text.contains("From "), "{out_text}");
+    assert!(out_text.contains("good/main"), "{out_text}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("fetch from remote bad failed"), "{stderr}");
+    let log = sekai(&store, &["log", "good/main", "--json"]);
+    stdout(&log);
+}
+
+#[test]
 fn fetch_rejects_merge_commits_without_panicking() {
     let fixture = fixture();
     let left = CommitId([1; 32]);

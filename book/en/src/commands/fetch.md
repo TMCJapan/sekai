@@ -42,7 +42,9 @@ Positional arguments are `[REMOTE] [REFSPEC]...`.
 - `--tags` adds every advertised tag even when explicit refspecs are
   given. `--no-tags` skips tags. The two flags conflict.
 - `--all` fetches every registered remote in name order and cannot be
-  combined with a remote positional or refspecs.
+  combined with a remote positional or refspecs. If one remote fails, the
+  remaining remotes are still attempted; human output still prints the
+  successful reports, and the command exits non-zero after the loop.
 - A refspec is `[+]<source>[:<destination>]`. `<source>` is a ref name,
   short or qualified (`main`, `refs/heads/main`, `origin/main`).
   `<destination>`, when present, must be a fully qualified remote-tracking
@@ -119,9 +121,11 @@ Every received object is verified before it can be referenced:
   ingest; there is no raw-byte fallback).
 
 The full tree and blob closure of received commits is checked before
-metadata is written. Blobs are made durable in CAS before
-`receive_objects` stores received trees and commits detached from `HEAD`;
-only after that are the selected refs created, moved, or pruned. A failed
+metadata is written. Only objects reachable from the fetched commits are
+persisted; unreachable records in a response are discarded. Blobs are made
+durable in CAS before `receive_objects` stores received trees and commits
+detached from `HEAD`; only after that are the selected refs created, moved,
+or pruned. A failed
 transfer never moves a ref, though append-only CAS/tree/commit writes may
 leave unreferenced orphan objects. Re-running fetch is idempotent.
 

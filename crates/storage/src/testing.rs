@@ -787,6 +787,7 @@ impl MetaStore for MemMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use sekai_util::{ChunkHash, Dimension, RefName, RegionKind};
 
     const OVER: Dimension = Dimension::OVERWORLD;
@@ -1082,6 +1083,47 @@ mod tests {
             block_on(nowhere.switch_head(&on("main"), &dev, root)),
             Err(MemError::UnknownWorktree)
         );
+    }
+
+    #[test]
+    fn receive_objects_validates_and_is_idempotent() {
+        let mut meta = store_with_ref();
+        let (root, nodes) = crate::tree::empty_tree();
+        let parent_id = commit_hash(&[], 1_000, root);
+        let parent = Commit::new(parent_id, 1_000, Vec::new(), root);
+        let child_id = commit_hash(&[parent_id], 2_000, root);
+        let child = Commit::new(child_id, 2_000, vec![parent_id], root);
+
+        let bad = Commit::new(CommitId([0xEE; 32]), 1_000, Vec::new(), root);
+        assert!(matches!(
+            block_on(meta.receive_objects(&[bad], &nodes)),
+            Err(MemError::CommitHashMismatch { .. })
+        ));
+
+        let missing_root = RootHash::new([0xAB; 32]);
+        let missing_id = commit_hash(&[], 1_000, missing_root);
+        let missing = Commit::new(missing_id, 1_000, Vec::new(), missing_root);
+        assert!(matches!(
+            block_on(meta.receive_objects(&[missing], &TreeNodes::default())),
+            Err(MemError::MissingTree { .. })
+        ));
+
+        assert!(matches!(
+            block_on(meta.receive_objects(core::slice::from_ref(&child), &nodes)),
+            Err(MemError::UnknownParent { id }) if id == parent_id
+        ));
+        assert!(block_on(meta.receive_objects(&[child.clone(), parent.clone()], &nodes)).is_err());
+        assert!(block_on(meta.lookup_commit(child_id)).unwrap().is_none());
+        assert!(block_on(meta.lookup_commit(parent_id)).unwrap().is_none());
+
+        block_on(meta.receive_objects(&[parent.clone(), child.clone()], &nodes)).unwrap();
+        block_on(meta.receive_objects(&[parent.clone(), child.clone()], &nodes)).unwrap();
+        assert_eq!(
+            block_on(meta.lookup_commit(parent_id)).unwrap(),
+            Some(parent)
+        );
+        assert_eq!(block_on(meta.lookup_commit(child_id)).unwrap(), Some(child));
+        assert!(block_on(meta.read_root_node(root)).is_ok());
     }
 
     #[test]

@@ -905,13 +905,13 @@ impl sekai_storage::MetaStore for SqliteMeta {
         // Validate every node before opening the transaction, so a corrupt
         // stream fails without leaving any row behind.
         for (hash, bytes) in &nodes.root {
-            RootNode::decode(bytes, *hash)?;
+            RootNode::decode(bytes, *hash).map_err(tree_err)?;
         }
         for (hash, bytes) in &nodes.dim {
-            DimNode::decode(bytes, *hash)?;
+            DimNode::decode(bytes, *hash).map_err(tree_err)?;
         }
         for (hash, bytes) in &nodes.region {
-            RegionNode::decode(bytes, *hash)?;
+            RegionNode::decode(bytes, *hash).map_err(tree_err)?;
         }
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         insert_tree_nodes(&mut tx, nodes).await?;

@@ -2,10 +2,11 @@
 //!
 //! The flows target `sekai-storage` traits; backend-specific setup stays in each runner.
 
-use sekai_storage::{BlobStore, MetaStore, StorageError};
+use sekai_storage::{BlobStore, MetaStore, StorageError, TreeNodes, commit_hash, empty_tree};
 use sekai_util::{
-    ChunkHash, CommitEntry, CommitId, Dimension, NamedScope, Rect, Ref, RefName, RegionKind,
-    Remote, RemoteName, RepoAddress, ScopeName, chunk_coord::ChunkCoord, worktree::Head,
+    ChunkHash, Commit, CommitEntry, CommitId, Dimension, NamedScope, Rect, Ref, RefName,
+    RegionKind, Remote, RemoteName, RepoAddress, RootHash, ScopeName, chunk_coord::ChunkCoord,
+    worktree::Head,
 };
 
 const OVER: Dimension = Dimension::OVERWORLD;
@@ -279,6 +280,55 @@ where
     let missing = CommitId([0xEE; 32]);
     assert!(meta.set_ref(&name, missing).await.is_err());
     assert_eq!(target(&*meta).await, Some(second));
+}
+
+/// `receive_objects` verifies commit hashes, parents, and roots, and
+/// re-receiving the same object stream is idempotent.
+pub async fn receive_objects_flow<M>(meta: &mut M)
+where
+    M: MetaStore,
+    M::Error: core::fmt::Debug,
+{
+    let (root, nodes) = empty_tree();
+    let parent_id = commit_hash(&[], 1_000, root);
+    let parent = Commit::new(parent_id, 1_000, Vec::new(), root);
+    let child_id = commit_hash(&[parent_id], 2_000, root);
+    let child = Commit::new(child_id, 2_000, vec![parent_id], root);
+
+    let bad = Commit::new(CommitId([0xEE; 32]), 1_000, Vec::new(), root);
+    assert!(meta.receive_objects(&[bad], &nodes).await.is_err());
+
+    let missing_root = RootHash::new([0xAB; 32]);
+    let missing_id = commit_hash(&[], 1_000, missing_root);
+    let missing = Commit::new(missing_id, 1_000, Vec::new(), missing_root);
+    assert!(
+        meta.receive_objects(&[missing], &TreeNodes::default())
+            .await
+            .is_err()
+    );
+
+    assert!(
+        meta.receive_objects(core::slice::from_ref(&child), &nodes)
+            .await
+            .is_err()
+    );
+    assert!(
+        meta.receive_objects(&[child.clone(), parent.clone()], &nodes)
+            .await
+            .is_err()
+    );
+    assert!(meta.lookup_commit(child_id).await.unwrap().is_none());
+    assert!(meta.lookup_commit(parent_id).await.unwrap().is_none());
+
+    meta.receive_objects(&[parent.clone(), child.clone()], &nodes)
+        .await
+        .unwrap();
+    meta.receive_objects(&[parent.clone(), child.clone()], &nodes)
+        .await
+        .unwrap();
+    assert_eq!(meta.lookup_commit(parent_id).await.unwrap(), Some(parent));
+    assert_eq!(meta.lookup_commit(child_id).await.unwrap(), Some(child));
+    assert!(meta.read_root_node(root).await.is_ok());
 }
 
 /// Commit CRUD plus point lookups.

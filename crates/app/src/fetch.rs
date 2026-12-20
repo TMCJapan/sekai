@@ -4,6 +4,7 @@
 //! concrete client; this module owns ref selection, object receive and
 //! verification, and the two-phase ref update plan.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -13,7 +14,10 @@ use core::str::FromStr;
 use sekai_platform::{thread::ThreadRunner, time::Clock};
 use sekai_remote_client::{RemoteClient, RemoteObject, RemoteRef};
 use sekai_storage::{DimNode, RegionNode, RootNode, TreeNodes};
-use sekai_util::{ChunkHash, Commit, CommitId, Ref, RefKind, RefName, Remote};
+use sekai_util::{
+    ChunkHash, Commit, CommitId, DimHash, Ref, RefKind, RefName, RegionHash, Remote, RemoteName,
+    RootHash,
+};
 
 use crate::error::AppError;
 use crate::instance::SekaiInstance;
@@ -157,8 +161,26 @@ struct RefBinding {
     force: bool,
 }
 
-const fn fetch_error(message: String) -> AppError {
-    AppError::Fetch(message)
+fn fetch_error(message: String) -> AppError {
+    AppError::Fetch {
+        message,
+        source: None,
+    }
+}
+
+fn fetch_error_with_source(
+    message: String,
+    source: impl core::error::Error + Send + Sync + 'static,
+) -> AppError {
+    AppError::Fetch {
+        message,
+        source: Some(Box::new(source)),
+    }
+}
+
+fn fetch_error_caused_by(source: impl core::error::Error + Send + Sync + 'static) -> AppError {
+    let message = source.to_string();
+    fetch_error_with_source(message, source)
 }
 
 impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
@@ -187,8 +209,7 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             let want: Vec<CommitId> = wants.iter().copied().collect();
             let have: Vec<CommitId> = local_ids.iter().copied().collect();
             let objects = client.get_commits(&want, &have).await?;
-            receive_objects(self, objects).await?;
-            validate_wants(self, &wants).await?;
+            receive_objects(self, &wants, objects).await?;
         }
 
         let pruned = plan_prune(self, remote, &advertised, &bindings, options).await?;
@@ -199,14 +220,16 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
                     self.update_ref(&change.destination, change.new)
                         .await
                         .map_err(|err| {
-                            fetch_error(format!("failed to update {}: {err}", change.destination))
+                            let message = format!("failed to update {}: {err}", change.destination);
+                            fetch_error_with_source(message, err)
                         })?;
                 }
             }
             for prune in &pruned {
-                self.delete_ref(&prune.name)
-                    .await
-                    .map_err(|err| fetch_error(format!("failed to prune {}: {err}", prune.name)))?;
+                self.delete_ref(&prune.name).await.map_err(|err| {
+                    let message = format!("failed to prune {}: {err}", prune.name);
+                    fetch_error_with_source(message, err)
+                })?;
             }
         }
 
@@ -219,25 +242,24 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     }
 }
 
-/// Decode, verify, and store one fetched object closure.
+/// Decode, verify, and store the received objects needed for `wants`.
 ///
 /// Transport implementations validate individual records before returning
-/// them through [`RemoteClient::get_commits`]; this phase verifies that the
-/// resulting closure is complete against what the local store already holds,
-/// then stores blobs durably before metadata names them.
+/// them through [`RemoteClient::get_commits`]; this phase checks that the
+/// wanted commits are present and that their received tree closure is
+/// complete, then persists only objects reachable from those commits.
 async fn receive_objects<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
     instance: &mut SekaiInstance<S, T, B>,
+    wants: &BTreeSet<CommitId>,
     objects: Vec<RemoteObject>,
 ) -> Result<(), AppError> {
     let mut nodes = TreeNodes::default();
     let mut commits: BTreeMap<CommitId, Commit> = BTreeMap::new();
-    let mut blobs: Vec<(ChunkHash, Vec<u8>)> = Vec::new();
-    let mut received_blobs = BTreeSet::new();
+    let mut blobs: BTreeMap<ChunkHash, Vec<u8>> = BTreeMap::new();
     for object in objects {
         match object {
             RemoteObject::Blob { hash, payload } => {
-                received_blobs.insert(hash);
-                blobs.push((hash, payload));
+                blobs.insert(hash, payload);
             }
             RemoteObject::Root { hash, payload } => {
                 nodes.root.insert(hash, payload);
@@ -261,37 +283,76 @@ async fn receive_objects<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
             )));
         }
     }
-    let new_blobs = instance.put_blobs(blobs).await?;
-    if new_blobs > 0 {
-        instance
-            .sync_blobs()
-            .await
-            .map_err(|err| fetch_error(format!("failed to sync fetched blobs: {err}")))?;
+    validate_wants(instance, wants, &commits).await?;
+    let selected = reachable_commits(instance, wants, commits).await?;
+    let closure = validate_closure(instance, &selected, &nodes, &blobs).await?;
+    nodes.root.retain(|hash, _| closure.roots.contains(hash));
+    nodes.dim.retain(|hash, _| closure.dims.contains(hash));
+    nodes
+        .region
+        .retain(|hash, _| closure.regions.contains(hash));
+    let ordered = order_commits(selected)?;
+
+    let mut writes = Vec::with_capacity(closure.blobs.len());
+    for hash in closure.blobs {
+        if let Some(payload) = blobs.remove(&hash) {
+            writes.push((hash, payload));
+        }
     }
-    validate_closure(instance, &commits, &nodes, &received_blobs).await?;
-    let ordered = order_commits(commits)?;
+    instance.put_blobs(writes).await?;
+    // Sync even when no blob records arrived: an earlier aborted ingest may
+    // have left a referenced blob unsynced in CAS.
+    instance.sync_blobs().await.map_err(|err| {
+        let message = format!("failed to sync fetched blobs: {err}");
+        fetch_error_with_source(message, err)
+    })?;
     instance
         .receive_objects(&ordered, &nodes)
         .await
-        .map_err(|err| fetch_error(format!("failed to store fetched objects: {err}")))?;
+        .map_err(|err| {
+            let message = format!("failed to store fetched objects: {err}");
+            fetch_error_with_source(message, err)
+        })?;
     Ok(())
 }
 
-/// Verify that every received commit's tree and blob closure is complete,
-/// using received objects and the local store together, before any
-/// metadata names them.
-///
-/// Locally stored nodes were validated when stored, so a subtree already
-/// present locally is only checked for existence and not walked again.
-async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
+/// Check that every wanted commit is already local or present in `commits`.
+async fn validate_wants<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
     instance: &SekaiInstance<S, T, B>,
+    wants: &BTreeSet<CommitId>,
     commits: &BTreeMap<CommitId, Commit>,
-    nodes: &TreeNodes,
-    received_blobs: &BTreeSet<ChunkHash>,
 ) -> Result<(), AppError> {
+    for &want in wants {
+        if !commits.contains_key(&want) && instance.lookup_commit(want).await?.is_none() {
+            return Err(fetch_error(format!(
+                "fetch response did not include wanted commit {want}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Keep received commits reachable from `wants` and verify their parents.
+async fn reachable_commits<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
+    instance: &SekaiInstance<S, T, B>,
+    wants: &BTreeSet<CommitId>,
+    mut commits: BTreeMap<CommitId, Commit>,
+) -> Result<BTreeMap<CommitId, Commit>, AppError> {
+    let mut selected = BTreeSet::new();
+    let mut pending: Vec<CommitId> = wants.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        let Some(commit) = commits.get(&id) else {
+            continue;
+        };
+        if !selected.insert(id) {
+            continue;
+        }
+        pending.extend(commit.parents.iter().copied());
+    }
+    commits.retain(|id, _| selected.contains(id));
     for commit in commits.values() {
         for parent in &commit.parents {
-            if !commits.contains_key(parent) && instance.lookup_commit(*parent).await?.is_none() {
+            if !selected.contains(parent) && instance.lookup_commit(*parent).await?.is_none() {
                 return Err(fetch_error(format!(
                     "fetched commit {} references missing parent {parent}",
                     commit.id
@@ -299,20 +360,52 @@ async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
             }
         }
     }
+    Ok(commits)
+}
+
+/// Received nodes and blobs reachable from the verified commits.
+struct ValidatedClosure {
+    roots: BTreeSet<RootHash>,
+    dims: BTreeSet<DimHash>,
+    regions: BTreeSet<RegionHash>,
+    blobs: BTreeSet<ChunkHash>,
+}
+
+/// Verify that every received commit's tree and blob closure is complete,
+/// using received objects and the local store together, before any
+/// metadata names them.
+///
+/// Returns the received nodes reachable from `commits` and the blobs their
+/// region nodes reference. Locally stored nodes were validated when
+/// stored, so a subtree already present locally is only checked for
+/// existence and not walked again.
+async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
+    instance: &SekaiInstance<S, T, B>,
+    commits: &BTreeMap<CommitId, Commit>,
+    nodes: &TreeNodes,
+    received_blobs: &BTreeMap<ChunkHash, Vec<u8>>,
+) -> Result<ValidatedClosure, AppError> {
+    let mut validated = ValidatedClosure {
+        roots: BTreeSet::new(),
+        dims: BTreeSet::new(),
+        regions: BTreeSet::new(),
+        blobs: BTreeSet::new(),
+    };
 
     let roots: BTreeSet<_> = commits.values().map(|commit| commit.root).collect();
     let mut pending_dims = BTreeSet::new();
     for root in roots {
         if let Some(bytes) = nodes.root.get(&root) {
             let node = RootNode::decode(bytes, root).map_err(|err| {
-                fetch_error(format!("fetched root node {root} is invalid: {err}"))
+                let message = format!("fetched root node {root} is invalid: {err}");
+                fetch_error_with_source(message, err)
             })?;
+            validated.roots.insert(root);
             pending_dims.extend(node.entries().iter().map(sekai_storage::RootEntry::hash));
         } else {
             instance.read_root_node(root).await.map_err(|err| {
-                fetch_error(format!(
-                    "fetched commit tree is missing root node {root}: {err}"
-                ))
+                let message = format!("fetched commit tree is missing root node {root}: {err}");
+                fetch_error_with_source(message, err)
             })?;
         }
     }
@@ -321,8 +414,11 @@ async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
     let mut local_dims = Vec::new();
     for hash in pending_dims {
         if let Some(bytes) = nodes.dim.get(&hash) {
-            let node = DimNode::decode(bytes, hash)
-                .map_err(|err| fetch_error(format!("fetched dim node {hash} is invalid: {err}")))?;
+            let node = DimNode::decode(bytes, hash).map_err(|err| {
+                let message = format!("fetched dim node {hash} is invalid: {err}");
+                fetch_error_with_source(message, err)
+            })?;
+            validated.dims.insert(hash);
             pending_regions.extend(node.entries().iter().map(sekai_storage::DimEntry::hash));
         } else {
             local_dims.push(hash);
@@ -330,18 +426,22 @@ async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
     }
     if !local_dims.is_empty() {
         instance.read_dim_nodes(&local_dims).await.map_err(|err| {
-            fetch_error(format!("fetched commit tree is missing dim node: {err}"))
+            let message = format!("fetched commit tree is missing dim node: {err}");
+            fetch_error_with_source(message, err)
         })?;
     }
 
-    let mut blobs: BTreeSet<ChunkHash> = BTreeSet::new();
     let mut local_regions = Vec::new();
     for hash in pending_regions {
         if let Some(bytes) = nodes.region.get(&hash) {
             let node = RegionNode::decode(bytes, hash).map_err(|err| {
-                fetch_error(format!("fetched region node {hash} is invalid: {err}"))
+                let message = format!("fetched region node {hash} is invalid: {err}");
+                fetch_error_with_source(message, err)
             })?;
-            blobs.extend(node.entries().iter().map(|entry| entry.hash));
+            validated.regions.insert(hash);
+            validated
+                .blobs
+                .extend(node.entries().iter().map(|entry| entry.hash));
         } else {
             local_regions.push(hash);
         }
@@ -351,13 +451,16 @@ async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
             .read_region_nodes(&local_regions)
             .await
             .map_err(|err| {
-                fetch_error(format!("fetched commit tree is missing region node: {err}"))
+                let message = format!("fetched commit tree is missing region node: {err}");
+                fetch_error_with_source(message, err)
             })?;
     }
 
-    let to_check: Vec<ChunkHash> = blobs
-        .into_iter()
-        .filter(|hash| !received_blobs.contains(hash))
+    let to_check: Vec<ChunkHash> = validated
+        .blobs
+        .iter()
+        .filter(|hash| !received_blobs.contains_key(hash))
+        .copied()
         .collect();
     if !to_check.is_empty() {
         let present = instance.blobs_exist(&to_check).await?;
@@ -367,7 +470,7 @@ async fn validate_closure<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
             )));
         }
     }
-    Ok(())
+    Ok(validated)
 }
 
 /// Order received commits parents-first for detached insertion.
@@ -415,21 +518,6 @@ fn order_commits(mut pending: BTreeMap<CommitId, Commit>) -> Result<Vec<Commit>,
     Ok(ordered)
 }
 
-/// Check that every wanted commit is now stored.
-async fn validate_wants<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
-    instance: &SekaiInstance<S, T, B>,
-    wants: &BTreeSet<CommitId>,
-) -> Result<(), AppError> {
-    for &want in wants {
-        if instance.lookup_commit(want).await?.is_none() {
-            return Err(fetch_error(format!(
-                "fetch response did not include wanted commit {want}"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Resolve the advertised ref a refspec source names.
 fn resolve_source<'a>(
     advertised: &'a [RemoteRef],
@@ -449,13 +537,11 @@ fn resolve_source<'a>(
         if let Some(short) = raw.strip_prefix(prefix) {
             let wanted = match kind {
                 RefKind::Branch => {
-                    Ref::branch(RefName::parse(short).map_err(|err| fetch_error(err.to_string()))?)
+                    Ref::branch(RefName::parse(short).map_err(fetch_error_caused_by)?)
                 }
-                RefKind::Tag => {
-                    Ref::tag(RefName::parse(short).map_err(|err| fetch_error(err.to_string()))?)
-                }
+                RefKind::Tag => Ref::tag(RefName::parse(short).map_err(fetch_error_caused_by)?),
                 RefKind::Remote => {
-                    Ref::remote(RefName::parse(short).map_err(|err| fetch_error(err.to_string()))?)
+                    Ref::remote(RefName::parse(short).map_err(fetch_error_caused_by)?)
                 }
             };
             if let Some(entry) = advertised.iter().find(|entry| entry.name == wanted) {
@@ -491,7 +577,8 @@ fn default_destination(remote: &Remote, source: &Ref) -> Result<Ref, AppError> {
         RefKind::Branch => {
             let short =
                 RefName::parse(&format!("{}/{}", remote.name, source.name)).map_err(|err| {
-                    fetch_error(format!("invalid remote-tracking ref for {source}: {err}"))
+                    let message = format!("invalid remote-tracking ref for {source}: {err}");
+                    fetch_error_with_source(message, err)
                 })?;
             Ok(Ref::remote(short))
         }
@@ -582,6 +669,29 @@ fn dedup_bindings(bindings: Vec<RefBinding>) -> Result<Vec<RefBinding>, AppError
     Ok(out)
 }
 
+/// Return the branch part of a remote-tracking short name when `remote` is
+/// the longest registered remote name matching its prefix.
+fn owned_tracking_branch<'a>(
+    short: &'a str,
+    remote: &RemoteName,
+    registered: &[RemoteName],
+) -> Option<&'a str> {
+    let owner = registered
+        .iter()
+        .filter(|name| {
+            short
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|name| name.as_str().len())?;
+    if owner != remote {
+        return None;
+    }
+    short
+        .strip_prefix(owner.as_str())
+        .and_then(|rest| rest.strip_prefix('/'))
+}
+
 async fn plan_prune<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
     instance: &SekaiInstance<S, T, B>,
     remote: &Remote,
@@ -592,7 +702,19 @@ async fn plan_prune<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
     if !options.prune {
         return Ok(Vec::new());
     }
-    let prefix = format!("{}/", remote.name);
+    let mut registered: Vec<RemoteName> = instance
+        .list_remotes()
+        .await
+        .map_err(|err| {
+            let message = format!("failed to list remotes: {err}");
+            fetch_error_with_source(message, err)
+        })?
+        .into_iter()
+        .map(|record| record.name)
+        .collect();
+    if !registered.contains(&remote.name) {
+        registered.push(remote.name.clone());
+    }
     let advertised_branches: BTreeSet<&str> = advertised
         .iter()
         .filter(|entry| entry.name.kind == RefKind::Branch)
@@ -603,15 +725,16 @@ async fn plan_prune<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
         .map(|binding| &binding.destination)
         .collect();
     let mut stale = Vec::new();
-    for record in instance
-        .list_remote_refs()
-        .await
-        .map_err(|err| fetch_error(format!("failed to list remote-tracking refs: {err}")))?
-    {
-        if let Some(branch) = record.name.name.as_str().strip_prefix(&prefix)
-            && !advertised_branches.contains(branch)
-            && !selected_destinations.contains(&record.name)
-        {
+    for record in instance.list_remote_refs().await.map_err(|err| {
+        let message = format!("failed to list remote-tracking refs: {err}");
+        fetch_error_with_source(message, err)
+    })? {
+        let Some(branch) =
+            owned_tracking_branch(record.name.name.as_str(), &remote.name, &registered)
+        else {
+            continue;
+        };
+        if !advertised_branches.contains(branch) && !selected_destinations.contains(&record.name) {
             stale.push(FetchPrune {
                 name: record.name,
                 commit: record.commit,
@@ -658,10 +781,11 @@ async fn plan_ref_updates<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
                         let fast_forward = is_ancestor(instance, old_commit, binding.target)
                             .await
                             .map_err(|err| {
-                                fetch_error(format!(
+                                let message = format!(
                                     "failed to check update of {}: {err}",
                                     binding.destination
-                                ))
+                                );
+                                fetch_error_with_source(message, err)
                             })?;
                         if !fast_forward {
                             return Err(fetch_error(format!(
@@ -883,5 +1007,32 @@ mod tests {
             assert_eq!(selected.len(), 1);
             assert!(selected[0].force);
         }
+    }
+
+    #[test]
+    fn slash_remote_names_own_only_the_longest_matching_prefix() {
+        let hub = RemoteName::parse("hub").unwrap();
+        let nested = RemoteName::parse("hub/main").unwrap();
+        let registered = [hub.clone(), nested.clone()];
+        assert_eq!(
+            owned_tracking_branch("hub/main/feature", &hub, &registered),
+            None
+        );
+        assert_eq!(
+            owned_tracking_branch("hub/main/feature", &nested, &registered),
+            Some("feature")
+        );
+        assert_eq!(
+            owned_tracking_branch("hub/feature", &hub, &registered),
+            Some("feature")
+        );
+        assert_eq!(
+            owned_tracking_branch("hub/main/feature", &hub, core::slice::from_ref(&hub)),
+            Some("main/feature")
+        );
+        assert_eq!(
+            owned_tracking_branch("other/feature", &hub, &registered),
+            None
+        );
     }
 }
