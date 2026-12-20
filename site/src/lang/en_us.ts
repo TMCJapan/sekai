@@ -410,11 +410,49 @@ export const copy: Dictionary = {
       } · ${members.toLocaleString("en-US")} ${
         members === 1 ? "member" : "members"
       }`,
+    followersCount: (count) =>
+      `${count.toLocaleString("en-US")} ${
+        count === 1 ? "Follower" : "Followers"
+      }`,
+    follow: "Follow",
+    following: "Following",
+    followLabel: (following, name) =>
+      `${following ? "Following" : "Not following"} ${name}. ${
+        following ? "Click to unfollow." : "Click to follow."
+      }`,
+    followError: "Could not update the follow state. Please try again.",
     noRepositories: "No repositories yet.",
     noMembers: "No members yet.",
     noDescription: "No description.",
     member: "member",
     settings: "Settings",
+  },
+  organizationFollowers: {
+    meta: (name) => ({
+      title: `Followers of ${name} — sekai`,
+      description: `People following ${name} on sekai.`,
+    }),
+    eyebrow: "followers",
+    loading: "Loading followers…",
+    notFoundLabel: "404 / organization",
+    notFoundTitle: "Organization not found",
+    notFoundBody: (name) =>
+      `No organization named "${name}" exists on this host.`,
+    backHome: "Back to home",
+    errorLabel: "followers",
+    errorTitle: "Could not load followers",
+    errorBody:
+      "The server did not return the follower list. Please try again later.",
+    retry: "Try again",
+    breadcrumb: "Breadcrumb",
+    heading: "Followers",
+    summary: (count) =>
+      `${count.toLocaleString("en-US")} ${
+        count === 1 ? "follower" : "followers"
+      }`,
+    listTitle: "People who follow",
+    empty: "No one follows this organization yet.",
+    viewOrganization: "Open organization",
   },
   organizationSettings: {
     meta: (name) => ({
@@ -609,6 +647,10 @@ export const copy: Dictionary = {
       `${count.toLocaleString("en-US")} ${
         count === 1 ? "Follower" : "Followers"
       }`,
+    followingOrganizationsCount: (count) =>
+      `${count.toLocaleString("en-US")} ${
+        count === 1 ? "Organization" : "Organizations"
+      }`,
     organizations: "Organizations",
     noOrganizations: "This account does not belong to any organization yet.",
     starredRepositories: "Starred repositories",
@@ -637,11 +679,15 @@ export const copy: Dictionary = {
     breadcrumb: "Breadcrumb",
     followingHeading: "Following",
     followersHeading: "Followers",
+    organizationsHeading: "Organizations",
     tabsLabel: "Follow lists",
     followingListTitle: "Accounts followed",
     followersListTitle: "Accounts that follow",
+    followingOrganizationsListTitle: "Organizations followed",
     followingEmpty: "This account is not following anyone yet.",
     followersEmpty: "This account has no followers yet.",
+    followingOrganizationsEmpty:
+      "This account is not following any organizations yet.",
     viewProfile: "Open profile",
   },
 };

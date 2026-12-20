@@ -2,6 +2,8 @@ import { apiRequest } from "./api";
 import type {
   CreateOrganizationRequest,
   OrganizationDetail,
+  OrganizationFollower,
+  OrganizationFollowState,
   OrganizationMember,
   OrganizationMemberCandidate,
   OrganizationRecord,
@@ -45,6 +47,29 @@ export async function listOrganizationMembers(
   name: string,
 ): Promise<OrganizationMember[]> {
   return apiRequest<OrganizationMember[]>(`${organizationPath(name)}/members`);
+}
+
+/** List the public accounts following an organization, in display-name order. */
+export async function listOrganizationFollowers(
+  name: string,
+): Promise<OrganizationFollower[]> {
+  return apiRequest<OrganizationFollower[]>(
+    `${organizationPath(name)}/followers`,
+  );
+}
+
+/**
+ * Follow or unfollow the organization. Both directions are idempotent, so a
+ * repeated toggle keeps the server and the button agreeing on the state.
+ */
+export async function setOrganizationFollow(
+  name: string,
+  following: boolean,
+): Promise<OrganizationFollowState> {
+  return apiRequest<OrganizationFollowState>(
+    `${organizationPath(name)}/follow`,
+    { method: following ? "POST" : "DELETE" },
+  );
 }
 
 /**

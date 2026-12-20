@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0008_user_follows.sql"),
     include_str!("../../migrations/0009_entity_metadata.sql"),
     include_str!("../../migrations/0010_organization_avatars.sql"),
+    include_str!("../../migrations/0011_organization_follows.sql"),
 ];
 
 async fn apply_migrations(pool: &SqlitePool, migrations: &[&'static str]) {
@@ -50,7 +51,7 @@ pub(crate) async fn pool() -> SqlitePool {
 /// backfill over existing entities and relations.
 pub(crate) async fn pool_before_entity_metadata() -> SqlitePool {
     let pool = empty_pool().await;
-    apply_migrations(&pool, &MIGRATIONS[..MIGRATIONS.len() - 2]).await;
+    apply_migrations(&pool, &MIGRATIONS[..MIGRATIONS.len() - 3]).await;
     pool
 }
 

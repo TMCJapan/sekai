@@ -4,16 +4,21 @@ import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
 import type { OrganizationMember, RepositorySummary } from "../../api-types";
 import { useAuth } from "../../auth";
+import { useFollowToggle } from "../../follow-toggle";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
-import { getOrganization, listOrganizationMembers } from "../../organizations";
+import {
+  getOrganization,
+  listOrganizationMembers,
+  setOrganizationFollow,
+} from "../../organizations";
 import { listRepositories } from "../../repos";
 import { routeParam } from "../../route-params";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
 
 const { t } = useI18n();
-const { user } = useAuth();
+const { user, ready } = useAuth();
 const route = useRoute();
 
 const requestedName = computed(() => routeParam(route.params.org));
@@ -22,10 +27,32 @@ const avatarUrl = ref<string | null>(null);
 const state = ref<PageState>("loading");
 const repositories = ref<RepositorySummary[]>([]);
 const members = ref<OrganizationMember[]>([]);
+const followerCount = ref(0);
+const following = ref(false);
+const {
+  pending: followPending,
+  error: followError,
+  toggle: toggleFollowState,
+  reset: resetFollow,
+} = useFollowToggle();
 
 let generation = 0;
 
 const initial = computed(() => initialOf(name.value));
+
+async function toggleFollow(): Promise<void> {
+  if (state.value !== "ready") {
+    return;
+  }
+  await toggleFollowState({
+    request: () => setOrganizationFollow(name.value, !following.value),
+    onSuccess: (next) => {
+      following.value = next.following;
+      followerCount.value = next.followerCount;
+    },
+    errorMessage: () => t.value.organization.followError,
+  });
+}
 
 async function load(): Promise<void> {
   const current = ++generation;
@@ -34,6 +61,9 @@ async function load(): Promise<void> {
   avatarUrl.value = null;
   repositories.value = [];
   members.value = [];
+  followerCount.value = 0;
+  following.value = false;
+  resetFollow();
 
   if (!requested) {
     state.value = "not-found";
@@ -52,6 +82,8 @@ async function load(): Promise<void> {
     }
     name.value = organization.name;
     avatarUrl.value = organization.avatarUrl;
+    followerCount.value = organization.followerCount;
+    following.value = organization.following;
     repositories.value = repositoryList;
     members.value = memberList;
     state.value = "ready";
@@ -118,18 +150,56 @@ watch(requestedName, () => void load(), { immediate: true });
             <p class="org-summary">
               {{ t.organization.summary(repositories.length, members.length) }}
             </p>
+            <p class="org-stats">
+              <RouterLink
+                class="org-stat-link"
+                :to="{
+                  name: 'organization-followers',
+                  params: { org: name },
+                }"
+              >
+                {{ t.organization.followersCount(followerCount) }}
+              </RouterLink>
+            </p>
           </div>
-          <RouterLink
-            v-if="user"
-            class="org-settings-link"
-            :to="{
-              name: 'organization-settings',
-              params: { org: name },
-            }"
-          >
-            {{ t.organization.settings }}
-          </RouterLink>
+          <div class="org-actions">
+            <RouterLink
+              v-if="user"
+              class="org-settings-link"
+              :to="{
+                name: 'organization-settings',
+                params: { org: name },
+              }"
+            >
+              {{ t.organization.settings }}
+            </RouterLink>
+            <button
+              v-if="ready"
+              class="org-follow"
+              :class="{ 'org-follow--on': following }"
+              type="button"
+              :aria-pressed="following"
+              :aria-label="t.organization.followLabel(following, name)"
+              :disabled="followPending"
+              @click="toggleFollow"
+            >
+              <svg
+                class="org-follow-icon"
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+              >
+                <path v-if="following" d="M3.5 8.5l3 3 6-7" />
+                <path v-else d="M8 3v10M3 8h10" />
+              </svg>
+              <span>{{
+                following ? t.organization.following : t.organization.follow
+              }}</span>
+            </button>
+          </div>
         </header>
+        <p v-if="followError" class="org-follow-error" role="alert">
+          {{ followError }}
+        </p>
 
         <div class="org-grid">
           <section class="org-panel" aria-labelledby="org-repos-title">
@@ -284,9 +354,41 @@ watch(requestedName, () => void load(), { immediate: true });
   min-width: 0;
 }
 
+.org-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+  margin-block-start: 0.55rem;
+  font-family: var(--font-data);
+  font-size: 0.7rem;
+  line-height: 1.6;
+}
+
+.org-stat-link {
+  color: var(--ink-soft);
+  text-decoration: none;
+  border-block-end: 1px solid transparent;
+  transition:
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.org-stat-link:hover {
+  border-block-end-color: var(--accent);
+  color: var(--accent);
+}
+
+.org-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem;
+  margin-inline-start: auto;
+}
+
 .org-settings-link {
   flex: none;
-  margin-inline-start: auto;
   padding-block: 0.4rem;
   border-block-end: 1px solid var(--line-strong);
   font-family: var(--font-data);
@@ -299,6 +401,64 @@ watch(requestedName, () => void load(), { immediate: true });
 
 .org-settings-link:hover {
   border-color: var(--ink);
+}
+
+.org-follow {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 42px;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  font-family: var(--font-data);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.org-follow:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+.org-follow:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.org-follow--on {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.org-follow--on:hover:not(:disabled) {
+  border-color: #333333;
+  background: #333333;
+}
+
+.org-follow-icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.4;
+}
+
+.org-follow-error {
+  margin-block-start: 0.7rem;
+  color: var(--accent-pink);
+  font-size: 0.74rem;
+  line-height: 1.7;
 }
 
 .org-name {
@@ -519,7 +679,7 @@ watch(requestedName, () => void load(), { immediate: true });
     width: 56px;
   }
 
-  .org-settings-link {
+  .org-actions {
     margin-inline-start: 0;
   }
 

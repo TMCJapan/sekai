@@ -1,6 +1,7 @@
 # ADR-0055: Entity metadata tables for relation counts
 
-- Status: Accepted
+- Status: Accepted (extended with organization follow columns by
+  [ADR-0057](0057-organization-follows.md))
 - Date: 2026-12-19
 
 ## Context
@@ -89,10 +90,10 @@ guard `> 0` and the column `CHECK`s keep values non-negative.
 ### Future relations
 
 A new relation such as organization follows adds a column to the matching
-metadata table (for example `organization_metadata.follower_counts` or
-`user_metadata.following_organizations_counts`) and triggers updating it,
-keeping the existing primary-key row-read shape. Readers read the column
-rather than aggregating the relation table.
+metadata table (for example `organization_metadata.follower_counts` and
+`user_metadata.following_organization_counts`, as in ADR-0057) and triggers
+updating it, keeping the existing primary-key row-read shape. Readers read
+the column rather than aggregating the relation table.
 
 ## Consequences
 

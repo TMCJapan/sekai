@@ -2,13 +2,17 @@
  * Wire types for `/api/auth`, `/v1/organizations`, `/v1/repos`, and
  * `/v1/users`, implemented by `crates/remote-worker`.
  *
- * The public organization detail and member listing live under
- * `GET /v1/organizations/:name` and `GET /v1/organizations/:name/members`;
- * the public stargazer listing lives under
- * `GET /v1/repos/:organization/:name/stargazers`, and the public profile,
- * follow toggle, and following/follower listings live under
- * `GET /v1/users/:id`, `POST`/`DELETE /v1/users/:id/follow`, and
- * `GET /v1/users/:id/following` / `GET /v1/users/:id/followers`.
+ * The public organization detail, member listing, follower listing, and
+ * follow toggle live under `GET /v1/organizations/:name`,
+ * `GET /v1/organizations/:name/members`,
+ * `GET /v1/organizations/:name/followers`, and
+ * `POST`/`DELETE /v1/organizations/:name/follow`; the public stargazer
+ * listing lives under `GET /v1/repos/:organization/:name/stargazers`, and
+ * the public profile, follow toggle, and following/follower listings live
+ * under `GET /v1/users/:id`, `POST`/`DELETE /v1/users/:id/follow`, and
+ * `GET /v1/users/:id/following`,
+ * `GET /v1/users/:id/following/organizations`, and
+ * `GET /v1/users/:id/followers`.
  *
  * Keep these in sync with the Rust DTOs in
  * `crates/remote-worker/src/routes/auth/dto.rs`,
@@ -83,11 +87,22 @@ export interface OrganizationSummary {
   name: string;
 }
 
-/** `GET /v1/organizations/:name`; public. */
+/**
+ * `GET /v1/organizations/:name`; public. `following` reflects the viewer
+ * (false for anonymous callers).
+ */
 export interface OrganizationDetail {
   name: string;
   /** Versioned public avatar URL, or null when none is uploaded. */
   avatarUrl: string | null;
+  followerCount: number;
+  following: boolean;
+}
+
+/** `POST`/`DELETE /v1/organizations/:name/follow`; idempotent. */
+export interface OrganizationFollowState {
+  following: boolean;
+  followerCount: number;
 }
 
 /** One public account shown in organization, stargazer, and follow listings. */
@@ -100,6 +115,9 @@ export interface PublicAccount {
 
 /** One public member shown on an organization page. */
 export type OrganizationMember = PublicAccount;
+
+/** One public account following an organization. */
+export type OrganizationFollower = PublicAccount;
 
 /** One member as the settings page sees them, including the account id. */
 export type OrganizationSettingsMember = OrganizationMember;
@@ -140,6 +158,7 @@ export interface UserProfile {
   createdAt: string;
   followerCount: number;
   followingCount: number;
+  followingOrganizationCount: number;
   following: boolean;
   organizations: OrganizationSummary[];
   starredRepositories: RepositorySummary[];

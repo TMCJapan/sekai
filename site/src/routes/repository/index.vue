@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RouterLink, useRoute, useRouter } from "vue-router";
+import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
+import { useFollowToggle } from "../../follow-toggle";
 import { useI18n } from "../../i18n";
 import { getRepository, setRepositoryStar } from "../../repos";
 import { routeParam } from "../../route-params";
@@ -10,7 +11,6 @@ type PageState = "loading" | "ready" | "not-found" | "error";
 
 const { t } = useI18n();
 const route = useRoute();
-const router = useRouter();
 
 const requestedOrganization = computed(() => routeParam(route.params.org));
 const requestedName = computed(() => routeParam(route.params.repo));
@@ -19,8 +19,12 @@ const name = ref("");
 const description = ref<string | null>(null);
 const starCount = ref(0);
 const starred = ref(false);
-const starPending = ref(false);
-const starError = ref<string | null>(null);
+const {
+  pending: starPending,
+  error: starError,
+  toggle: toggleStarState,
+  reset: resetStar,
+} = useFollowToggle();
 const state = ref<PageState>("loading");
 
 let generation = 0;
@@ -34,8 +38,7 @@ async function load(): Promise<void> {
   description.value = null;
   starCount.value = 0;
   starred.value = false;
-  starPending.value = false;
-  starError.value = null;
+  resetStar();
 
   if (!requestedOrg || !requestedRepo) {
     state.value = "not-found";
@@ -64,42 +67,15 @@ async function load(): Promise<void> {
 }
 
 async function toggleStar(): Promise<void> {
-  if (starPending.value) {
-    return;
-  }
-  const current = generation;
-  const returnPath = route.fullPath;
-  starPending.value = true;
-  starError.value = null;
   const target = !starred.value;
-  try {
-    const next = await setRepositoryStar(
-      organization.value,
-      name.value,
-      target,
-    );
-    if (current !== generation) {
-      return;
-    }
-    starred.value = next.starred;
-    starCount.value = next.starCount;
-  } catch (error) {
-    if (current !== generation) {
-      return;
-    }
-    if (error instanceof ApiError && error.status === 401) {
-      void router.push({
-        name: "login",
-        query: { next: returnPath },
-      });
-      return;
-    }
-    starError.value = t.value.repository.starError;
-  } finally {
-    if (current === generation) {
-      starPending.value = false;
-    }
-  }
+  await toggleStarState({
+    request: () => setRepositoryStar(organization.value, name.value, target),
+    onSuccess: (next) => {
+      starred.value = next.starred;
+      starCount.value = next.starCount;
+    },
+    errorMessage: () => t.value.repository.starError,
+  });
 }
 
 watch([requestedOrganization, requestedName], () => void load(), {

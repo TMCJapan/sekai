@@ -2,53 +2,95 @@
 import { computed, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
-import type { FollowUser, UserProfile } from "../../api-types";
+import type {
+  FollowUser,
+  OrganizationSummary,
+  UserProfile,
+} from "../../api-types";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
 import { routeParam } from "../../route-params";
-import { getUser, listUserFollowers, listUserFollowing } from "../../users";
+import {
+  getUser,
+  listUserFollowers,
+  listUserFollowing,
+  listUserFollowingOrganizations,
+} from "../../users";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
 type ListState = "loading" | "ready" | "not-found" | "error";
+type FollowTab = "following" | "followers" | "organizations";
 
 const { t } = useI18n();
 const route = useRoute();
 
 const requestedId = computed(() => routeParam(route.params.id));
-const isFollowers = computed(() => route.name === "user-followers");
+const activeTab = computed<FollowTab>(() => {
+  if (route.name === "user-followers") {
+    return "followers";
+  }
+  if (route.name === "user-following-organizations") {
+    return "organizations";
+  }
+  return "following";
+});
+const isFollowers = computed(() => activeTab.value === "followers");
+const isOrganizations = computed(() => activeTab.value === "organizations");
 const profile = ref<UserProfile | null>(null);
 const people = ref<FollowUser[]>([]);
+const organizations = ref<OrganizationSummary[]>([]);
 const state = ref<PageState>("loading");
 const listState = ref<ListState>("loading");
 
 let profileGeneration = 0;
 let listGeneration = 0;
 
-const heading = computed(() =>
-  isFollowers.value
-    ? t.value.userFollows.followersHeading
-    : t.value.userFollows.followingHeading,
-);
+const heading = computed(() => {
+  if (activeTab.value === "followers") {
+    return t.value.userFollows.followersHeading;
+  }
+  if (activeTab.value === "organizations") {
+    return t.value.userFollows.organizationsHeading;
+  }
+  return t.value.userFollows.followingHeading;
+});
 
-const listTitle = computed(() =>
-  isFollowers.value
-    ? t.value.userFollows.followersListTitle
-    : t.value.userFollows.followingListTitle,
-);
+const listTitle = computed(() => {
+  if (activeTab.value === "followers") {
+    return t.value.userFollows.followersListTitle;
+  }
+  if (activeTab.value === "organizations") {
+    return t.value.userFollows.followingOrganizationsListTitle;
+  }
+  return t.value.userFollows.followingListTitle;
+});
 
-const emptyMessage = computed(() =>
-  isFollowers.value
-    ? t.value.userFollows.followersEmpty
-    : t.value.userFollows.followingEmpty,
-);
+const emptyMessage = computed(() => {
+  if (activeTab.value === "followers") {
+    return t.value.userFollows.followersEmpty;
+  }
+  if (activeTab.value === "organizations") {
+    return t.value.userFollows.followingOrganizationsEmpty;
+  }
+  return t.value.userFollows.followingEmpty;
+});
 
 const listCount = computed(() => {
   if (listState.value === "ready") {
-    return people.value.length;
+    return isOrganizations.value
+      ? organizations.value.length
+      : people.value.length;
   }
-  return isFollowers.value
-    ? (profile.value?.followerCount ?? 0)
-    : (profile.value?.followingCount ?? 0);
+  if (!profile.value) {
+    return 0;
+  }
+  if (activeTab.value === "followers") {
+    return profile.value.followerCount;
+  }
+  if (activeTab.value === "organizations") {
+    return profile.value.followingOrganizationCount;
+  }
+  return profile.value.followingCount;
 });
 
 async function loadProfile(): Promise<void> {
@@ -81,8 +123,9 @@ async function loadProfile(): Promise<void> {
 async function loadList(): Promise<void> {
   const current = ++listGeneration;
   const requested = requestedId.value;
-  const followers = isFollowers.value;
+  const tab = activeTab.value;
   people.value = [];
+  organizations.value = [];
 
   if (!requested) {
     listState.value = "ready";
@@ -91,13 +134,21 @@ async function loadList(): Promise<void> {
 
   listState.value = "loading";
   try {
-    const loaded = await (followers
-      ? listUserFollowers(requested)
-      : listUserFollowing(requested));
-    if (current !== listGeneration) {
-      return;
+    if (tab === "organizations") {
+      const loaded = await listUserFollowingOrganizations(requested);
+      if (current !== listGeneration) {
+        return;
+      }
+      organizations.value = loaded;
+    } else {
+      const loaded = await (tab === "followers"
+        ? listUserFollowers(requested)
+        : listUserFollowing(requested));
+      if (current !== listGeneration) {
+        return;
+      }
+      people.value = loaded;
     }
-    people.value = loaded;
     listState.value = "ready";
   } catch (error) {
     if (current !== listGeneration) {
@@ -114,7 +165,7 @@ function load(): void {
 }
 
 watch(requestedId, () => void loadProfile(), { immediate: true });
-watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
+watch([requestedId, activeTab], () => void loadList(), { immediate: true });
 </script>
 
 <template>
@@ -166,11 +217,17 @@ watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
                 {{ profile.displayName }}
               </RouterLink>
               <span aria-hidden="true">·</span>
-              <span>{{
-                isFollowers
-                  ? t.user.followersCount(profile.followerCount)
-                  : t.user.followingCount(profile.followingCount)
-              }}</span>
+              <span v-if="isFollowers">
+                {{ t.user.followersCount(profile.followerCount) }}
+              </span>
+              <span v-else-if="isOrganizations">
+                {{
+                  t.user.followingOrganizationsCount(profile.followingOrganizationCount)
+                }}
+              </span>
+              <span v-else>
+                {{ t.user.followingCount(profile.followingCount) }}
+              </span>
             </p>
           </div>
         </header>
@@ -178,8 +235,8 @@ watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
         <nav class="follows-tabs" :aria-label="t.userFollows.tabsLabel">
           <RouterLink
             class="follows-tab"
-            :class="{ 'is-active': !isFollowers }"
-            :aria-current="!isFollowers ? 'page' : undefined"
+            :class="{ 'is-active': activeTab === 'following' }"
+            :aria-current="activeTab === 'following' ? 'page' : undefined"
             :to="{ name: 'user-following', params: { id: profile.id } }"
           >
             {{ t.user.followingCount(profile.followingCount) }}
@@ -191,6 +248,19 @@ watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
             :to="{ name: 'user-followers', params: { id: profile.id } }"
           >
             {{ t.user.followersCount(profile.followerCount) }}
+          </RouterLink>
+          <RouterLink
+            class="follows-tab"
+            :class="{ 'is-active': isOrganizations }"
+            :aria-current="isOrganizations ? 'page' : undefined"
+            :to="{
+              name: 'user-following-organizations',
+              params: { id: profile.id },
+            }"
+          >
+            {{
+              t.user.followingOrganizationsCount(profile.followingOrganizationCount)
+            }}
           </RouterLink>
         </nav>
 
@@ -219,6 +289,31 @@ watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
               {{ t.userFollows.retry }}
             </button>
           </div>
+          <template v-else-if="isOrganizations">
+            <p v-if="organizations.length === 0" class="follows-empty">
+              {{ emptyMessage }}
+            </p>
+            <ul v-else class="follows-list">
+              <li
+                v-for="organization in organizations"
+                :key="organization.name"
+                class="follows-row"
+              >
+                <span class="follows-org-mark" aria-hidden="true">
+                  {{ initialOf(organization.name) }}
+                </span>
+                <RouterLink
+                  class="follows-name follows-name-link"
+                  :to="{
+                    name: 'organization',
+                    params: { org: organization.name },
+                  }"
+                >
+                  {{ organization.name }}
+                </RouterLink>
+              </li>
+            </ul>
+          </template>
           <p v-else-if="people.length === 0" class="follows-empty">
             {{ emptyMessage }}
           </p>
@@ -451,6 +546,20 @@ watch([requestedId, isFollowers], () => void loadList(), { immediate: true });
   font-family: var(--font-display);
   font-size: 0.75rem;
   font-weight: 600;
+}
+
+.follows-org-mark {
+  display: grid;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1;
 }
 
 .follows-name {

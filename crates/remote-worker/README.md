@@ -21,14 +21,19 @@ organization owns a namespace and records its members:
 and adds the signed-in user as a member in one batch, and
 `GET /v1/organizations` lists only the organizations that user belongs to.
 The public organization page reads `GET /v1/organizations/:name` for
-existence (and its versioned `avatarUrl`) and
-`GET /v1/organizations/:name/members` for member profiles; neither requires
-a session. Any member can upload, replace, or remove the organization's
+existence, its versioned `avatarUrl`, follower count, and the viewer's follow
+state, and `GET /v1/organizations/:name/members` for member profiles; the
+member listing stays public and the detail response is viewer-private when a
+session is sent. Any member can upload, replace, or remove the organization's
 avatar: the image is sent as a raw blob, stored in D1 as a `BLOB` up to
 2 MiB, and served publicly with its media type
 ([ADR-0056](../../docs/adr/0056-organization-avatars.md)). Members can read
 the settings member list and search, add, or remove accounts; the last
-member cannot be removed.
+member cannot be removed. Signed-in users can follow an organization once
+(`POST`/`DELETE /v1/organizations/:name/follow`), and the public
+`GET /v1/organizations/:name/followers` listing reads the same
+one-directional relationship ([ADR-0057](../../docs/adr/0057-organization-follows.md),
+`migrations/0011_organization_follows.sql`).
 Every organization carries an immutable UUID v7 `id` (stored as a 16-byte
 BLOB); its unique name is what the wire uses. The repository registry keys
 `organization` on that id, so `POST /v1/repos` resolves the address name to
@@ -53,13 +58,16 @@ display-name order ([ADR-0049](../../docs/adr/0049-repository-stargazers.md)).
 The public organization member listing carries the same public account id,
 which is the profile address.
 `GET /v1/users/:id` answers the account's display name, avatar, join date,
-follower/following counts, the viewer's follow state, organization
-memberships, and starred repositories in one response
+follower/following counts, followed-organization count, the viewer's follow
+state, organization memberships, and starred repositories in one response
 ([ADR-0050](../../docs/adr/0050-user-profile-page.md)). Signed-in users can
 follow an account once (`POST`/`DELETE /v1/users/:id/follow`), and the
 public following/follower listings read the same relationship
 ([ADR-0054](../../docs/adr/0054-user-follows.md),
-`migrations/0008_user_follows.sql`).
+`migrations/0008_user_follows.sql`). The public
+`GET /v1/users/:id/following/organizations` listing returns the
+organizations the account follows; the shared follow page's Organizations
+tab reads it.
 
 `/api/auth` backs the static site's sign-in, account, and session pages
 against the same `DB` database (`migrations/0002_auth.sql`):
@@ -81,8 +89,11 @@ anonymous:
 | ------ | --------------------- | --------------------------------------------------- |
 | GET    | `/v1/organizations`   | Organizations the signed-in user belongs to         |
 | POST   | `/v1/organizations`   | Create an organization and its creator membership   |
-| GET    | `/v1/organizations/:name` | Public organization detail                       |
+| GET    | `/v1/organizations/:name` | Public organization detail with follower count and viewer follow state |
 | GET    | `/v1/organizations/:name/members` | Public member profiles with account ids |
+| GET    | `/v1/organizations/:name/followers` | Public follower profiles with account ids |
+| POST   | `/v1/organizations/:name/follow` | Follow the organization (signed in, idempotent) |
+| DELETE | `/v1/organizations/:name/follow` | Unfollow the organization (signed in, idempotent) |
 | GET    | `/v1/organizations/:name/settings/members` | Members with account ids (members)  |
 | GET    | `/v1/organizations/:name/settings/members/search` | Non-member account search (members) |
 | POST   | `/v1/organizations/:name/members` | Add a member (members)                    |
@@ -98,6 +109,7 @@ anonymous:
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
 | GET    | `/v1/users/:id`       | Public profile, follow counts, viewer state, organizations, and starred repositories |
 | GET    | `/v1/users/:id/following` | Public accounts the user follows              |
+| GET    | `/v1/users/:id/following/organizations` | Public organizations the user follows |
 | GET    | `/v1/users/:id/followers` | Public accounts following the user            |
 | POST   | `/v1/users/:id/follow` | Follow the account (signed in, idempotent)         |
 | DELETE | `/v1/users/:id/follow` | Unfollow the account (signed in, idempotent)       |
@@ -410,8 +422,10 @@ One-time setup:
   refs, `0008_user_follows.sql` adds directed account follows, and
   `0009_entity_metadata.sql` adds the trigger-maintained `user_metadata`,
   `organization_metadata`, and `repository_metadata` tables that back
-  follow, star, and organization aggregate counts (ADR-0055), and
-  `0010_organization_avatars.sql` adds avatar image BLOBs (ADR-0056). A
+  follow, star, and organization aggregate counts (ADR-0055),
+  `0010_organization_avatars.sql` adds avatar image BLOBs (ADR-0056), and
+  `0011_organization_follows.sql` adds directed account-to-organization
+  follows plus their metadata columns (ADR-0057). A
   repository is born into a `histories` namespace; a fork shares
   its source's history so the network stores each commit once, while
   unrelated repositories stay isolated (ADR-0050). The schema is
