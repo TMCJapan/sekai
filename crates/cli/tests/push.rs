@@ -40,16 +40,19 @@ fn init(root: impl AsRef<Path>) -> PathBuf {
     store
 }
 
-fn make_world(root: &Path) -> PathBuf {
-    let world = root.join("world");
+fn make_world(root: impl AsRef<Path>) -> PathBuf {
+    let world = root.as_ref().join("world");
     std::fs::create_dir_all(world.join("region")).unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-world/region/r.1.1.mca");
     std::fs::copy(source, world.join("region/r.1.1.mca")).unwrap();
     world
 }
 
-fn commit(store: &Path, world: &Path) -> String {
-    stdout(&sekai(store, &["commit", world.to_str().unwrap()]));
+fn commit(store: impl AsRef<Path>, world: impl AsRef<Path>) -> String {
+    stdout(&sekai(
+        &store,
+        &["commit", world.as_ref().to_str().unwrap()],
+    ));
     let log: serde_json::Value =
         serde_json::from_str(stdout(&sekai(store, &["log", "--json"]))).unwrap();
     log["result"][0]["id"].as_str().unwrap().to_owned()
@@ -65,9 +68,10 @@ fn mock_remote(plan: Vec<(String, Vec<u8>)>) -> (String, std::thread::JoinHandle
     let url = format!("http://{}", listener.local_addr().unwrap());
     let handle = std::thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
         let mut captured = Vec::new();
         for (refs, push_response) in plan {
+            // A deadline keeps a buggy client from hanging the suite.
+            let deadline = Instant::now() + Duration::from_secs(10);
             let stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
@@ -139,7 +143,7 @@ fn decode_records(body: &[u8]) -> Vec<(u8, [u8; 32], Vec<u8>)> {
     records
 }
 
-fn add_origin(store: &Path, url: &str) {
+fn add_origin(store: impl AsRef<Path>, url: &str) {
     stdout(&sekai(
         store,
         &["remote", "add", "origin", "foo/bar", "--remote", url],
