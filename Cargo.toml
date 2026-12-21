@@ -100,7 +100,7 @@ url = "2.5"
 # `serde` reads the 16-byte BLOB primary keys and writes canonical id strings.
 uuid = { version = "1.29.3", features = ["v7", "js", "serde"] }
 # `GlobalMemoryStatusEx` lets the blob page cache size itself from host RAM.
-windows-sys = { version = "0.61", default-features = false, features = [
+windows-sys = { version = "0.101", default-features = false, features = [
   "Win32_System_SystemInformation",
 ] }
 worker = { version = "0.9", features = ["d1"] }
