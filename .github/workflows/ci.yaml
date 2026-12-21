@@ -33,7 +33,7 @@ jobs:
             with:
               persist-credentials: false
           - name: Install cargo-deny and cargo-machete
-            uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
+            uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
             with:
               tool: cargo-deny,cargo-machete
 
@@ -69,7 +69,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install ast-grep
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
         with:
           tool: ast-grep
       - name: Run ast-grep tests
@@ -108,7 +108,7 @@ jobs:
           cache-key: ${{ matrix.target }}
 
       - name: Install cargo-hack
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
         with:
           tool: cargo-hack
 
@@ -162,7 +162,7 @@ jobs:
         run: python3 .github/scripts/check-docs.py
 
       - name: Install mdbook
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
         with:
           tool: mdbook
 
