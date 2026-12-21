@@ -200,7 +200,7 @@ Records reuse the CLI payload shapes:
  "active": "main"}
 
 // GET {base}/info/refs - the advertisement; clients check it first
-{"protocol": 1, "repository": "alice/survival", "schema_version": 17,
+{"protocol": 2, "repository": "alice/survival", "schema_version": 17,
  "hash": "blake3-256", "active": "main",
  "refs": [{"name": "main", "commit": "3f3f...3f", "active": true,
            "created_at_ms": 1700000000000}],
@@ -238,26 +238,37 @@ Content-addressed objects (blobs, trees, commits) are immutable: `ETag`
 ### Object stream
 
 `fetch` responses and `push` bodies share one framing: a sequence of
-length-prefixed typed records - `kind u8 | hash 32B | len u64 BE |
-payload`. Kinds: `commands` (push only, JSON), `blob`, `root`, `dim`,
-`region`, `commit`. For every content kind the payload is the exact
-hash preimage after its domain tag, so one rule verifies everything:
+postcard-serialized `ObjectRecord` values (a serde enum with `commands`
+(push only, JSON), `blob`, `root`, `dim`, `region`, and `commit`
+variants) concatenated as postcard's self-delimiting messages. Variant
+fields carry the typed hash values and commit fields (`id`, parents,
+timestamp, root), so Rust code never parses or builds record headers by
+hand; a commit's ID is recomputed from its typed fields on receive. For
+every content kind the payload is the exact hash preimage after its
+domain tag, so one rule verifies everything:
 `hash_bytes(tag || payload) == hash` - except blobs, whose key is the
 normalized digest: the server decodes the payload through `anvil` and
 requires `Chunk::normalized_hash() == hash`, the same ingest rule, with
-no raw-byte fallback. Per-object and per-request size caps bound
-untrusted input. The codec is pure data and can live `no_std`; the HTTP
+no raw-byte fallback. Per-object (2 MiB) and whole-response (32 MiB) size
+caps bound untrusted input. Fetch has no pagination or resume yet, so the
+32 MiB cap intentionally bounds one entire fetch payload: a closure above
+it fails with 413 `response_too_large`. A dimension node is one object
+with a 44-byte entry per region, so dimensions with more than roughly
+47,600 region entries are unsupported until the tree codec shards
+dimension nodes. The codec is pure data and can live `no_std`; the HTTP
 client/server around it is std + tokio.
 
 ### Sync semantics
 
 - **fetch**: the server walks the `want` commits' full closure (commits,
-  tree nodes, blobs), subtracts the `have` closure, and streams the
-  difference. One round trip - no deltas, no negotiation rounds. The
-  client verifies and inserts everything (CAS dedup makes retries and
-  resumes free), then updates remote-tracking refs
-  `refs/remotes/<remote>/<name>` (short `origin/main`); local refs are
-  never touched.
+  tree nodes, blobs), subtracts the `have` closure and the tree/blob
+  objects reachable from the `have` seeds (ref targets and graph tips),
+  and streams the difference; objects it cannot prove the client has are
+  re-sent and deduplicated by content-addressed storage. One round trip -
+  no deltas, no negotiation rounds. The client verifies and inserts
+  everything (CAS dedup makes retries and resumes free), then updates
+  remote-tracking refs `refs/remotes/<remote>/<name>` (short
+  `origin/main`); local refs are never touched.
 - **push**: the client streams a `commands` record plus the object
   closure its new tips need (minus what its remote-tracking refs already
   cover). The server verifies every object, syncs blobs, then records

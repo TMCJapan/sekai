@@ -104,13 +104,16 @@ Positional arguments are `[REMOTE] [REFSPEC]...`.
 Fetch talks to the sekai remote HTTP API (ADR-0041):
 
 1. `GET <base>/v1/repos/<organization>/<name>/info/refs` returns the
-   advertisement of the remote's refs. The client requires protocol `1`
+   advertisement of the remote's refs. The client requires protocol `2`
    and the `blake3-256` hash algorithm when those fields are present.
 2. When a selected target commit is not already local,
    `POST <base>/v1/repos/<organization>/<name>/fetch` sends
    `{"want": [...], "have": [...]}`. `want` holds only missing target
-   commits; `have` holds local commit IDs. The response is one typed
-   binary object stream.
+   commits; `have` holds local ref targets and graph tips, whose closures
+   cover local history. The response is one typed binary object stream.
+   The hosted endpoint caps one response at 32 MiB and each commit closure
+   walk at 100,000 commits with no pagination or resume yet; a larger closure
+   fails with `413 response_too_large`.
 
 Every received object is verified before it can be referenced:
 

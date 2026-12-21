@@ -15,7 +15,9 @@ use crate::tree::RootHash;
 /// produce identical IDs, matching Git's commit-hash model. Backends keep a
 /// separate local sequence for timeline ordering; that sequence is never
 /// part of the public ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct CommitId(pub [u8; 32]);
 
 impl CommitId {

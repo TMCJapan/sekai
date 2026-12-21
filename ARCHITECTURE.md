@@ -662,7 +662,7 @@ metadata; `commits`, `commit_parents`, `root_tree`, `dim_tree`,
 `region_tree`, `refs`, `worktrees`, `remotes`, `scopes`, `scope_areas`,
 `region_cache`). One version gate covers the whole store:
 `<root>/version` records the format version (`STORE_VERSION` in
-`crates/storage-local/src/version.rs`), read and enforced before any
+`crates/storage/src/lib.rs`), read and enforced before any
 database opens; pre-release policy = recreate, don't migrate. The user
 config (`<root>/config.toml`, ADR-0040) sits beside the version file:
 typed TOML read and written through an opened store handle, independent of

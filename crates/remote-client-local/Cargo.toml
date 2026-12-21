@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 jiff.workspace = true
+postcard.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 sekai-anvil.workspace = true

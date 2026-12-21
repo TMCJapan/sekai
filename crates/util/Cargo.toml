@@ -9,6 +9,7 @@ keywords = ["minecraft", "version-control"]
 
 [dependencies]
 blake3.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true

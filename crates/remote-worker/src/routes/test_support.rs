@@ -6,22 +6,61 @@
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use uuid::Uuid;
 
-const MIGRATIONS: &[&str] = &[
-    include_str!("../../migrations/0001_repositories.sql"),
-    include_str!("../../migrations/0002_auth.sql"),
-    include_str!("../../migrations/0003_organization_members.sql"),
-    include_str!("../../migrations/0004_device_auth.sql"),
-    include_str!("../../migrations/0005_repository_stars.sql"),
-    include_str!("../../migrations/0006_commits.sql"),
-    include_str!("../../migrations/0007_refs.sql"),
-    include_str!("../../migrations/0008_user_follows.sql"),
-    include_str!("../../migrations/0009_entity_metadata.sql"),
-    include_str!("../../migrations/0010_organization_avatars.sql"),
-    include_str!("../../migrations/0011_organization_follows.sql"),
+const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_repositories.sql",
+        include_str!("../../migrations/0001_repositories.sql"),
+    ),
+    (
+        "0002_auth.sql",
+        include_str!("../../migrations/0002_auth.sql"),
+    ),
+    (
+        "0003_organization_members.sql",
+        include_str!("../../migrations/0003_organization_members.sql"),
+    ),
+    (
+        "0004_device_auth.sql",
+        include_str!("../../migrations/0004_device_auth.sql"),
+    ),
+    (
+        "0005_repository_stars.sql",
+        include_str!("../../migrations/0005_repository_stars.sql"),
+    ),
+    (
+        "0006_commits.sql",
+        include_str!("../../migrations/0006_commits.sql"),
+    ),
+    (
+        "0007_refs.sql",
+        include_str!("../../migrations/0007_refs.sql"),
+    ),
+    (
+        "0008_user_follows.sql",
+        include_str!("../../migrations/0008_user_follows.sql"),
+    ),
+    (
+        "0009_entity_metadata.sql",
+        include_str!("../../migrations/0009_entity_metadata.sql"),
+    ),
+    (
+        "0010_organization_avatars.sql",
+        include_str!("../../migrations/0010_organization_avatars.sql"),
+    ),
+    (
+        "0011_organization_follows.sql",
+        include_str!("../../migrations/0011_organization_follows.sql"),
+    ),
+    (
+        "0012_objects.sql",
+        include_str!("../../migrations/0012_objects.sql"),
+    ),
 ];
 
-async fn apply_migrations(pool: &SqlitePool, migrations: &[&'static str]) {
-    for &migration in migrations {
+const ENTITY_METADATA_MIGRATION: &str = "0009_entity_metadata.sql";
+
+async fn apply_migrations(pool: &SqlitePool, migrations: &[(&str, &'static str)]) {
+    for &(_, migration) in migrations {
         sqlx::raw_sql(migration).execute(pool).await.unwrap();
     }
 }
@@ -51,7 +90,11 @@ pub(crate) async fn pool() -> SqlitePool {
 /// backfill over existing entities and relations.
 pub(crate) async fn pool_before_entity_metadata() -> SqlitePool {
     let pool = empty_pool().await;
-    apply_migrations(&pool, &MIGRATIONS[..MIGRATIONS.len() - 3]).await;
+    let boundary = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == ENTITY_METADATA_MIGRATION)
+        .expect("the entity metadata migration must be listed");
+    apply_migrations(&pool, &MIGRATIONS[..boundary]).await;
     pool
 }
 

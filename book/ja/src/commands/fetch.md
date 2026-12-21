@@ -106,13 +106,16 @@ sekai remote add origin my-org/my-world --remote https://sekai.example
 fetch は sekai リモートの HTTP API（ADR-0041）と通信します:
 
 1. `GET <base>/v1/repos/<organization>/<name>/info/refs` でリモートの ref
-   一覧を取得します。応答に `protocol` が含まれる場合は `1`、`hash` が
+   一覧を取得します。応答に `protocol` が含まれる場合は `2`、`hash` が
    含まれる場合は `blake3-256` であることを要求します。
 2. 選択した対象コミットのうちローカルに無いものがある場合だけ、
    `POST <base>/v1/repos/<organization>/<name>/fetch` に
    `{"want": [...], "have": [...]}` を送ります。`want` には不足している
-   対象コミットだけを、`have` にはローカルのコミット ID を入れます。
-   応答は型付きのバイナリオブジェクトストリームです。
+   対象コミットだけを、`have` にはローカル ref のターゲットとグラフの先端
+   コミット（ローカル履歴の閉包を覆う集合）を入れます。応答は型付きの
+   バイナリオブジェクトストリームです。ホスト版のエンドポイントは 1 応答を
+   32 MiB、コミット閉包の走査を 100,000 コミットに制限し、ページングや再開は
+   まだありません。それを超える閉包は `413 response_too_large` で失敗します。
 
 受け取ったオブジェクトは参照される前に検証されます:
 

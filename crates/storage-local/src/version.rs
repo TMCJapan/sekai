@@ -8,11 +8,10 @@ use std::path::Path;
 
 use sekai_storage::{StorageError, io_error};
 
+pub use sekai_storage::STORE_VERSION;
+
 /// Version file name at the store root.
 pub(crate) const FILE_NAME: &str = "version";
-
-/// Version of the store format this binary writes and accepts.
-pub const STORE_VERSION: u32 = 10;
 
 /// Read `<root>/version` and refuse any format but [`STORE_VERSION`].
 pub(crate) fn check(root: impl AsRef<Path>) -> Result<(), StorageError> {

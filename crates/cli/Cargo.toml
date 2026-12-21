@@ -34,7 +34,9 @@ tokio = { workspace = true, features = ["time"] }
 unicode-width.workspace = true
 
 [dev-dependencies]
+postcard.workspace = true
 sekai-anvil.workspace = true
+sekai-remote-client.workspace = true
 # The in-memory keyring fake lets the login flow's unit tests run without a
 # platform secret store (headless CI has none).
 sekai-credential-local = { workspace = true, features = ["testing"] }

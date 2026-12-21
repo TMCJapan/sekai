@@ -16,7 +16,9 @@ pub fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
 ///
 /// Distinct from [`ChunkHash`] and [`crate::RegionHash`] so a region cache entry's
 /// key and value cannot be swapped positionally.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct McaHash([u8; 32]);
 
 impl McaHash {
@@ -61,7 +63,9 @@ impl BytesHasher {
 ///
 /// Only a hash of content constructs one; there is no "absent" digest, so an
 /// absent chunk never compares equal to a present one by construction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct ChunkHash([u8; 32]);
 
 impl alloc::fmt::Display for ChunkHash {

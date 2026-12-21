@@ -8,7 +8,8 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use sekai_anvil::{Chunk, RegionImage};
-use sekai_app::{CommitId, RootHash, commit_hash, hash_bytes};
+use sekai_app::{CommitId, DimHash, RegionHash, RootHash, commit_hash, hash_bytes};
+use sekai_remote_client::protocol::{CommitRecord, ObjectRecord};
 use sekai_util::RegionKind;
 
 fn tempdir(name: &str) -> tempfile::TempDir {
@@ -43,13 +44,8 @@ fn init(root: impl AsRef<Path>) -> PathBuf {
     store
 }
 
-fn record(kind: u8, hash: &[u8; 32], payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(41 + payload.len());
-    out.push(kind);
-    out.extend_from_slice(hash);
-    out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
-    out.extend_from_slice(payload);
-    out
+fn push_record(out: &mut Vec<u8>, record: &ObjectRecord) {
+    postcard::to_extend(record, out).unwrap();
 }
 
 struct Fixture {
@@ -107,17 +103,44 @@ fn fixture() -> Fixture {
 
     let created_at_ms = 1_700_000_000_000u64;
     let commit = commit_hash(&[], created_at_ms, root_hash);
-    let mut commit_payload = Vec::new();
-    commit_payload.extend_from_slice(&0u64.to_be_bytes());
-    commit_payload.extend_from_slice(&created_at_ms.to_be_bytes());
-    commit_payload.extend_from_slice(root_hash.as_bytes());
-
     let mut object_stream = Vec::new();
-    object_stream.extend(record(1, blob_hash.as_bytes(), &payload));
-    object_stream.extend(record(4, &region_hash, &region));
-    object_stream.extend(record(3, &dim_hash, &dim));
-    object_stream.extend(record(2, root_hash.as_bytes(), &root_node));
-    object_stream.extend(record(5, &commit.0, &commit_payload));
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Blob {
+            hash: blob_hash,
+            payload,
+        },
+    );
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Region {
+            hash: RegionHash::new(region_hash),
+            payload: region,
+        },
+    );
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Dim {
+            hash: DimHash::new(dim_hash),
+            payload: dim,
+        },
+    );
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Root {
+            hash: root_hash,
+            payload: root_node,
+        },
+    );
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Commit(CommitRecord {
+            id: commit,
+            created_at_ms,
+            parents: Vec::new(),
+            root: root_hash,
+        }),
+    );
     Fixture {
         commit,
         root: root_hash,
@@ -127,14 +150,17 @@ fn fixture() -> Fixture {
 
 fn commit_record(parents: &[CommitId], created_at_ms: u64, root: RootHash) -> (CommitId, Vec<u8>) {
     let id = commit_hash(parents, created_at_ms, root);
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&(parents.len() as u64).to_be_bytes());
-    for parent in parents {
-        payload.extend_from_slice(&parent.0);
-    }
-    payload.extend_from_slice(&created_at_ms.to_be_bytes());
-    payload.extend_from_slice(root.as_bytes());
-    (id, record(5, &id.0, &payload))
+    let mut out = Vec::new();
+    push_record(
+        &mut out,
+        &ObjectRecord::Commit(CommitRecord {
+            id,
+            created_at_ms,
+            parents: parents.to_vec(),
+            root,
+        }),
+    );
+    (id, out)
 }
 
 struct Captured {
@@ -218,7 +244,7 @@ fn mock_remote_plan(
 fn fetches_objects_and_remote_tracking_ref_without_moving_local_refs() {
     let fixture = fixture();
     let refs = format!(
-        r#"{{"protocol":1,"repository":"foo/bar","schema_version":8,"hash":"blake3-256","active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true,"created_at_ms":1}}],"capabilities":[]}}"#,
+        r#"{{"protocol":2,"repository":"foo/bar","schema_version":10,"hash":"blake3-256","active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true,"created_at_ms":1}}],"capabilities":[]}}"#,
         fixture.commit
     );
     let (url, server) = mock_remote(refs, fixture.object_stream.clone(), 2);
@@ -290,7 +316,7 @@ fn fast_forward_rejects_non_fast_forward_and_force_moves() {
     let fixture = fixture();
     let refs = |commit: CommitId| {
         format!(
-            r#"{{"protocol":1,"refs":[{{"name":"main","commit":"{commit}","active":true,"created_at_ms":1}}]}}"#
+            r#"{{"protocol":2,"refs":[{{"name":"main","commit":"{commit}","active":true,"created_at_ms":1}}]}}"#
         )
     };
     let root = tempdir("fetch-ff");
@@ -365,11 +391,11 @@ fn fast_forward_rejects_non_fast_forward_and_force_moves() {
 fn prune_deletes_remote_tracking_refs_the_remote_dropped() {
     let fixture = fixture();
     let refs_two = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{c}","active":true}},{{"name":"refs/heads/dev","commit":"{c}"}}]}}"#,
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{c}","active":true}},{{"name":"refs/heads/dev","commit":"{c}"}}]}}"#,
         c = fixture.commit
     );
     let refs_one = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{c}","active":true}}]}}"#,
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{c}","active":true}}]}}"#,
         c = fixture.commit
     );
     let root = tempdir("fetch-prune");
@@ -399,7 +425,7 @@ fn prune_deletes_remote_tracking_refs_the_remote_dropped() {
 fn dry_run_reports_without_writing_objects_or_refs() {
     let fixture = fixture();
     let refs = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"main","commit":"{}","active":true,"created_at_ms":1}}]}}"#,
+        r#"{{"protocol":2,"refs":[{{"name":"main","commit":"{}","active":true,"created_at_ms":1}}]}}"#,
         fixture.commit
     );
     // Only the advertisement is fetched on a dry run.
@@ -434,7 +460,7 @@ fn dry_run_rejects_an_unverifiable_fast_forward_update() {
     let fixture = fixture();
     let refs = |commit: CommitId| {
         format!(
-            r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{commit}","active":true}}]}}"#
+            r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{commit}","active":true}}]}}"#
         )
     };
     let root = tempdir("fetch-dry-run-ff");
@@ -476,9 +502,15 @@ fn fetch_discards_unreachable_nodes_and_rejects_later_incomplete_root() {
     let planted_hash = hash_bytes(&tagged);
 
     let mut stream = fixture.object_stream;
-    stream.extend(record(2, &planted_hash, &planted));
+    push_record(
+        &mut stream,
+        &ObjectRecord::Root {
+            hash: RootHash::new(planted_hash),
+            payload: planted,
+        },
+    );
     let refs_first = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{commit}","active":true}}]}}"#,
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{commit}","active":true}}]}}"#,
         commit = fixture.commit
     );
     let (child, child_record) = commit_record(
@@ -487,7 +519,7 @@ fn fetch_discards_unreachable_nodes_and_rejects_later_incomplete_root() {
         RootHash::new(planted_hash),
     );
     let refs_second = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{child}","active":true}}]}}"#
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{child}","active":true}}]}}"#
     );
     let (url, server) = mock_remote_plan(vec![
         (refs_first.clone(), stream.clone()),
@@ -518,11 +550,11 @@ fn prune_preserves_tracking_refs_owned_by_a_longer_remote_name() {
     let fixture = fixture();
     let stream = fixture.object_stream;
     let feature = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/feature","commit":"{c}","active":true}}]}}"#,
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/feature","commit":"{c}","active":true}}]}}"#,
         c = fixture.commit
     );
     let other = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/other","commit":"{c}","active":true}}]}}"#,
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/other","commit":"{c}","active":true}}]}}"#,
         c = fixture.commit
     );
     let (url, server) = mock_remote_plan(vec![
@@ -552,7 +584,7 @@ fn prune_preserves_tracking_refs_owned_by_a_longer_remote_name() {
 fn fetch_all_continues_after_a_failed_remote_and_prints_successes() {
     let fixture = fixture();
     let refs = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
         fixture.commit
     );
     let (good_url, server) = mock_remote(refs, fixture.object_stream, 2);
@@ -590,7 +622,7 @@ fn fetch_rejects_merge_commits_without_panicking() {
     let right = CommitId([2; 32]);
     let (merge, merge_record) = commit_record(&[left, right], 1_700_000_000_001, fixture.root);
     let refs =
-        format!(r#"{{"protocol":1,"refs":[{{"name":"main","commit":"{merge}","active":true}}]}}"#);
+        format!(r#"{{"protocol":2,"refs":[{{"name":"main","commit":"{merge}","active":true}}]}}"#);
     let (url, server) = mock_remote(refs, merge_record, 2);
     let root = tempdir("fetch-merge");
     let store = init(root.path());

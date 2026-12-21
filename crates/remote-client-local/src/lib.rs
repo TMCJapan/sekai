@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
 use sekai_credential_local::Credential;
+use sekai_remote_client::protocol::{MAX_LIST_HASHES, MAX_RESPONSE_LEN};
 use sekai_remote_client::{
     RemoteClient, RemoteError, RemoteObject, RemoteRef, RepoRecord, RepoSummary,
 };
@@ -305,26 +306,44 @@ impl RemoteClient for LocalRemoteClient {
         let (repository_path, display_url) = self.repository_display()?;
         let fetch_url = endpoint(&self.base, &format!("{repository_path}/fetch"))?;
         let operation = String::from("fetch");
-        let request = FetchRequest {
-            want: want.iter().map(ToString::to_string).collect(),
-            have: have.iter().map(ToString::to_string).collect(),
-        };
-        let request = self
-            .http
-            .post(fetch_url)
-            .header(reqwest::header::ACCEPT, "application/octet-stream")
-            .json(&request);
-        let (request, expired_at_ms) = authorize_optional(request, self.credential.as_ref())?;
-        let response = request
-            .send()
-            .await
-            .map_err(|err| RemoteError::Unreachable {
-                operation: operation.clone(),
-                target: display_url.clone(),
-                detail: err.to_string(),
-            })?;
-        check_expired_optional(&response, expired_at_ms, &self.base)?;
-        decode_fetch_response(response, &operation).await
+        let have: Vec<String> = have
+            .iter()
+            .take(MAX_LIST_HASHES)
+            .map(ToString::to_string)
+            .collect();
+        let mut objects = Vec::new();
+        let mut received_bytes = 0usize;
+        for batch in want.chunks(MAX_LIST_HASHES) {
+            let body = FetchRequest {
+                want: batch.iter().map(ToString::to_string).collect(),
+                have: have.clone(),
+            };
+            let request = self
+                .http
+                .post(fetch_url.clone())
+                .header(reqwest::header::ACCEPT, "application/octet-stream")
+                .json(&body);
+            let (request, expired_at_ms) = authorize_optional(request, self.credential.as_ref())?;
+            let response = request
+                .send()
+                .await
+                .map_err(|err| RemoteError::Unreachable {
+                    operation: operation.clone(),
+                    target: display_url.clone(),
+                    detail: err.to_string(),
+                })?;
+            check_expired_optional(&response, expired_at_ms, &self.base)?;
+            let remaining = MAX_RESPONSE_LEN
+                .checked_sub(received_bytes)
+                .ok_or_else(|| response_too_large(&operation))?;
+            let (batch_objects, batch_bytes) =
+                decode_fetch_response(response, &operation, remaining).await?;
+            received_bytes = received_bytes
+                .checked_add(batch_bytes)
+                .ok_or_else(|| response_too_large(&operation))?;
+            objects.extend(batch_objects);
+        }
+        Ok(objects)
     }
 
     async fn create_repo(
@@ -398,15 +417,12 @@ impl RemoteClient for LocalRemoteClient {
 fn response_too_large(operation: &str) -> RemoteError {
     RemoteError::Protocol {
         operation: operation.to_owned(),
-        message: format!(
-            "response body exceeds the {} byte cap",
-            wire::MAX_RESPONSE_LEN
-        ),
+        message: format!("response body exceeds the {MAX_RESPONSE_LEN} byte cap"),
     }
 }
 
 fn max_response_len_u64() -> u64 {
-    u64::try_from(wire::MAX_RESPONSE_LEN).unwrap_or(u64::MAX)
+    u64::try_from(MAX_RESPONSE_LEN).unwrap_or(u64::MAX)
 }
 
 /// Read a bounded response body as chunks without a full-body copy.
@@ -430,7 +446,7 @@ async fn read_response_body(
         })?
     {
         let next_len = body.len().checked_add(chunk.len());
-        if next_len.is_none_or(|len| len > wire::MAX_RESPONSE_LEN) {
+        if next_len.is_none_or(|len| len > MAX_RESPONSE_LEN) {
             return Err(response_too_large(operation));
         }
         body.extend_from_slice(&chunk);
@@ -499,23 +515,29 @@ async fn response_bytes(
     read_response_body(response, operation).await
 }
 
-/// Stream and verify a fetch response without buffering the whole body.
+/// Read a bounded fetch response and verify its postcard object stream.
+///
+/// `max_bytes` is the remaining whole-fetch byte budget, so batches across
+/// one `get_commits` call share the same `MAX_RESPONSE_LEN` cap.
 async fn decode_fetch_response(
     mut response: reqwest::Response,
     operation: &str,
-) -> Result<Vec<RemoteObject>, RemoteError> {
+    max_bytes: usize,
+) -> Result<(Vec<RemoteObject>, usize), RemoteError> {
     let status = response.status();
     if !status.is_success() {
         let text = read_error_body(response, operation).await?;
         return Err(http_error(operation, status.as_u16(), &text));
     }
+    let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
     if response
         .content_length()
-        .is_some_and(|len| len > max_response_len_u64())
+        .is_some_and(|len| len > max_bytes_u64)
     {
         return Err(response_too_large(operation));
     }
     let mut decoder = wire::ObjectStreamDecoder::new();
+    let mut received = 0usize;
     while let Some(chunk) = response
         .chunk()
         .await
@@ -524,6 +546,10 @@ async fn decode_fetch_response(
             message: format!("got an unreadable response: {err}"),
         })?
     {
+        received = received
+            .checked_add(chunk.len())
+            .filter(|total| *total <= max_bytes)
+            .ok_or_else(|| response_too_large(operation))?;
         decoder
             .push(&chunk)
             .map_err(|message| RemoteError::Protocol {
@@ -531,10 +557,11 @@ async fn decode_fetch_response(
                 message,
             })?;
     }
-    decoder.finish().map_err(|message| RemoteError::Protocol {
+    let objects = decoder.finish().map_err(|message| RemoteError::Protocol {
         operation: operation.to_owned(),
         message,
-    })
+    })?;
+    Ok((objects, received))
 }
 
 fn http_error(operation: &str, status: u16, body: &str) -> RemoteError {
@@ -931,6 +958,76 @@ mod tests {
             built.headers().get(reqwest::header::AUTHORIZATION).unwrap(),
             "Bearer session-token"
         );
+    }
+
+    #[tokio::test]
+    async fn get_commits_chunks_oversized_want_and_trims_have() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                assert!(request_line.starts_with("POST "), "{request_line}");
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                reader.read_exact(&mut body).unwrap();
+                bodies.push(body);
+                let mut stream = stream;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                stream.flush().unwrap();
+            }
+            bodies
+        });
+
+        let hash = |index: u16, tag: u8| {
+            let mut bytes = [0u8; 32];
+            bytes[0] = tag;
+            bytes[1..3].copy_from_slice(&index.to_be_bytes());
+            CommitId(bytes)
+        };
+        let want: Vec<CommitId> = (0..=u16::try_from(MAX_LIST_HASHES).unwrap())
+            .map(|index| hash(index, 0))
+            .collect();
+        let have: Vec<CommitId> = (0..u16::try_from(MAX_LIST_HASHES + 5).unwrap())
+            .map(|index| hash(index, 1))
+            .collect();
+        let client =
+            LocalRemoteClient::new(url, RepoAddress::parse("foo/bar").unwrap(), None).unwrap();
+        let objects = client.get_commits(&want, &have).await.unwrap();
+        assert_eq!(objects, Vec::<RemoteObject>::new());
+
+        let bodies = server.join().unwrap();
+        assert_eq!(bodies.len(), 2);
+        let first: serde_json::Value = serde_json::from_slice(&bodies[0]).unwrap();
+        assert_eq!(first["want"].as_array().unwrap().len(), MAX_LIST_HASHES);
+        assert_eq!(first["have"].as_array().unwrap().len(), MAX_LIST_HASHES);
+        let second: serde_json::Value = serde_json::from_slice(&bodies[1]).unwrap();
+        assert_eq!(second["want"].as_array().unwrap().len(), 1);
+        assert_eq!(second["want"][0], want[MAX_LIST_HASHES].to_string());
+        assert_eq!(second["have"].as_array().unwrap().len(), MAX_LIST_HASHES);
     }
 
     #[test]

@@ -39,6 +39,7 @@ sekai-world-local = { path = "crates/world-local" }
 
 anyhow = { version = "1.0", default-features = false }
 blake3 = { version = "1.8.7", default-features = false }
+futures-util = { version = "0.3.34", default-features = false }
 jiff = { version = "1.0.1", default-features = false, features = ["alloc"] }
 # Platform stores: macOS Keychain, Windows Credential Manager, and the
 # D-Bus Secret Service on Linux. `async-secret-service` + `tokio` keeps the
@@ -68,6 +69,11 @@ lz4_flex = { version = "0.14.0", default-features = false }
 # `simd` swaps the zlib adler32 checksum to simd-adler32 (no_std, SSE2 baseline
 # on x86_64), which roughly halves inflate cost on chunk payloads.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc", "simd"] }
+# Wire protocol serialization (ADR-0041): typed serde records, no_std + alloc.
+# Pinned exactly because the RC's encoding is the shared wire format; the pin
+# keeps `cargo update` from silently moving either side to a release with
+# different bytes. PROTOCOL_VERSION guards compatibility across the boundary.
+postcard = { version = "=2.0.0-rc.5", default-features = false, features = ["alloc", "custom-errors"] }
 # Fast pure-Rust zlib inflate for the chunk hot path (ADR-0051); no_std via the
 # rust allocator, runtime SIMD dispatch on hosted targets.
 zlib-rs = { version = "0.6.8", default-features = false, features = ["rust-allocator"] }

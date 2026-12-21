@@ -14,7 +14,18 @@ use crate::hash::{hex32_from, hex32_into};
 macro_rules! tree_hash {
     ($name:ident, $level:literal) => {
         #[doc = concat!("Blake3 digest of a ", $level, " tree node.")]
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(
+            Debug,
+            Clone,
+            Copy,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            Hash,
+            serde::Serialize,
+            serde::Deserialize,
+        )]
         pub struct $name([u8; 32]);
 
         impl $name {

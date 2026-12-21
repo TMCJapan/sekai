@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 sekai-util.workspace = true
+serde.workspace = true
