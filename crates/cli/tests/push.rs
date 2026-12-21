@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use sekai_remote_client::protocol::ObjectRecord;
+
 fn tempdir(name: &str) -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix(&format!("sekai-cli-{name}-"))
@@ -127,18 +129,19 @@ fn mock_remote(plan: Vec<(String, Vec<u8>)>) -> (String, std::thread::JoinHandle
 
 fn decode_records(body: &[u8]) -> Vec<(u8, [u8; 32], Vec<u8>)> {
     let mut records = Vec::new();
-    let mut offset = 0;
-    while offset < body.len() {
-        let kind = body[offset];
-        let mut hash = [0u8; 32];
-        hash.copy_from_slice(&body[offset + 1..offset + 33]);
-        let mut len = [0u8; 8];
-        len.copy_from_slice(&body[offset + 33..offset + 41]);
-        let len = usize::try_from(u64::from_be_bytes(len)).unwrap();
-        offset += 41;
-        let payload = body[offset..offset + len].to_vec();
-        offset += len;
-        records.push((kind, hash, payload));
+    let mut remaining = body;
+    while !remaining.is_empty() {
+        let (record, rest) = postcard::take_from_bytes::<ObjectRecord>(remaining).unwrap();
+        let entry = match record {
+            ObjectRecord::Commands(json) => (0, [0u8; 32], json.into_bytes()),
+            ObjectRecord::Blob { hash, payload } => (1, *hash.as_bytes(), payload),
+            ObjectRecord::Root { hash, payload } => (2, *hash.as_bytes(), payload),
+            ObjectRecord::Dim { hash, payload } => (3, *hash.as_bytes(), payload),
+            ObjectRecord::Region { hash, payload } => (4, *hash.as_bytes(), payload),
+            ObjectRecord::Commit(commit) => (5, commit.id.0, Vec::new()),
+        };
+        records.push(entry);
+        remaining = rest;
     }
     records
 }
