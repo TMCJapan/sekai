@@ -8,7 +8,8 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use sekai_anvil::{Chunk, RegionImage};
-use sekai_app::{CommitId, RootHash, commit_hash, hash_bytes};
+use sekai_app::{CommitId, DimHash, RegionHash, RootHash, commit_hash, hash_bytes};
+use sekai_remote_client::protocol::{CommitRecord, ObjectRecord};
 use sekai_util::RegionKind;
 
 fn tempdir(name: &str) -> tempfile::TempDir {
@@ -48,13 +49,8 @@ fn json(output: &Output) -> serde_json::Value {
     serde_json::from_str(stdout(output)).unwrap()
 }
 
-fn record(kind: u8, hash: &[u8; 32], payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(41 + payload.len());
-    out.push(kind);
-    out.extend_from_slice(hash);
-    out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
-    out.extend_from_slice(payload);
-    out
+fn push_record(out: &mut Vec<u8>, record: &ObjectRecord) {
+    postcard::to_extend(record, out).unwrap();
 }
 
 struct Fixture {
@@ -112,17 +108,44 @@ fn fixture() -> Fixture {
 
     let created_at_ms = 1_700_000_000_000u64;
     let commit = commit_hash(&[], created_at_ms, root_hash);
-    let mut commit_payload = Vec::new();
-    commit_payload.extend_from_slice(&0u64.to_be_bytes());
-    commit_payload.extend_from_slice(&created_at_ms.to_be_bytes());
-    commit_payload.extend_from_slice(root_hash.as_bytes());
-
     let mut object_stream = Vec::new();
-    object_stream.extend(record(1, blob_hash.as_bytes(), &payload));
-    object_stream.extend(record(4, &region_hash, &region));
-    object_stream.extend(record(3, &dim_hash, &dim));
-    object_stream.extend(record(2, root_hash.as_bytes(), &root_node));
-    object_stream.extend(record(5, &commit.0, &commit_payload));
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Blob {
+            hash: blob_hash,
+            payload,
+        },
+    );
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Region {
+            hash: RegionHash::new(region_hash),
+            payload: region,
+        },
+    );
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Dim {
+            hash: DimHash::new(dim_hash),
+            payload: dim,
+        },
+    );
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Root {
+            hash: root_hash,
+            payload: root_node,
+        },
+    );
+    push_record(
+        &mut object_stream,
+        &ObjectRecord::Commit(CommitRecord {
+            id: commit,
+            created_at_ms,
+            parents: Vec::new(),
+            root: root_hash,
+        }),
+    );
     Fixture {
         commit,
         root: root_hash,
@@ -132,14 +155,17 @@ fn fixture() -> Fixture {
 
 fn commit_record(parents: &[CommitId], created_at_ms: u64, root: RootHash) -> (CommitId, Vec<u8>) {
     let id = commit_hash(parents, created_at_ms, root);
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&(parents.len() as u64).to_be_bytes());
-    for parent in parents {
-        payload.extend_from_slice(&parent.0);
-    }
-    payload.extend_from_slice(&created_at_ms.to_be_bytes());
-    payload.extend_from_slice(root.as_bytes());
-    (id, record(5, &id.0, &payload))
+    let mut out = Vec::new();
+    push_record(
+        &mut out,
+        &ObjectRecord::Commit(CommitRecord {
+            id,
+            created_at_ms,
+            parents: parents.to_vec(),
+            root,
+        }),
+    );
+    (id, out)
 }
 
 fn mock_remote(
