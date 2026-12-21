@@ -47,6 +47,20 @@ async fn sqlite_remote_flow() {
 }
 
 #[tokio::test]
+async fn sqlite_set_ref_flow() {
+    let (dir, _guard) = tempdir("set-ref");
+    let mut store = init(&dir).await;
+    common::set_ref_flow(store.meta_mut()).await;
+}
+
+#[tokio::test]
+async fn sqlite_receive_objects_flow() {
+    let (dir, _guard) = tempdir("receive-objects");
+    let mut store = init(&dir).await;
+    common::receive_objects_flow(store.meta_mut()).await;
+}
+
+#[tokio::test]
 async fn sqlite_fresh_stats() {
     let (dir, _guard) = tempdir("fresh");
     let mut store = init(&dir).await;

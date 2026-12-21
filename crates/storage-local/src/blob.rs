@@ -263,6 +263,20 @@ impl BlobStore for SledBlob {
         .await
     }
 
+    /// One blocking-pool hop for the whole batch.
+    async fn contains_batch(&self, hashes: &[ChunkHash]) -> Result<Vec<bool>, Self::Error> {
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let keys: Vec<[u8; 32]> = hashes.iter().map(|hash| *hash.as_bytes()).collect();
+        blocking(self.db.clone(), move |db| {
+            keys.iter()
+                .map(|key| db.contains_key(key).map_err(db_err))
+                .collect()
+        })
+        .await
+    }
+
     async fn fetch_into(&self, hash: &ChunkHash, out: &mut Vec<u8>) -> Result<(), Self::Error> {
         let key = *hash.as_bytes();
         let payload = blocking(self.db.clone(), move |db| db.get(key).map_err(db_err)).await?;

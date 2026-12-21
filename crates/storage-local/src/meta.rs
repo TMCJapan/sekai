@@ -897,6 +897,59 @@ impl sekai_storage::MetaStore for SqliteMeta {
         Ok(())
     }
 
+    async fn receive_objects(
+        &mut self,
+        commits: &[Commit],
+        nodes: &TreeNodes,
+    ) -> Result<(), StorageError> {
+        // Validate every node before opening the transaction, so a corrupt
+        // stream fails without leaving any row behind.
+        for (hash, bytes) in &nodes.root {
+            RootNode::decode(bytes, *hash).map_err(tree_err)?;
+        }
+        for (hash, bytes) in &nodes.dim {
+            DimNode::decode(bytes, *hash).map_err(tree_err)?;
+        }
+        for (hash, bytes) in &nodes.region {
+            RegionNode::decode(bytes, *hash).map_err(tree_err)?;
+        }
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        insert_tree_nodes(&mut tx, nodes).await?;
+        for commit in commits {
+            let derived = commit_hash(&commit.parents, commit.created_at_ms, commit.root);
+            if derived != commit.id {
+                return Err(StorageError::CommitHashMismatch {
+                    id: commit.id,
+                    derived,
+                });
+            }
+            if !nodes.root.contains_key(&commit.root) {
+                let present: Option<i64> =
+                    sqlx::query_scalar("SELECT 1 FROM root_tree WHERE hash = ?")
+                        .bind(&commit.root.as_bytes()[..])
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                if present.is_none() {
+                    return Err(StorageError::MissingTree {
+                        level: "root",
+                        hash: commit.root.to_string(),
+                    });
+                }
+            }
+            insert_commit(
+                &mut tx,
+                commit.id,
+                commit.created_at_ms,
+                &commit.parents,
+                commit.root,
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
     async fn apply_commit_incremental(
         &mut self,
         created_at_ms: u64,
@@ -1000,6 +1053,23 @@ impl sekai_storage::MetaStore for SqliteMeta {
         if moved == 0 {
             return Err(StorageError::UnknownRef { name: name.clone() });
         }
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn set_ref(&mut self, name: &Ref, commit: CommitId) -> Result<(), StorageError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        check_commit_exists(&mut tx, commit).await?;
+        ensure_not_checked_out(&mut *tx, name).await?;
+        sqlx::query(
+            "INSERT INTO refs (name, commit_id) VALUES (?, ?)
+             ON CONFLICT(name) DO UPDATE SET commit_id = excluded.commit_id",
+        )
+        .bind(name.full_name())
+        .bind(commit_param(commit))
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
         Ok(())
     }

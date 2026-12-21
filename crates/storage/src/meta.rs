@@ -150,6 +150,23 @@ pub trait MetaStore {
         nodes: &TreeNodes,
     ) -> impl Future<Output = Result<ApplyOutcome, Self::Error>> + Send;
 
+    /// Record received snapshot trees and commits without moving any ref
+    /// or HEAD.
+    ///
+    /// This is the detached receive port used by sync: objects arrive from
+    /// another repository and must land without disturbing the local
+    /// worktree. `commits` must list every parent before its children, and
+    /// each parent must already exist in the store or appear earlier in the
+    /// slice. Every commit ID must equal the canonical [`commit_hash`] of
+    /// its contents. Nodes are verified and inserted before the commits in
+    /// one transaction; already stored objects are left untouched, so
+    /// re-receiving an object stream is idempotent.
+    fn receive_objects(
+        &mut self,
+        commits: &[Commit],
+        nodes: &TreeNodes,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
     /// Apply fresh entries to the parent snapshot, insert the resulting
     /// nodes, and record the commit atomically.
     fn apply_commit_incremental(
@@ -183,6 +200,18 @@ pub trait MetaStore {
         commit: CommitId,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
+    /// Create `name` at `commit`, or move it there when it already exists,
+    /// in one atomic step.
+    ///
+    /// Fails when `commit` does not exist, and when `name` is any
+    /// worktree's HEAD, unborn too, like [`Self::create_ref`] and
+    /// [`Self::move_ref`] (listed in [`Self::checked_out`]).
+    fn set_ref(
+        &mut self,
+        name: &Ref,
+        commit: CommitId,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
     /// Rename `old` to `new`, moving every worktree HEAD that names `old`
     /// along in the same step. Returns the commit `old` named, `None` when
     /// it is unborn: a HEAD names it with no ref behind it, and only the
@@ -209,8 +238,8 @@ pub trait MetaStore {
 
     /// Whether some worktree's HEAD names `name`, born or unborn, the
     /// opened worktree included. The ref writes ([`Self::create_ref`],
-    /// [`Self::move_ref`], [`Self::delete_ref`], and [`Self::rename_ref`]
-    /// for its new name) refuse such a branch.
+    /// [`Self::move_ref`], [`Self::set_ref`], [`Self::delete_ref`], and
+    /// [`Self::rename_ref`] for its new name) refuse such a branch.
     fn checked_out(&self, name: &Ref) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Visit refs in full refname order (byte-wise).
