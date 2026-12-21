@@ -366,7 +366,7 @@ impl RemoteClient for LocalRemoteClient {
                 .collect(),
         };
         let commands_json =
-            serde_json::to_vec(&request_body).map_err(|err| RemoteError::Local {
+            serde_json::to_string(&request_body).map_err(|err| RemoteError::Local {
                 message: format!("failed to encode push commands: {err}"),
             })?;
         let body = wire::encode_push_body(&commands_json, &objects).map_err(|message| {
