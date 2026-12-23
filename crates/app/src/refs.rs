@@ -185,8 +185,9 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     /// a checked-out branch). When `branch` is that very unborn branch, the
     /// unborn HEAD is first renamed aside, the branch is created at
     /// `commit`, and HEAD is switched onto it, leaving the temporary name
-    /// with no ref behind. An already existing branch must name `commit`;
-    /// HEAD then switches onto it when it was elsewhere.
+    /// with no ref behind. An already existing branch must name `commit`,
+    /// otherwise fails with [`AppError::BranchConflict`]; HEAD then switches
+    /// onto it when it was elsewhere.
     pub async fn activate_branch(
         &mut self,
         branch: RefName,
@@ -196,9 +197,9 @@ impl<S: SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
         let head = self.store.meta().head().await?;
         if let Some(existing) = self.store.meta().lookup_ref(&target).await? {
             if existing.commit != commit {
-                return Err(AppError::AlreadyExists {
-                    kind: NameKind::Branch,
+                return Err(AppError::BranchConflict {
                     name: branch.as_str().to_owned(),
+                    existing: existing.commit,
                 });
             }
             if head.branch() != Some(&branch) {

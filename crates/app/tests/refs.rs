@@ -384,6 +384,30 @@ async fn an_existing_name_needs_force_and_force_moves_it() {
 }
 
 #[tokio::test]
+async fn activating_an_existing_branch_at_another_commit_conflicts() {
+    let root = tempdir();
+    let (mut instance, first, tip) = store_with_history(root.path()).await;
+    let parent = revision("HEAD~1").unwrap();
+    instance
+        .create_branch(name("dev"), Some(&parent), false)
+        .await
+        .unwrap();
+
+    let err = instance
+        .activate_branch(name("dev"), tip)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::BranchConflict { name, existing } if name == "dev" && *existing == first),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        format!("branch 'dev' already exists at commit {first}")
+    );
+}
+
+#[tokio::test]
 async fn an_unborn_head_has_no_start_point() {
     let root = tempdir();
     let mut instance = fixtures::init(root.path().join("store")).await.unwrap();

@@ -10,8 +10,8 @@
 use anyhow::{Context as _, bail};
 use reqwest::Url;
 use sekai_app::{
-    CommitId, DEFAULT_REF_NAME, FetchOptions, FetchReport, RebuildOptions, RebuildReport, Ref,
-    RefKind, RefName, RemoteName, RemoteRef, RepoAddress, Scope, SekaiInstance,
+    CommitId, DEFAULT_REF_NAME, FetchOptions, RebuildOptions, RebuildReport, Ref, RefKind, RefName,
+    RemoteName, RemoteRef, RepoAddress, Scope, SekaiInstance,
 };
 use sekai_platform::thread::ThreadRunner as _;
 use sekai_platform::time::{Clock as _, Timer as _};
@@ -19,10 +19,11 @@ use sekai_remote_client_local::{LocalRemoteClient, canonical_base_uri};
 use sekai_storage_local::LocalStore;
 use sekai_world_local::HostWorldTree;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use super::fetch::render_fetch_reports;
 use super::progress::Bars;
-use crate::cli::CloneArgs;
+use crate::cli::{CloneArgs, DEFAULT_STORE};
 use crate::commands::remote::{CredentialProvider, LocalCredentials};
 use crate::envelope::envelope_ok;
 use crate::runner::OsThread;
@@ -58,11 +59,11 @@ pub async fn run(global_store: &str, args: &CloneArgs, style: Styler) -> anyhow:
         }
     }
 
-    let explicit_store = global_store != ".sekai";
+    let explicit_store = !is_default_store(global_store);
     let store_path = if explicit_store {
         PathBuf::from(global_store)
     } else {
-        directory.join(".sekai")
+        directory.join(DEFAULT_STORE)
     };
     if sekai_storage_local::local_store_exists(&store_path) {
         bail!("store '{}' already exists", store_path.display());
@@ -82,7 +83,9 @@ pub async fn run(global_store: &str, args: &CloneArgs, style: Styler) -> anyhow:
     }
 
     let created_destination = !directory.exists();
-    let created_store = !store_path.exists();
+    // An explicit store directory is accepted only when it is empty, so
+    // everything written into it belongs to this clone.
+    let created_store = !store_path.exists() || explicit_store;
     if created_destination {
         std::fs::create_dir_all(&directory)
             .with_context(|| format!("failed to create destination {}", directory.display()))?;
@@ -96,7 +99,7 @@ pub async fn run(global_store: &str, args: &CloneArgs, style: Styler) -> anyhow:
 
     let result = clone_into(&store_path, &directory, &base, repo, args, style).await;
     if result.is_err() {
-        if created_store && store_path != directory && store_path.is_dir() {
+        if created_store && store_path.is_dir() {
             let _ = std::fs::remove_dir_all(&store_path);
         }
         if created_destination && directory.is_dir() {
@@ -104,6 +107,16 @@ pub async fn run(global_store: &str, args: &CloneArgs, style: Styler) -> anyhow:
         }
     }
     result
+}
+
+/// Whether `--store` names the default `.sekai` store, allowing equivalent
+/// spellings such as `./.sekai` or `.sekai/`.
+fn is_default_store(store: &str) -> bool {
+    let normalized: PathBuf = Path::new(store)
+        .components()
+        .skip_while(|component| matches!(component, Component::CurDir))
+        .collect();
+    normalized == Path::new(DEFAULT_STORE)
 }
 
 async fn clone_into(
@@ -211,7 +224,7 @@ async fn clone_into(
     }
 
     if !args.quiet {
-        render_fetch(&fetch_report, args.verbose);
+        render_fetch_reports(std::slice::from_ref(&fetch_report), args.verbose, style);
         match (&branch, commit) {
             (Some(branch), Some(commit)) if checked_out => {
                 println!(
@@ -222,18 +235,6 @@ async fn clone_into(
                     rebuild_report.files_deleted,
                     rebuild_report.chunks_restored
                 );
-                if args.output.timing {
-                    print_clone_timing(
-                        &timings_json(
-                            total_dt.as_millis(),
-                            &init_dt,
-                            &remote_dt,
-                            &fetch_dt,
-                            &checkout_dt,
-                        ),
-                        style,
-                    );
-                }
             }
             (Some(branch), Some(commit)) => {
                 println!(
@@ -241,18 +242,6 @@ async fn clone_into(
                     style.bold(branch.as_str()),
                     style.bold(&commit.to_string())
                 );
-                if args.output.timing {
-                    print_clone_timing(
-                        &timings_json(
-                            total_dt.as_millis(),
-                            &init_dt,
-                            &remote_dt,
-                            &fetch_dt,
-                            &checkout_dt,
-                        ),
-                        style,
-                    );
-                }
             }
             _ => {
                 println!(
@@ -260,6 +249,18 @@ async fn clone_into(
                     style.bold(&world_path.display().to_string())
                 );
             }
+        }
+        if args.output.timing {
+            print_clone_timing(
+                &timings_json(
+                    total_dt.as_millis(),
+                    &init_dt,
+                    &remote_dt,
+                    &fetch_dt,
+                    &checkout_dt,
+                ),
+                style,
+            );
         }
     }
     Ok(())
@@ -298,51 +299,6 @@ fn select_branch(
         return Ok(Some(main));
     }
     Ok(advertised.iter().find_map(branch_of))
-}
-
-/// Short commit display for fetch-ref lines, matching `sekai fetch`.
-fn short_commit(commit: CommitId) -> String {
-    commit.to_string()[..7].to_owned()
-}
-
-fn render_fetch(report: &FetchReport, verbose: bool) {
-    let mut lines = Vec::new();
-    for change in &report.changes {
-        let unchanged = change.old == Some(change.new);
-        if unchanged && !verbose {
-            continue;
-        }
-        let destination = change.destination.name.as_str();
-        let source = change.source.name.as_str();
-        if unchanged {
-            lines.push(format!(" = [up to date]      {source} -> {destination}"));
-            continue;
-        }
-        let verb = if change.destination.kind == RefKind::Tag {
-            "tag"
-        } else {
-            "branch"
-        };
-        match change.old {
-            None => lines.push(format!(" * [new {verb}]      {source} -> {destination}")),
-            Some(old) => lines.push(format!(
-                "   {}..{}  {source} -> {destination}",
-                short_commit(old),
-                short_commit(change.new)
-            )),
-        }
-    }
-    if lines.is_empty() {
-        return;
-    }
-    println!(
-        "From {}/v1/repos/{}",
-        report.remote.base_uri.trim_end_matches('/'),
-        report.remote.repo
-    );
-    for line in lines {
-        println!("{line}");
-    }
 }
 
 /// A clone as JSON reports it.

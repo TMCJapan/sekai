@@ -11,13 +11,16 @@ use sekai_storage_local::config::ConfigKey;
 use sekai_util::{RepoAddress, RepoName};
 use std::path::{Path, PathBuf};
 
+/// Default store directory when `--store` is omitted.
+pub const DEFAULT_STORE: &str = ".sekai";
+
 /// Chunk-level deduplicated version control for Minecraft region files.
 #[derive(Debug, Parser)]
 #[command(name = "sekai", version, about)]
 pub struct Cli {
     /// Store directory (`init` creates it; every other command fails when
     /// it is missing). Defaults to `.sekai` when omitted.
-    #[arg(long, global = true, default_value = ".sekai")]
+    #[arg(long, global = true, default_value = DEFAULT_STORE)]
     pub store: String,
 
     /// Colorize human output. JSON output is never colorized.

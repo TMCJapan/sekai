@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 use core::fmt::Display;
 
 use sekai_storage::{CommitError, ResolveError, StorageError};
-use sekai_util::{RegionKey, chunk_coord::ChunkCoord};
+use sekai_util::{CommitId, RegionKey, chunk_coord::ChunkCoord};
 use sekai_world::{RegionFile, WorldTree};
 
 /// Lift a world-tree or region-handle failure into [`AppError`]. The tree's
@@ -217,6 +217,15 @@ pub enum AppError {
         kind: NameKind,
         /// The name.
         name: String,
+    },
+    /// A branch to activate already names a different commit than the
+    /// requested one.
+    #[error("branch '{name}' already exists at commit {existing}")]
+    BranchConflict {
+        /// The branch name.
+        name: String,
+        /// The commit the branch currently names.
+        existing: CommitId,
     },
     /// No branch, tag, or scope has that name. Git words the miss per
     /// command (git 2.53).

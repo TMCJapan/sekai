@@ -76,7 +76,7 @@ pub async fn run(store: &str, args: &FetchArgs, style: Styler) -> anyhow::Result
         return Ok(());
     }
     if !args.quiet {
-        render_human(&reports, args, style);
+        render_fetch_reports(&reports, args.verbose, style);
     }
     if !failures.is_empty() {
         return Err(combine_failures(failures));
@@ -116,12 +116,13 @@ fn short_commit(commit: sekai_app::CommitId) -> String {
     commit.to_string()[..7].to_owned()
 }
 
-fn render_human(reports: &[FetchReport], args: &FetchArgs, style: Styler) {
+/// Render fetch reports as human output, shared by `fetch` and `clone`.
+pub(super) fn render_fetch_reports(reports: &[FetchReport], verbose: bool, style: Styler) {
     for report in reports {
         let mut lines = Vec::new();
         for change in &report.changes {
             let unchanged = change.old == Some(change.new);
-            if unchanged && !args.verbose {
+            if unchanged && !verbose {
                 continue;
             }
             let destination = style.bold(change.destination.name.as_str());

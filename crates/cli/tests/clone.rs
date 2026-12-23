@@ -235,7 +235,7 @@ fn mock_remote(
 fn clones_active_branch_into_default_store_and_checks_out_world() {
     let fixture = fixture();
     let refs = format!(
-        r#"{{"protocol":1,"repository":"foo/bar","schema_version":8,"hash":"blake3-256","active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true,"created_at_ms":1}}],"capabilities":[]}}"#,
+        r#"{{"protocol":2,"repository":"foo/bar","schema_version":8,"hash":"blake3-256","active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true,"created_at_ms":1}}],"capabilities":[]}}"#,
         fixture.commit
     );
     let (url, server) = mock_remote(refs, fixture.object_stream.clone(), 2);
@@ -298,7 +298,7 @@ fn clones_active_branch_into_default_store_and_checks_out_world() {
 fn default_directory_and_origin_name_follow_git() {
     let fixture = fixture();
     let refs = format!(
-        r#"{{"protocol":1,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
+        r#"{{"protocol":2,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
         fixture.commit
     );
     let (url, server) = mock_remote(refs, fixture.object_stream, 2);
@@ -332,7 +332,7 @@ fn branch_option_checks_out_the_named_branch() {
     let fixture = fixture();
     let (dev, dev_record) = commit_record(&[fixture.commit], 1_700_000_000_001, fixture.root);
     let refs = format!(
-        r#"{{"protocol":1,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}},{{"name":"refs/heads/dev","commit":"{dev}"}}]}}"#,
+        r#"{{"protocol":2,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}},{{"name":"refs/heads/dev","commit":"{dev}"}}]}}"#,
         fixture.commit
     );
     let mut stream = fixture.object_stream;
@@ -406,7 +406,7 @@ fn cleanup_leaves_no_directory_when_fetch_fails() {
     // Advertise the commit but answer fetch with an empty stream: closure
     // validation fails after the store was created.
     let refs = format!(
-        r#"{{"protocol":1,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
+        r#"{{"protocol":2,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
         fixture.commit
     );
     let (url, server) = mock_remote(refs, Vec::new(), 2);
@@ -423,10 +423,74 @@ fn cleanup_leaves_no_directory_when_fetch_fails() {
 }
 
 #[test]
+fn cleanup_removes_a_pre_existing_empty_explicit_store_on_failure() {
+    let fixture = fixture();
+    let refs = format!(
+        r#"{{"protocol":2,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
+        fixture.commit
+    );
+    let (url, server) = mock_remote(refs, Vec::new(), 2);
+    let root = tempdir("clone-cleanup-store");
+    let dest = root.path().join("world");
+    let store = root.path().join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let output = sekai(&[
+        "--store",
+        store.to_str().unwrap(),
+        "clone",
+        &format!("{url}/v1/repos/foo/bar"),
+        dest.to_str().unwrap(),
+    ]);
+    server.join().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!store.exists());
+    assert!(!dest.exists());
+}
+
+#[test]
+fn equivalent_default_store_spelling_stays_inside_the_destination() {
+    let fixture = fixture();
+    let refs = format!(
+        r#"{{"protocol":2,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
+        fixture.commit
+    );
+    let (url, server) = mock_remote(refs, fixture.object_stream, 2);
+    let root = tempdir("clone-default-store-spelling");
+    let source = format!("{url}/v1/repos/foo/bar");
+
+    stdout(&sekai_in(
+        root.path(),
+        &["clone", &source, "--store", "./.sekai/", "--no-checkout"],
+    ));
+    server.join().unwrap();
+    let dest = root.path().join("bar");
+    assert!(dest.join(".sekai/version").is_file());
+    assert!(!root.path().join(".sekai").exists());
+}
+
+#[test]
+fn empty_remote_human_output_includes_timing() {
+    let (url, server) = mock_remote(r#"{"protocol":2,"refs":[]}"#.to_owned(), Vec::new(), 1);
+    let root = tempdir("clone-empty-timing");
+    let dest = root.path().join("world");
+
+    let output = sekai(&[
+        "clone",
+        &format!("{url}/v1/repos/foo/bar"),
+        dest.to_str().unwrap(),
+        "--timing",
+    ]);
+    let out = stdout(&output);
+    server.join().unwrap();
+    assert!(out.contains("Cloned empty repository into"), "{out}");
+    assert!(out.contains("timing total="), "{out}");
+}
+
+#[test]
 fn bare_address_with_remote_base_registers_the_same_remote() {
     let fixture = fixture();
     let refs = format!(
-        r#"{{"protocol":1,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
+        r#"{{"protocol":2,"active":"main","refs":[{{"name":"refs/heads/main","commit":"{}","active":true}}]}}"#,
         fixture.commit
     );
     let (url, server) = mock_remote(refs, fixture.object_stream, 2);
