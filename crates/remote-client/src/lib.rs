@@ -22,6 +22,8 @@ use sekai_util::{
     ChunkHash, Commit, CommitId, DimHash, Ref, RegionHash, RepoAddress, RepoName, RootHash,
 };
 
+pub mod protocol;
+
 pub use sekai_util::{Remote, RemoteName};
 
 /// One ref advertised by a remote repository.

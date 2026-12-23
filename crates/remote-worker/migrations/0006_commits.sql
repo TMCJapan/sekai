@@ -1,19 +1,40 @@
+-- Root snapshot-tree nodes, shared by the same history namespace as the
+-- commits that name them. The stored bytes are the canonical entry array the
+-- hash covers, so verification is one hash call. Deleting a history reclaims
+-- its root nodes.
+
+CREATE TABLE root_tree (
+    history_id BLOB NOT NULL REFERENCES histories (id) ON DELETE CASCADE,
+    hash BLOB NOT NULL CHECK (length(hash) = 32),
+    node BLOB NOT NULL,
+    PRIMARY KEY (history_id, hash)
+) STRICT;
+
 -- Content-addressed commits hosted in a history (a fork network's shared
 -- object namespace). The primary key scopes the 32-byte commit hash to its
 -- history, so every repository in the same network shares one set of commit
 -- rows: a fork copies refs, not objects. Unrelated repositories live in
 -- different histories, so a hash collision across networks can never
 -- conflate their rows. `created_at_ms` keeps the commit's timestamp for
--- ordering. The snapshot root hash is added with the root tree table in a
--- later migration. Deleting a history reclaims its commits; deleting one
+-- ordering. `root_hash` anchors the commit to a root tree in the same
+-- history (ADR-0027). Deleting a history reclaims its commits; deleting one
 -- repository leaves the shared history intact.
 
 CREATE TABLE commits (
     history_id BLOB NOT NULL REFERENCES histories (id) ON DELETE CASCADE,
     commit_hash BLOB NOT NULL CHECK (length(commit_hash) = 32),
     created_at_ms INTEGER NOT NULL,
-    PRIMARY KEY (history_id, commit_hash)
+    root_hash BLOB NOT NULL CHECK (length(root_hash) = 32),
+    PRIMARY KEY (history_id, commit_hash),
+    FOREIGN KEY (history_id, root_hash)
+        REFERENCES root_tree (history_id, hash)
 ) STRICT;
+
+-- SQLite indexes the referenced side of a foreign key but never the child
+-- side, so deleting a history's root_tree rows would scan commits once per
+-- root without this index. It also serves lookups of a root's commits.
+CREATE INDEX commits_root_hash_idx
+    ON commits (history_id, root_hash);
 
 -- Parent edges of the commit graph. A root commit has no row, an ordinary
 -- commit one, a merge several. The composite primary key makes a parent

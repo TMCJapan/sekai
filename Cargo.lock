@@ -1908,6 +1908,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "postcard"
+version = "2.0.0-rc.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9f502923f4af8dedc27a6f4ace11765b933918a82b862935702ee68a98db77e"
+dependencies = [
+ "postcard-core",
+ "serde_core",
+]
+
+[[package]]
+name = "postcard-core"
+version = "1.0.0-rc.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6857ed51e1054ebfa16acbfdd161102cfeffe6512e805f9f7112c54103dbed9d"
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2348,11 +2364,13 @@ dependencies = [
  "clap",
  "indicatif",
  "jiff",
+ "postcard",
  "reqwest",
  "sekai-anvil",
  "sekai-app",
  "sekai-credential-local",
  "sekai-platform",
+ "sekai-remote-client",
  "sekai-remote-client-local",
  "sekai-storage-local",
  "sekai-util",
@@ -2393,6 +2411,7 @@ name = "sekai-remote-client"
 version = "0.1.0"
 dependencies = [
  "sekai-util",
+ "serde",
 ]
 
 [[package]]
@@ -2400,6 +2419,7 @@ name = "sekai-remote-client-local"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "postcard",
  "reqwest",
  "rustls",
  "sekai-anvil",
@@ -2417,7 +2437,11 @@ name = "sekai-remote-worker"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "futures-util",
  "jiff",
+ "postcard",
+ "sekai-remote-client",
+ "sekai-storage",
  "sekai-util",
  "serde",
  "serde_json",
@@ -2457,6 +2481,7 @@ name = "sekai-util"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "serde",
 ]
 
 [[package]]

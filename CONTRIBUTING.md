@@ -150,7 +150,8 @@ any exception in the PR body.
 - **Pure-crate dependency allowlist** (keep this list minimal and
   `no_std`-gated):
     - `util`: `blake3` with `default-features = false` for the shared digest
-      primitive. Other new dependencies need explicit justification.
+      primitive and `serde` (alloc + derive) for the typed wire hash values.
+      Other new dependencies need explicit justification.
     - `anvil`: `sekai-util` (shared dimension and region-kind codes),
       `miniz_oxide` (zlib/raw-inflate), `crc32fast` (gzip footer),
       `lz4_flex` block API (lz4-java stream bodies), `twox-hash` (lz4-java
@@ -158,7 +159,8 @@ any exception in the PR body.
       views; private to the crate).
     - `core`: `sekai-util` only (shared types, re-exported at the root).
     - `storage`: `sekai-util` (shared types).
-    - `remote-client`: `sekai-util` (shared values and refs).
+    - `remote-client`: `sekai-util` (shared values and refs) and `serde`
+      (derived wire-protocol records).
     - `world`: `sekai-anvil` (types only) plus `sekai-core`.
 - **Async policy**: `async fn` in traits via RPITIT (return-position
   `impl Future`, no `async-trait` macro, no boxing). All trait futures are
@@ -321,7 +323,7 @@ Write [Conventional Commits](https://www.conventionalcommits.org/):
 ### Storage Schema Changes
 
 The whole store format is backend-owned and versioned in one place:
-`STORE_VERSION` in `crates/storage-local/src/version.rs`, persisted as the
+`STORE_VERSION` in `crates/storage/src/lib.rs`, persisted as the
 bare number in `<root>/version` and enforced before any database opens.
 
 - Bump the version for any schema or keyspace-layout change and add a test

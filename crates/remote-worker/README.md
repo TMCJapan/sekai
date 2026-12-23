@@ -14,8 +14,9 @@ for wasm, so the wire codec and verification rules can be shared with
 the native `remote` crate.
 
 `GET /health`, `/v1/organizations`, `GET /v1/repos`, `POST /v1/repos`,
-repository detail, repository stars, the public stargazer listing, and the
-public user profile are implemented so far. An
+repository detail, repository stars, the public stargazer listing, the
+public user profile, and the sync read endpoints (`info/refs` and `fetch`)
+are implemented so far. An
 organization owns a namespace and records its members:
 `POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
@@ -107,6 +108,8 @@ anonymous:
 | GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles with account ids |
 | POST   | `/v1/repos/:organization/:name/star` | Star the repository (signed in, idempotent) |
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
+| GET    | `/v1/repos/:organization/:name/info/refs` | Advertise the repository's refs (sync entry point) |
+| POST   | `/v1/repos/:organization/:name/fetch` | Stream the wanted object closure minus what the client has |
 | GET    | `/v1/users/:id`       | Public profile, follow counts, viewer state, organizations, and starred repositories |
 | GET    | `/v1/users/:id/following` | Public accounts the user follows              |
 | GET    | `/v1/users/:id/following/organizations` | Public organizations the user follows |
@@ -418,14 +421,16 @@ One-time setup:
   `0003_organization_members.sql` joins the two,
   `0004_device_auth.sql` adds the CLI device flow,
   `0005_repository_stars.sql` adds stars, `0006_commits.sql` adds the
-  content-addressed commit graph, `0007_refs.sql` adds per-repository
-  refs, `0008_user_follows.sql` adds directed account follows, and
+  content-addressed commit graph with its root tree and commit root hash
+  anchor, `0007_refs.sql` adds per-repository
+  refs, `0008_user_follows.sql` adds directed account follows,
   `0009_entity_metadata.sql` adds the trigger-maintained `user_metadata`,
   `organization_metadata`, and `repository_metadata` tables that back
   follow, star, and organization aggregate counts (ADR-0055),
-  `0010_organization_avatars.sql` adds avatar image BLOBs (ADR-0056), and
+  `0010_organization_avatars.sql` adds avatar image BLOBs (ADR-0056),
   `0011_organization_follows.sql` adds directed account-to-organization
-  follows plus their metadata columns (ADR-0057). A
+  follows plus their metadata columns (ADR-0057), and `0012_objects.sql`
+  adds the history-scoped dim/region snapshot-tree and blob tables. A
   repository is born into a `histories` namespace; a fork shares
   its source's history so the network stores each commit once, while
   unrelated repositories stay isolated (ADR-0050). The schema is

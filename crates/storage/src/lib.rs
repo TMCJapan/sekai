@@ -13,6 +13,12 @@
 
 extern crate alloc;
 
+/// Version of the store/object format this build writes and accepts.
+///
+/// Local repositories gate their version file on this value and hosted
+/// repositories advertise it in `info/refs`, so the two cannot drift.
+pub const STORE_VERSION: u32 = 10;
+
 /// Shared errors and the store handle.
 pub mod api;
 /// Content-addressed blob storage boundary.

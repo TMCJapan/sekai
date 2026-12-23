@@ -13,7 +13,7 @@ use core::str::FromStr;
 
 use sekai_platform::{thread::ThreadRunner, time::Clock};
 use sekai_remote_client::{RemoteClient, RemoteObject, RemoteRef};
-use sekai_storage::{DimNode, RegionNode, RootNode, TreeNodes};
+use sekai_storage::{DimNode, MetaStore as _, RegionNode, RootNode, TreeNodes};
 use sekai_util::{
     ChunkHash, Commit, CommitId, DimHash, Ref, RefKind, RefName, RegionHash, Remote, RemoteName,
     RootHash,
@@ -183,6 +183,71 @@ fn fetch_error_caused_by(source: impl core::error::Error + Send + Sync + 'static
     fetch_error_with_source(message, source)
 }
 
+/// Compact `have` set for a fetch: every local ref target (including
+/// remote-tracking positions), every graph tip, and then their ancestors.
+/// The leading refs and tips cover local history when the server knows them,
+/// while the ancestors expose shared history under local-only tips the server
+/// will reject.
+///
+/// Order is priority order because transports cap the `have` list: the caller's
+/// ref targets come first (most relevant first), then graph tips newest first,
+/// then ancestors breadth-first from the tips.
+fn have_commits(
+    local_commits: &[Commit],
+    ref_commits: impl IntoIterator<Item = CommitId>,
+) -> Vec<CommitId> {
+    let by_id: BTreeMap<CommitId, &Commit> = local_commits
+        .iter()
+        .map(|commit| (commit.id, commit))
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut have = Vec::new();
+    for commit in ref_commits {
+        if seen.insert(commit) {
+            have.push(commit);
+        }
+    }
+    let mut parents = BTreeSet::new();
+    for commit in local_commits {
+        parents.extend(commit.parents.iter().copied());
+    }
+    let mut tips: Vec<&Commit> = local_commits
+        .iter()
+        .filter(|commit| !parents.contains(&commit.id))
+        .collect();
+    tips.sort_unstable_by(|left, right| {
+        right
+            .created_at_ms
+            .cmp(&left.created_at_ms)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    for commit in tips {
+        if seen.insert(commit.id) {
+            have.push(commit.id);
+        }
+    }
+    let mut index = 0;
+    while index < have.len() {
+        let id = have[index];
+        index += 1;
+        let Some(commit) = by_id.get(&id) else {
+            continue;
+        };
+        let mut parents = commit.parents.clone();
+        parents.sort_unstable_by(|left, right| {
+            let left_time = by_id.get(left).map_or(0, |commit| commit.created_at_ms);
+            let right_time = by_id.get(right).map_or(0, |commit| commit.created_at_ms);
+            right_time.cmp(&left_time).then_with(|| left.cmp(right))
+        });
+        for parent in parents {
+            if seen.insert(parent) {
+                have.push(parent);
+            }
+        }
+    }
+    have
+}
+
 impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     /// Fetch objects and update remote-tracking refs from `remote` through
     /// `client`.
@@ -207,7 +272,36 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
 
         if !wants.is_empty() && !options.dry_run {
             let want: Vec<CommitId> = wants.iter().copied().collect();
-            let have: Vec<CommitId> = local_ids.iter().copied().collect();
+            let destinations: BTreeSet<Ref> = bindings
+                .iter()
+                .map(|binding| binding.destination.clone())
+                .collect();
+            let tracking_prefix = format!("{}/", remote.name);
+            let mut destination_commits = Vec::new();
+            let mut tracking_commits = Vec::new();
+            let mut other_commits = Vec::new();
+            self.store()
+                .meta()
+                .visit_refs(|record| {
+                    let commit = record.commit;
+                    if destinations.contains(&record.name) {
+                        destination_commits.push(commit);
+                    } else if record.name.kind == RefKind::Remote
+                        && record.name.name.as_str().starts_with(&tracking_prefix)
+                    {
+                        tracking_commits.push(commit);
+                    } else {
+                        other_commits.push(commit);
+                    }
+                    true
+                })
+                .await
+                .map_err(AppError::Storage)?;
+            let ref_commits = destination_commits
+                .into_iter()
+                .chain(tracking_commits)
+                .chain(other_commits);
+            let have = have_commits(&local_commits, ref_commits);
             let objects = client.get_commits(&want, &have).await?;
             receive_objects(self, &wants, objects).await?;
         }
@@ -1007,6 +1101,22 @@ mod tests {
             assert_eq!(selected.len(), 1);
             assert!(selected[0].force);
         }
+    }
+
+    #[test]
+    fn have_prioritizes_ref_targets_tips_and_ancestors() {
+        let root_hash = RootHash::new([9; 32]);
+        let base = CommitId([1; 32]);
+        let middle = CommitId([2; 32]);
+        let tip = CommitId([3; 32]);
+        let commits = vec![
+            Commit::new(base, 1, vec![], root_hash),
+            Commit::new(middle, 2, vec![base], root_hash),
+            Commit::new(tip, 3, vec![middle], root_hash),
+        ];
+        assert_eq!(have_commits(&commits, [base]), vec![base, tip, middle]);
+        assert_eq!(have_commits(&commits, [middle]), vec![middle, tip, base]);
+        assert_eq!(have_commits(&commits, [tip, base]), vec![tip, base, middle]);
     }
 
     #[test]
