@@ -28,6 +28,8 @@ use dto::{ErrorBody, OkResponse, SessionResponse, SessionSummary, SessionsRespon
 use provider::Provider;
 use store::{LinkResult, LoadedSession};
 
+pub(crate) use store::has_role;
+
 use crate::origin::{AllowedOrigin, Origins};
 use crate::routes::DB_BINDING;
 
@@ -237,6 +239,7 @@ pub async fn session(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resu
             &SessionResponse {
                 user: None,
                 identities: Vec::new(),
+                roles: Vec::new(),
             },
             200,
         );
@@ -246,12 +249,14 @@ pub async fn session(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resu
     for identity in &mut identities {
         identity.provider_label = dto::provider_label(&identity.provider).to_owned();
     }
+    let roles = store::list_roles(&db, &loaded.user.id).await?;
     let remaining = ((loaded.session.expires_at - store::now_millis()) / 1000).max(1);
     with_cookies(
         json(
             &SessionResponse {
                 user: Some(loaded.user),
                 identities,
+                roles,
             },
             200,
         )?,

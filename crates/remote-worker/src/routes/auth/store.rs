@@ -151,6 +151,16 @@ struct OwnerRow {
     user_id: Uuid,
 }
 
+#[derive(Debug, Deserialize)]
+struct RoleRow {
+    role: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RoleFlagRow {
+    has_role: i64,
+}
+
 /// A freshly minted session; the raw token only ever reaches the cookie.
 #[derive(Debug)]
 pub struct CreatedSession {
@@ -241,6 +251,37 @@ pub async fn list_identities(db: &D1Database, user_id: &Uuid) -> Result<Vec<Iden
         vec![uuid_blob(user_id)],
     );
     prepare(db, &statement)?.all().await?.results()
+}
+
+fn list_roles_statement(user_id: &Uuid) -> Statement {
+    Statement::new(
+        "SELECT role FROM user_roles WHERE user_id = ? ORDER BY role",
+        vec![uuid_blob(user_id)],
+    )
+}
+
+pub async fn list_roles(db: &D1Database, user_id: &Uuid) -> Result<Vec<String>> {
+    let rows: Vec<RoleRow> = prepare(db, &list_roles_statement(user_id))?
+        .all()
+        .await?
+        .results()?;
+    Ok(rows.into_iter().map(|row| row.role).collect())
+}
+
+fn has_role_statement(user_id: &Uuid, role: &str) -> Statement {
+    Statement::new(
+        "SELECT EXISTS (
+           SELECT 1 FROM user_roles WHERE user_id = ? AND role = ?
+         ) AS has_role",
+        vec![uuid_blob(user_id), text(role)],
+    )
+}
+
+pub async fn has_role(db: &D1Database, user_id: &Uuid, role: &str) -> Result<bool> {
+    let row: Option<RoleFlagRow> = prepare(db, &has_role_statement(user_id, role))?
+        .first(None)
+        .await?;
+    Ok(row.is_some_and(|row| row.has_role != 0))
 }
 
 pub async fn list_sessions(db: &D1Database, user_id: &Uuid, now: i64) -> Result<Vec<SessionRow>> {
@@ -792,6 +833,7 @@ mod tests {
     const SCHEMA: &[&str] = &[
         include_str!("../../../migrations/0002_auth.sql"),
         include_str!("../../../migrations/0004_device_auth.sql"),
+        include_str!("../../../migrations/0013_user_roles.sql"),
     ];
 
     async fn pool() -> SqlitePool {
@@ -975,6 +1017,46 @@ mod tests {
             count(&pool, "SELECT COUNT(*) AS n FROM identities").await,
             1
         );
+    }
+
+    #[tokio::test]
+    async fn lists_roles_and_checks_role_membership() {
+        let pool = pool().await;
+        let user = new_id();
+        let granter = new_id();
+        seed_user(&pool, &user, "A").await;
+        seed_user(&pool, &granter, "B").await;
+        for role in ["editor", "admin"] {
+            sqlx::query(
+                "INSERT INTO user_roles (user_id, role, granted_by, granted_at, reason)
+                 VALUES (?, ?, ?, 10, 'test')",
+            )
+            .bind(user.as_bytes().to_vec())
+            .bind(role)
+            .bind(granter.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let rows = exec(&pool, &list_roles_statement(&user)).await;
+        let roles: Vec<String> = rows
+            .into_iter()
+            .map(|row| serde_json::from_value::<RoleRow>(row).unwrap().role)
+            .collect();
+        assert_eq!(roles, ["admin", "editor"]);
+
+        let admin = bind(&has_role_statement(&user, "admin"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(admin.try_get::<i64, _>("has_role").unwrap(), 1);
+
+        let missing = bind(&has_role_statement(&user, "moderator"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(missing.try_get::<i64, _>("has_role").unwrap(), 0);
     }
 
     #[tokio::test]

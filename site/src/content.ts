@@ -181,6 +181,29 @@ export interface Dictionary {
     createRepo: string;
     createOrganization: string;
     viewPublicProfile: string;
+    openAdmin: string;
+  };
+  admin: {
+    meta: { title: string; description: string };
+    eyebrow: string;
+    heading: string;
+    lead: string;
+    loading: string;
+    forbiddenLabel: string;
+    forbiddenTitle: string;
+    forbiddenBody: string;
+    errorLabel: string;
+    errorTitle: string;
+    errorBody: string;
+    retry: string;
+    backHome: string;
+    backToAccount: string;
+    accountsTitle: string;
+    count: (count: number) => string;
+    empty: string;
+    memberSince: (date: string) => string;
+    rolesLabel: string;
+    noRoles: string;
   };
   newRepo: {
     meta: { title: string; description: string };

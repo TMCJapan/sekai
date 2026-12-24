@@ -70,6 +70,16 @@ export interface AuthSessionSummary {
 export interface AuthSessionResponse {
   user: AuthUser | null;
   identities: AuthIdentity[];
+  roles: string[];
+}
+
+/** One account with its roles as shown on the admin-only page. */
+export interface AdminUser {
+  id: string;
+  displayName: string;
+  avatarUrl: string | null;
+  createdAt: string;
+  roles: string[];
 }
 
 export interface AuthSessionsResponse {

@@ -16,6 +16,7 @@ const pages = [
   "home",
   "login",
   "account",
+  "admin",
   "new-repo",
   "new-organization",
   "device",
@@ -61,6 +62,8 @@ function pageMeta(
       return dict.auth.meta.login;
     case "account":
       return dict.auth.meta.account;
+    case "admin":
+      return dict.admin.meta;
     case "device":
       return dict.auth.meta.device;
     case "new-repo":
@@ -125,6 +128,7 @@ export function createI18n(): I18n {
     }
     return name === "login" ||
       name === "account" ||
+      name === "admin" ||
       name === "new-repo" ||
       name === "new-organization" ||
       name === "device" ||
