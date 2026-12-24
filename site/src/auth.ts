@@ -11,6 +11,7 @@ import type {
 export interface AuthStore {
   user: Ref<AuthUser | null>;
   identities: Ref<AuthIdentity[]>;
+  roles: Ref<string[]>;
   ready: Ref<boolean>;
   unavailable: Ref<boolean>;
   refresh: () => Promise<void>;
@@ -25,6 +26,7 @@ const authKey: InjectionKey<AuthStore> = Symbol("sekai-auth");
 export function createAuth(): AuthStore {
   const user = ref<AuthUser | null>(null);
   const identities = ref<AuthIdentity[]>([]);
+  const roles = ref<string[]>([]);
   const ready = ref(false);
   const unavailable = ref(false);
 
@@ -33,10 +35,12 @@ export function createAuth(): AuthStore {
       const data = await apiRequest<AuthSessionResponse>("/api/auth/session");
       user.value = data.user;
       identities.value = data.identities;
+      roles.value = data.roles;
       unavailable.value = false;
     } catch {
       user.value = null;
       identities.value = [];
+      roles.value = [];
       unavailable.value = true;
     } finally {
       ready.value = true;
@@ -47,6 +51,7 @@ export function createAuth(): AuthStore {
     await apiRequest<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
     user.value = null;
     identities.value = [];
+    roles.value = [];
   }
 
   async function loadSessions(): Promise<AuthSessionSummary[]> {
@@ -72,6 +77,7 @@ export function createAuth(): AuthStore {
   const store: AuthStore = {
     user,
     identities,
+    roles,
     ready,
     unavailable,
     refresh,

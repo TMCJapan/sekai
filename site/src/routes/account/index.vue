@@ -13,6 +13,7 @@ const { t, locale } = useI18n();
 const {
   user,
   identities,
+  roles,
   ready,
   unavailable,
   refresh,
@@ -65,6 +66,7 @@ const dateTimeFormat = computed(
 );
 
 const primaryIdentity = computed(() => identities.value[0] ?? null);
+const isAdmin = computed(() => roles.value.includes("admin"));
 
 const unlinkedProviders = computed(() =>
   AUTH_PROVIDERS.filter(
@@ -246,6 +248,14 @@ async function signOut(): Promise<void> {
               :to="{ name: 'user', params: { id: user.id } }"
             >
               {{ t.account.viewPublicProfile }}
+            </RouterLink>
+
+            <RouterLink
+              v-if="isAdmin"
+              class="btn btn--ghost auth-action"
+              to="/admin"
+            >
+              {{ t.account.openAdmin }}
             </RouterLink>
 
             <button
