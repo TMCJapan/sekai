@@ -274,7 +274,7 @@ export const copy: Dictionary = {
       },
       {
         title: "名前の文法",
-        body: "organization とリポジトリ名はそれぞれ 1〜255 バイトの英数字と . _ - で指定します。大文字と小文字は区別されます。",
+        body: "organization 名は 8〜255 バイト、リポジトリ名は 1〜255 バイトの英数字と . _ - で指定します。大文字と小文字は区別されます。",
       },
     ],
     formLabel: "create repository",
@@ -314,8 +314,8 @@ export const copy: Dictionary = {
       "リポジトリを作成するにはログインが必要です。ログインページに移動します。",
     errors: {
       required: "入力してください。",
-      invalidName:
-        "英数字と . _ - だけを使い、1〜255 バイトで入力してください。",
+      invalidName: "英数字と . _ - だけを使ってください。",
+      organizationTooShort: (min) => `${min} 文字以上で入力してください。`,
       tooLong: (max) => `${max} バイト以内で入力してください。`,
       descriptionTooLong: (max) =>
         `説明は ${max} バイト以内で入力してください。`,
@@ -352,7 +352,7 @@ export const copy: Dictionary = {
       },
       {
         title: "名前の文法",
-        body: "名前は 1〜255 バイトの英数字と . _ - で指定します。大文字と小文字は区別され、重複はできません。",
+        body: "名前は 8〜255 バイトの英数字と . _ - で指定します。大文字と小文字は区別され、重複はできません。",
       },
     ],
     formLabel: "create organization",
@@ -360,7 +360,7 @@ export const copy: Dictionary = {
     formBody:
       "リポジトリをまとめる名前を決めてください。この名前は各リポジトリのアドレスの一部になります。",
     name: "organization 名",
-    nameHint: "英数字と . _ - を使った 1〜255 バイト。",
+    nameHint: "英数字と . _ - を使った 8〜255 バイト。",
     submit: "organization を作成",
     submitting: "作成中…",
     createdTitle: "organization を作成しました",
@@ -374,8 +374,8 @@ export const copy: Dictionary = {
       "organization を作成するにはログインが必要です。ログインページに移動します。",
     errors: {
       required: "入力してください。",
-      invalidName:
-        "英数字と . _ - だけを使い、1〜255 バイトで入力してください。",
+      invalidName: "英数字と . _ - だけを使ってください。",
+      tooShort: (min) => `${min} 文字以上で入力してください。`,
       tooLong: (max) => `${max} バイト以内で入力してください。`,
       exists:
         "同じ名前の organization が既に存在します。別の名前を入力してください。",

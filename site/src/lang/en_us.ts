@@ -276,7 +276,7 @@ export const copy: Dictionary = {
       },
       {
         title: "Name grammar",
-        body: "Each part is 1-255 bytes of ASCII letters, digits, and . _ -. Names are case-sensitive.",
+        body: "Repository names are 1-255 bytes and organization names are 8-255 bytes of ASCII letters, digits, and . _ -. Names are case-sensitive.",
       },
     ],
     formLabel: "create repository",
@@ -316,8 +316,8 @@ export const copy: Dictionary = {
       "Sign in before creating a repository. Redirecting to the sign-in page.",
     errors: {
       required: "Enter a value.",
-      invalidName:
-        "Use only letters, digits, and . _ -, between 1 and 255 bytes.",
+      invalidName: "Use only letters, digits, and . _ -.",
+      organizationTooShort: (min) => `Use at least ${min} characters.`,
       tooLong: (max) => `Use at most ${max} bytes.`,
       descriptionTooLong: (max) =>
         `The description must be at most ${max} bytes.`,
@@ -352,7 +352,7 @@ export const copy: Dictionary = {
       },
       {
         title: "Name grammar",
-        body: "The name is 1-255 bytes of ASCII letters, digits, and . _ -. Names are case-sensitive and unique.",
+        body: "The name is 8-255 bytes of ASCII letters, digits, and . _ -. Names are case-sensitive and unique.",
       },
     ],
     formLabel: "create organization",
@@ -360,7 +360,7 @@ export const copy: Dictionary = {
     formBody:
       "Choose a name that groups your repositories. It becomes part of each repository address.",
     name: "Organization name",
-    nameHint: "1-255 bytes of letters, digits, and . _ -.",
+    nameHint: "8-255 bytes of letters, digits, and . _ -.",
     submit: "Create organization",
     submitting: "Creating…",
     createdTitle: "Organization created",
@@ -374,8 +374,8 @@ export const copy: Dictionary = {
       "Sign in before creating an organization. Redirecting to the sign-in page.",
     errors: {
       required: "Enter a value.",
-      invalidName:
-        "Use only letters, digits, and . _ -, between 1 and 255 bytes.",
+      invalidName: "Use only letters, digits, and . _ -.",
+      tooShort: (min) => `Use at least ${min} characters.`,
       tooLong: (max) => `Use at most ${max} bytes.`,
       exists:
         "An organization with this name already exists. Choose another name.",
