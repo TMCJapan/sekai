@@ -3,7 +3,7 @@ use clap::Parser as _;
 const H1: &str = "0101010101010101010101010101010101010101010101010101010101010101";
 const H2: &str = "0202020202020202020202020202020202020202020202020202020202020202";
 const H3: &str = "0303030303030303030303030303030303030303030303030303030303030303";
-use sekai_app::{Dimension, Rect, Ref, RemoteName, Revision};
+use sekai_app::{Dimension, Rect, Ref, RefName, RemoteName, Revision};
 use sekai_cli::{
     cli::{
         AuthCommand, BranchArgs, CacheCommand, Cli, Command, ConfigArgs, DiffArgs, InlineSelection,
@@ -1638,6 +1638,126 @@ fn parses_auth_login() {
             "{args:?} must be refused"
         );
     }
+}
+
+#[test]
+fn parses_clone() {
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "clone",
+        "https://example.com/sekai/v1/repos/foo/bar/",
+        "world",
+        "--branch",
+        "dev",
+        "--origin",
+        "upstream",
+        "--no-checkout",
+        "--no-tags",
+        "--jobs",
+        "4",
+        "--timing",
+        "--json",
+    ])
+    .expect("clone parses");
+    let Command::Clone(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    let (base, repo) = args.repository.resolve(args.remote.as_ref()).unwrap();
+    assert_eq!(
+        base.as_str().trim_end_matches('/'),
+        "https://example.com/sekai"
+    );
+    assert_eq!(repo.to_string(), "foo/bar");
+    assert_eq!(
+        args.directory.as_deref(),
+        Some(std::path::Path::new("world"))
+    );
+    assert_eq!(args.branch.as_ref().map(RefName::as_str), Some("dev"));
+    assert_eq!(args.origin.as_str(), "upstream");
+    assert!(args.no_checkout && args.no_tags && args.output.timing && args.output.json);
+    assert_eq!(args.jobs, 4);
+    assert_eq!(cli.command.name(), "clone");
+    assert!(cli.command.output_json());
+
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "clone",
+        "foo/bar",
+        "--remote",
+        "http://localhost:8787",
+    ])
+    .expect("bare repository address with --remote parses");
+    let Command::Clone(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert_eq!(args.repository.default_directory(), "bar");
+    assert!(args.directory.is_none());
+    assert_eq!(args.origin.as_str(), "origin");
+    assert!(!args.no_checkout && !args.quiet && !args.verbose);
+    let (base, repo) = args.repository.resolve(args.remote.as_ref()).unwrap();
+    assert_eq!(base.as_str(), "http://localhost:8787/");
+    assert_eq!(repo.to_string(), "foo/bar");
+
+    for args in [
+        vec!["sekai", "clone"],
+        vec!["sekai", "clone", "ftp://host/v1/repos/foo/bar"],
+        vec!["sekai", "clone", "https://host/foo/bar"],
+        vec!["sekai", "clone", "https://host/v1/repos/foo"],
+        vec!["sekai", "clone", "https://h/v1/repos/foo/bar", "w", "extra"],
+        vec![
+            "sekai",
+            "clone",
+            "https://h/v1/repos/foo/bar",
+            "-b",
+            "bad name",
+        ],
+        vec![
+            "sekai",
+            "clone",
+            "https://h/v1/repos/foo/bar",
+            "--quiet",
+            "--json",
+        ],
+        vec![
+            "sekai",
+            "clone",
+            "https://h/v1/repos/foo/bar",
+            "--quiet",
+            "--verbose",
+        ],
+        vec![
+            "sekai",
+            "clone",
+            "https://h/v1/repos/foo/bar",
+            "--progress",
+            "--json",
+        ],
+        vec![
+            "sekai",
+            "clone",
+            "https://h/v1/repos/foo/bar",
+            "--depth",
+            "1",
+        ],
+    ] {
+        assert!(
+            Cli::try_parse_from(&args).is_err(),
+            "{args:?} must be refused"
+        );
+    }
+
+    let cli = Cli::try_parse_from([
+        "sekai",
+        "clone",
+        "https://h/v1/repos/foo/bar",
+        "--remote",
+        "http://h",
+    ])
+    .expect("conflicting source spellings parse");
+    let Command::Clone(args) = &cli.command else {
+        panic!("unexpected command: {:?}", cli.command);
+    };
+    assert!(args.repository.resolve(args.remote.as_ref()).is_err());
 }
 
 #[test]

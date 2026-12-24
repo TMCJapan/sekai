@@ -32,6 +32,7 @@ carries the bare result only.
 | `repo` | record or repository array | n/a | no phases exist |
 | `remote` | record or remote array | n/a | no phases exist |
 | `fetch` | remote report or remote report array (`--all`) | n/a | no phases exist |
+| `clone` | clone report (+timings with `--timing`) | table + JSON block | `--no-checkout` skips the rebuild |
 
 Without `--timing`, `--json` emits the bare result. With `--timing`,
 the report that would be a bare array (`diff`) is promoted to an object
@@ -49,7 +50,7 @@ Every invocation prints exactly one JSON object to stdout:
 {"command": "<name>", "status": "error", "error": "<full context chain>"}
 ```
 
-`command` is one of `init`, `commit`, `status`, `checkout`, `restore`, `switch`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`, `remote`, `fetch`.
+`command` is one of `init`, `clone`, `commit`, `status`, `checkout`, `restore`, `switch`, `log`, `scope`, `cache`, `diff`, `branch`, `tag`, `worktree`, `config`, `auth`, `repo`, `remote`, `fetch`.
 The error string is the full anyhow context chain (outermost message
 first, then `Caused by:` lines), JSON-escaped.
 
@@ -127,6 +128,12 @@ See the `branch` payload below.
 Semantics change: `branch` lists an unborn branch only from the worktree
 whose HEAD names it. A linked worktree no longer lists the main
 worktree's unborn `main`. The payload shape is unchanged.
+
+Change: the `clone` command initializes a store, registers the remote
+(default `origin`), fetches its refs, activates the remote's active branch
+(or the one named with `--branch`), and checks out its tip (unless
+`--no-checkout`), mirroring `git clone`. `command` gains the value `clone`;
+see the `clone` payload below.
 
 Change: the `fetch` command downloads objects and updates remote-tracking
 refs (and selected tags) from a registered remote, leaving local branches
@@ -739,6 +746,48 @@ List (`remote list`) returns every stored remote in name order:
 [{"name": "Hub/main", "repo": "other/repo", "base_uri": "https://hub.example"},
  {"name": "origin", "repo": "foo/bar", "base_uri": "https://example.com"}]
 ```
+
+### `clone`
+
+`clone [OPTIONS] <REPOSITORY> [<DIRECTORY>]` clones a hosted repository
+into `DIRECTORY` (default: the repository name component). `<REPOSITORY>`
+is either a full repository URL
+(`http(s)://<base>/v1/repos/<organization>/<name>`) or a bare
+`organization/name` paired with `--remote <URL>`. The destination
+directory is the world root and holds the store at `.sekai` (an explicit
+non-default `--store` puts the store at that path instead). The result is
+one report:
+
+```jsonc
+{
+  "store": "world/.sekai",
+  "world": "world",
+  "remote": "origin",
+  "repo": "foo/bar",
+  "base_uri": "https://sekai.example",
+  "branch": "refs/heads/main",
+  "commit": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+  "checked_out": true,
+  "files_written": 2,
+  "files_deleted": 0,
+  "chunks_restored": 90,
+  "total_ms": 200,
+  "phases": {
+    "init_ms": 5,
+    "remote_ms": 1,
+    "fetch_ms": 120,
+    "checkout_ms": 70
+  }
+}
+```
+
+`branch` is the full refname of the activated local branch, or `null`
+for an empty remote; `commit` is its tip, or `null`. `checked_out` is
+`false` with `--no-checkout` or for an empty remote, and the rebuild
+counts are then zero. `--origin <name>` names the remote instead of
+`origin`; `--branch <name>` selects a branch other than the remote's
+active one; `--no-tags` skips tags; `--jobs` sizes the rebuild pool.
+Without `--timing`, the `total_ms`/`phases` block is omitted.
 
 ### `fetch`
 

@@ -11,13 +11,16 @@ use sekai_storage_local::config::ConfigKey;
 use sekai_util::{RepoAddress, RepoName};
 use std::path::{Path, PathBuf};
 
+/// Default store directory when `--store` is omitted.
+pub const DEFAULT_STORE: &str = ".sekai";
+
 /// Chunk-level deduplicated version control for Minecraft region files.
 #[derive(Debug, Parser)]
 #[command(name = "sekai", version, about)]
 pub struct Cli {
     /// Store directory (`init` creates it; every other command fails when
     /// it is missing). Defaults to `.sekai` when omitted.
-    #[arg(long, global = true, default_value = ".sekai")]
+    #[arg(long, global = true, default_value = DEFAULT_STORE)]
     pub store: String,
 
     /// Colorize human output. JSON output is never colorized.
@@ -37,6 +40,10 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Clone a hosted repository into a new directory: initialize a store,
+    /// register `origin`, fetch the remote's refs, activate the remote's
+    /// active branch, and rebuild the world from its tip (like `git clone`).
+    Clone(CloneArgs),
     /// Record the current world state as a new commit.
     Commit {
         /// World directory (the one containing `region/`, `DIM-1/`, or `dimensions/`).
@@ -197,6 +204,7 @@ impl Command {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Init { .. } => "init",
+            Self::Clone(_) => "clone",
             Self::Commit { .. } => "commit",
             Self::Status { .. } => "status",
             Self::Checkout { .. } => "checkout",
@@ -226,6 +234,7 @@ impl Command {
             | Self::Checkout { output, .. }
             | Self::Switch { output, .. } => output.json,
             Self::Init { json } | Self::Log { json, .. } => *json,
+            Self::Clone(args) => args.output.json,
             Self::Scope { action } => action.output_json(),
             Self::Cache { action } => action.output_json(),
             Self::Diff(args) => args.output.json,
@@ -757,6 +766,150 @@ impl RemoteCommand {
             Self::Add { json, .. } | Self::List { json } => *json,
         }
     }
+}
+
+/// A repository named by `clone`: either a full repository URL
+/// (`<base>/v1/repos/<organization>/<name>`) or a bare address paired with
+/// `--remote <base>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloneRepository {
+    /// Full repository URL, split into the server base and repository
+    /// address at parse time.
+    Url {
+        /// Server base URI, without the `/v1/repos/...` suffix.
+        base: Url,
+        /// Repository address on that server.
+        repo: RepoAddress,
+    },
+    /// Bare `organization/name`, requiring `--remote <URL>`.
+    Address(RepoAddress),
+}
+
+impl CloneRepository {
+    /// Resolve to the server base URL and repository address, refusing a
+    /// full URL combined with `--remote`.
+    pub fn resolve(&self, remote: Option<&Url>) -> Result<(Url, RepoAddress), String> {
+        match self {
+            Self::Url { base, repo } => {
+                if remote.is_some() {
+                    return Err(String::from(
+                        "pass either a full repository URL or --remote <URL>, not both",
+                    ));
+                }
+                Ok((base.clone(), repo.clone()))
+            }
+            Self::Address(repo) => {
+                let base = remote.ok_or_else(|| {
+                    String::from(
+                        "a bare organization/name needs --remote <URL>; pass the full repository URL instead",
+                    )
+                })?;
+                Ok((base.clone(), repo.clone()))
+            }
+        }
+    }
+
+    /// Directory name used when the optional destination is omitted: the
+    /// repository name component, as in Git.
+    pub fn default_directory(&self) -> &str {
+        let repo = match self {
+            Self::Url { repo, .. } | Self::Address(repo) => repo,
+        };
+        repo.name().as_str()
+    }
+}
+
+impl std::str::FromStr for CloneRepository {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        const MARKER: &str = "/v1/repos/";
+        let Ok(url) = Url::parse(raw) else {
+            let repo = RepoAddress::parse(raw)
+                .map_err(|err| format!("invalid repository URL {raw:?}: {err}"))?;
+            return Ok(Self::Address(repo));
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(format!("repository URL {raw:?} must be http or https"));
+        }
+        let (base_path, repo) = {
+            let path = url.path().trim_end_matches('/');
+            let marker_at = path.rfind(MARKER).ok_or_else(|| {
+                format!(
+                    "repository URL {raw:?} must have the form <base>/v1/repos/<organization>/<name>"
+                )
+            })?;
+            let rest = &path[marker_at + MARKER.len()..];
+            let repo = RepoAddress::parse(rest)
+                .map_err(|err| format!("invalid repository address {rest:?} in {raw:?}: {err}"))?;
+            (path[..marker_at].to_owned(), repo)
+        };
+        let mut base = url;
+        if base_path.is_empty() {
+            base.set_path("/");
+        } else {
+            base.set_path(&base_path);
+        }
+        base.set_query(None);
+        base.set_fragment(None);
+        Ok(Self::Url { base, repo })
+    }
+}
+
+/// `clone` arguments, mirroring `git clone [<options>] <repository>
+/// [<directory>]`.
+///
+/// A repository is named by its sekai URL
+/// (`<base>/v1/repos/<organization>/<name>`), or by a bare
+/// `organization/name` with `--remote <base>`. Git's transport, shallow,
+/// partial, and submodule options have no counterpart here.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent Git switches; clap enforces the conflicts"
+)]
+#[derive(Debug, clap::Args)]
+pub struct CloneArgs {
+    /// Repository to clone: a sekai repository URL
+    /// (`http(s)://<base>/v1/repos/<organization>/<name>`), or a bare
+    /// `organization/name` when `--remote` names the server base.
+    #[arg(value_name = "REPOSITORY")]
+    pub repository: CloneRepository,
+    /// Directory to clone into. Defaults to the repository name.
+    #[arg(value_name = "DIRECTORY")]
+    pub directory: Option<PathBuf>,
+    /// Server base URL for a bare `organization/name` repository.
+    #[arg(long, value_name = "URL", value_parser = parse_remote_url)]
+    pub remote: Option<Url>,
+    /// Branch to check out instead of the remote's active branch.
+    #[arg(short = 'b', long, value_name = "BRANCH", value_parser = RefName::parse)]
+    pub branch: Option<RefName>,
+    /// Name to register the remote under instead of `origin`.
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "NAME",
+        default_value = "origin",
+        value_parser = RemoteName::parse
+    )]
+    pub origin: RemoteName,
+    /// Prepare the store and refs without rebuilding the world.
+    #[arg(short = 'n', long)]
+    pub no_checkout: bool,
+    /// Skip fetching tags.
+    #[arg(long)]
+    pub no_tags: bool,
+    /// Suppress human output.
+    #[arg(short = 'q', long, conflicts_with_all = ["verbose", "json"])]
+    pub quiet: bool,
+    /// Show every fetched ref, including ones already up to date.
+    #[arg(short = 'v', long)]
+    pub verbose: bool,
+    /// Rebuild worker count. `0` means one per CPU.
+    #[arg(short = 'j', long, default_value = "0")]
+    pub jobs: usize,
+    /// Human or JSON rendering plus optional phase timings.
+    #[command(flatten)]
+    pub output: TimingArgs,
 }
 
 /// `fetch` arguments, mirroring
