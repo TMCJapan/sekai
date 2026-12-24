@@ -11,9 +11,11 @@ import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
 import { listOrganizations } from "../../organizations";
 import {
+  ORGANIZATION_NAME_MIN_CHARS,
   REPO_DESCRIPTION_MAX_BYTES,
   REPO_NAME_MAX_BYTES,
   createRepository,
+  organizationNameIssue,
   repoNameIssue,
   utf8Length,
 } from "../../repos";
@@ -89,6 +91,24 @@ watch(
   { immediate: true },
 );
 
+function organizationMessage(value: string): string | null {
+  switch (organizationNameIssue(value)) {
+    case "empty":
+      return t.value.newRepo.errors.required;
+    case "too-short":
+      return t.value.newRepo.errors.organizationTooShort(
+        ORGANIZATION_NAME_MIN_CHARS,
+      );
+    case "too-long":
+      return t.value.newRepo.errors.tooLong(REPO_NAME_MAX_BYTES);
+    case "invalid":
+    case "traversal":
+      return t.value.newRepo.errors.invalidName;
+    default:
+      return null;
+  }
+}
+
 function nameMessage(value: string): string | null {
   switch (repoNameIssue(value)) {
     case "empty":
@@ -142,7 +162,7 @@ async function submit(): Promise<void> {
   const desc = description.value;
 
   fieldErrors.value = {
-    organization: nameMessage(org),
+    organization: organizationMessage(org),
     name: nameMessage(repo),
     description:
       descriptionBytes.value > REPO_DESCRIPTION_MAX_BYTES

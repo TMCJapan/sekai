@@ -6,7 +6,11 @@ import { ApiError } from "../../api";
 import { useAuth } from "../../auth";
 import { useI18n } from "../../i18n";
 import { createOrganization } from "../../organizations";
-import { REPO_NAME_MAX_BYTES, repoNameIssue } from "../../repos";
+import {
+  ORGANIZATION_NAME_MIN_CHARS,
+  REPO_NAME_MAX_BYTES,
+  organizationNameIssue,
+} from "../../repos";
 
 const { t } = useI18n();
 const { user, ready } = useAuth();
@@ -32,9 +36,11 @@ watch(
 );
 
 function nameMessage(value: string): string | null {
-  switch (repoNameIssue(value)) {
+  switch (organizationNameIssue(value)) {
     case "empty":
       return t.value.newOrg.errors.required;
+    case "too-short":
+      return t.value.newOrg.errors.tooShort(ORGANIZATION_NAME_MIN_CHARS);
     case "too-long":
       return t.value.newOrg.errors.tooLong(REPO_NAME_MAX_BYTES);
     case "invalid":

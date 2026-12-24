@@ -221,6 +221,7 @@ export interface Dictionary {
     errors: {
       required: string;
       invalidName: string;
+      organizationTooShort: (min: number) => string;
       tooLong: (max: number) => string;
       descriptionTooLong: (max: number) => string;
       invalidDescription: string;
@@ -255,6 +256,7 @@ export interface Dictionary {
     errors: {
       required: string;
       invalidName: string;
+      tooShort: (min: number) => string;
       tooLong: (max: number) => string;
       exists: string;
       invalidRequest: string;

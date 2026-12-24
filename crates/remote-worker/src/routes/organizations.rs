@@ -216,6 +216,30 @@ RETURNING user_id AS id";
 /// Longest accepted member search query, in bytes.
 const MAX_SEARCH_BYTES: usize = 64;
 
+/// Shortest accepted organization name, in characters. Kept in the API
+/// rather than a SQL CHECK so the rule (and any future reserved names) can
+/// change without a migration.
+const MIN_ORGANIZATION_NAME_CHARS: usize = 8;
+
+/// Validate an organization name against the shared name grammar and the
+/// organization-only minimum length.
+pub(super) fn validate_organization_name(raw: &str) -> std::result::Result<RepoName, ApiError> {
+    let name = RepoName::parse(raw).map_err(|err| ApiError {
+        code: "invalid_name",
+        message: format!("invalid organization: {err}"),
+    })?;
+    if name.as_str().chars().count() < MIN_ORGANIZATION_NAME_CHARS {
+        return Err(ApiError {
+            code: "invalid_name",
+            message: format!(
+                "invalid organization: organization name must be at least \
+                 {MIN_ORGANIZATION_NAME_CHARS} characters"
+            ),
+        });
+    }
+    Ok(name)
+}
+
 /// `POST /v1/organizations` request body.
 #[derive(Deserialize)]
 struct CreateOrganization {
@@ -1164,15 +1188,9 @@ pub async fn create(mut request: Request, ctx: RouteContext<AllowedOrigin>) -> R
             .respond(400);
         }
     };
-    let name = match RepoName::parse(&body.name) {
+    let name = match validate_organization_name(&body.name) {
         Ok(name) => name,
-        Err(err) => {
-            return ApiError {
-                code: "invalid_name",
-                message: format!("invalid organization: {err}"),
-            }
-            .respond(422);
-        }
+        Err(err) => return err.respond(422),
     };
     console_log!(
         "POST /v1/organizations: user={} organization={:?}",
@@ -1340,6 +1358,32 @@ mod tests {
         let body: CreateOrganization = serde_json::from_str(r#"{"name":"my-org"}"#).unwrap();
         assert_eq!(body.name, "my-org");
         assert!(serde_json::from_str::<CreateOrganization>("{}").is_err());
+    }
+
+    #[test]
+    fn validates_organization_name_length() {
+        assert_eq!(
+            validate_organization_name("abcdefgh").unwrap().as_str(),
+            "abcdefgh"
+        );
+        for short in ["a", "my-org", "abcdefg", "1234567"] {
+            let err = validate_organization_name(short).unwrap_err();
+            assert_eq!(err.code, "invalid_name");
+            assert_eq!(
+                err.message,
+                "invalid organization: organization name must be at least 8 characters"
+            );
+        }
+        let err = validate_organization_name("").unwrap_err();
+        assert_eq!(
+            err.message,
+            "invalid organization: repository name is empty"
+        );
+        let err = validate_organization_name("ab cd").unwrap_err();
+        assert_eq!(
+            err.message,
+            "invalid organization: repository name holds invalid character: ' '"
+        );
     }
 
     #[test]

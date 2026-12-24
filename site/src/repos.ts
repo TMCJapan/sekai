@@ -11,6 +11,9 @@ import type {
 /** Address components share the name grammar from `sekai_util::RepoName`. */
 export const REPO_NAME_MAX_BYTES = 255;
 
+/** The worker's minimum organization name length, in characters. */
+export const ORGANIZATION_NAME_MIN_CHARS = 8;
+
 /** The worker's cap on a repository description, in UTF-8 bytes. */
 export const REPO_DESCRIPTION_MAX_BYTES = 1024;
 
@@ -18,6 +21,7 @@ const REPO_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const encoder = new TextEncoder();
 
 export type RepoNameIssue = "empty" | "too-long" | "invalid" | "traversal";
+export type OrganizationNameIssue = RepoNameIssue | "too-short";
 
 /**
  * Mirror the server-side grammar so the form can report problems without a
@@ -35,6 +39,20 @@ export function repoNameIssue(value: string): RepoNameIssue | null {
   }
   if (value === "." || value === "..") {
     return "traversal";
+  }
+  return null;
+}
+
+/** Organization names add the worker-only minimum length to the grammar. */
+export function organizationNameIssue(
+  value: string,
+): OrganizationNameIssue | null {
+  const issue = repoNameIssue(value);
+  if (issue) {
+    return issue;
+  }
+  if (value.length < ORGANIZATION_NAME_MIN_CHARS) {
+    return "too-short";
   }
   return null;
 }

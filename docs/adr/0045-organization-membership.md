@@ -56,9 +56,12 @@ applied the older `0001` must be recreated.
 
 - `GET /v1/organizations` lists only the organizations the session user
   belongs to, in name order.
-- `POST /v1/organizations` validates the shared name grammar, inserts the
+- `POST /v1/organizations` validates the shared name grammar plus an
+  organization-only minimum length of 8 characters, inserts the
   organization and the creator's membership in one D1 batch, and reports
-  `409 organization_exists` for a name already taken by someone else.
+  `409 organization_exists` for a name already taken by someone else. The
+  minimum is enforced by the API function rather than a SQL CHECK so it
+  can change without a migration.
 - `POST /v1/repos` now requires a session, resolves the organization name
   to its id, and refuses a user who is not a member (`403
   not_organization_member`) or an unknown organization (`404

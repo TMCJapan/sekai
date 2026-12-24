@@ -26,6 +26,7 @@ use worker::{
 
 use super::DB_BINDING;
 use super::auth;
+use super::organizations::validate_organization_name;
 use super::viewer_json;
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
@@ -657,15 +658,13 @@ fn storage_failure() -> ApiError {
 }
 
 /// Check both address components before any state is touched. The CLI
-/// validates the same grammar at parse time (`sekai_util::RepoName`).
+/// validates the shared grammar at parse time (`sekai_util::RepoName`); the
+/// API additionally enforces the organization minimum length.
 fn validate_names(
     organization: &str,
     name: &str,
 ) -> std::result::Result<(RepoName, RepoName), ApiError> {
-    let organization = RepoName::parse(organization).map_err(|err| ApiError {
-        code: "invalid_name",
-        message: format!("invalid organization: {err}"),
-    })?;
+    let organization = validate_organization_name(organization)?;
     let name = RepoName::parse(name).map_err(|err| ApiError {
         code: "invalid_name",
         message: format!("invalid repository name: {err}"),
@@ -843,8 +842,8 @@ mod tests {
 
     #[test]
     fn validates_both_address_components() {
-        let (organization, name) = validate_names("my-org", "my-project").unwrap();
-        assert_eq!(organization.as_str(), "my-org");
+        let (organization, name) = validate_names("my-orgxx", "my-project").unwrap();
+        assert_eq!(organization.as_str(), "my-orgxx");
         assert_eq!(name.as_str(), "my-project");
 
         let err = validate_names("", "my-project").unwrap_err();
@@ -854,14 +853,21 @@ mod tests {
             "invalid organization: repository name is empty"
         );
 
-        let err = validate_names("my-org", "a/b").unwrap_err();
+        let err = validate_names("short", "my-project").unwrap_err();
+        assert_eq!(err.code, "invalid_name");
+        assert_eq!(
+            err.message,
+            "invalid organization: organization name must be at least 8 characters"
+        );
+
+        let err = validate_names("my-orgxx", "a/b").unwrap_err();
         assert_eq!(err.code, "invalid_name");
         assert_eq!(
             err.message,
             "invalid repository name: repository name holds invalid character: '/'"
         );
 
-        let err = validate_names("my-org", "..").unwrap_err();
+        let err = validate_names("my-orgxx", "..").unwrap_err();
         assert_eq!(err.code, "invalid_name");
     }
 

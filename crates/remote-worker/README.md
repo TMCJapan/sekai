@@ -21,6 +21,9 @@ organization owns a namespace and records its members:
 `POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
 `GET /v1/organizations` lists only the organizations that user belongs to.
+Organization names follow the shared name grammar and must be at least 8
+characters; the API enforces the minimum (not a SQL CHECK) so the rule can
+change without a migration.
 The public organization page reads `GET /v1/organizations/:name` for
 existence, its versioned `avatarUrl`, follower count, and the viewer's follow
 state, and `GET /v1/organizations/:name/members` for member profiles; the
