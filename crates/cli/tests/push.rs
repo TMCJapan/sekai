@@ -161,16 +161,16 @@ fn pushes_active_branch_closure_and_updates_remote_tracking() {
     let tip = commit(&store, &world);
 
     let (url, server) = mock_remote(vec![
-        (String::from(r#"{"protocol":1,"refs":[]}"#), b"{}".to_vec()),
+        (String::from(r#"{"protocol":2,"refs":[]}"#), b"{}".to_vec()),
         (
             format!(
-                r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{tip}","active":true}}]}}"#
+                r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{tip}","active":true}}]}}"#
             ),
             b"{}".to_vec(),
         ),
         (
             format!(
-                r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{tip}","active":true}}]}}"#
+                r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{tip}","active":true}}]}}"#
             ),
             b"{}".to_vec(),
         ),
@@ -256,10 +256,10 @@ fn dry_run_and_force_plan_without_writing_until_acceptance() {
 
     stdout(&sekai(&store, &["branch", "old", &first]));
     let refs_first = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{first}","active":true}}]}}"#
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{first}","active":true}}]}}"#
     );
     let refs_second = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{second}","active":true}}]}}"#
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{second}","active":true}}]}}"#
     );
     let (url, server) = mock_remote(vec![
         (refs_first, b"{}".to_vec()),
@@ -317,7 +317,7 @@ fn deletes_a_non_active_remote_ref() {
     let tip = commit(&store, &world);
 
     let refs = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{tip}","active":true}},{{"name":"refs/remotes/origin/old","commit":"{tip}"}},{{"name":"refs/heads/old","commit":"{tip}"}}]}}"#
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{tip}","active":true}},{{"name":"refs/remotes/origin/old","commit":"{tip}"}},{{"name":"refs/heads/old","commit":"{tip}"}}]}}"#
     );
     let (url, server) = mock_remote(vec![
         (refs, b"{}".to_vec()),
@@ -361,10 +361,10 @@ fn sends_only_objects_not_covered_by_remote_tracking_refs() {
     let world = make_world(root.path());
     let first = commit(&store, &world);
     let refs_first = format!(
-        r#"{{"protocol":1,"refs":[{{"name":"refs/heads/main","commit":"{first}","active":true}}]}}"#
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{first}","active":true}}]}}"#
     );
     let (url, server) = mock_remote(vec![
-        (String::from(r#"{"protocol":1,"refs":[]}"#), b"{}".to_vec()),
+        (String::from(r#"{"protocol":2,"refs":[]}"#), b"{}".to_vec()),
         (String::from(r#"{"refs":[]}"#), b"{}".to_vec()),
         (refs_first, b"{}".to_vec()),
         (String::from(r#"{"refs":[]}"#), b"{}".to_vec()),
@@ -400,7 +400,7 @@ fn pushes_local_tags_with_tags_flag() {
     stdout(&sekai(&store, &["tag", "v1"]));
 
     let (url, server) = mock_remote(vec![
-        (String::from(r#"{"protocol":1,"refs":[]}"#), b"{}".to_vec()),
+        (String::from(r#"{"protocol":2,"refs":[]}"#), b"{}".to_vec()),
         (String::from(r#"{"refs":[]}"#), b"{}".to_vec()),
     ]);
     add_origin(&store, &url);
