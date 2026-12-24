@@ -86,11 +86,7 @@ watch(
 <template>
   <section class="admin-page">
     <div class="wrap">
-      <div
-        v-if="state === 'loading'"
-        class="admin-state"
-        role="status"
-      >
+      <div v-if="state === 'loading'" class="admin-state" role="status">
         <p class="auth-loading">{{ t.admin.loading }}</p>
       </div>
 
@@ -173,10 +169,7 @@ watch(
                 </p>
               </div>
 
-              <div
-                class="admin-roles"
-                :aria-label="t.admin.rolesLabel"
-              >
+              <div class="admin-roles" :aria-label="t.admin.rolesLabel">
                 <span
                   v-for="role in account.roles"
                   :key="role"
