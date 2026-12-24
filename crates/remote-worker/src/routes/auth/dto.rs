@@ -88,6 +88,7 @@ impl SessionSummary {
 pub struct SessionResponse {
     pub user: Option<User>,
     pub identities: Vec<Identity>,
+    pub roles: Vec<String>,
 }
 
 /// `GET /api/auth/sessions`.

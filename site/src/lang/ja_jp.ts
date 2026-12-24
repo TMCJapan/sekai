@@ -253,6 +253,33 @@ export const copy: Dictionary = {
     createRepo: "リポジトリを作成",
     createOrganization: "organization を作成",
     viewPublicProfile: "公開プロフィールを見る",
+    openAdmin: "管理ページを開く",
+  },
+  admin: {
+    meta: {
+      title: "管理 — sekai",
+      description: "sekai のアカウントとロールの割り当てを確認します。",
+    },
+    eyebrow: "admin",
+    heading: "管理",
+    lead: "アカウントと付与されているロールを確認します。",
+    loading: "アカウントを読み込み中…",
+    forbiddenLabel: "403 / admin",
+    forbiddenTitle: "管理者のみ",
+    forbiddenBody: "このページを表示するには admin ロールが必要です。",
+    errorLabel: "admin",
+    errorTitle: "管理ページを読み込めませんでした",
+    errorBody:
+      "アカウント一覧を取得できませんでした。時間をおいて、もう一度お試しください。",
+    retry: "再読み込み",
+    backHome: "ホームに戻る",
+    backToAccount: "アカウントに戻る",
+    accountsTitle: "アカウント",
+    count: (count) => `${count.toLocaleString("en-US")} アカウント`,
+    empty: "アカウントはまだありません。",
+    memberSince: (date) => `${date} から利用`,
+    rolesLabel: "ロール",
+    noRoles: "ロールなし",
   },
   newRepo: {
     meta: {

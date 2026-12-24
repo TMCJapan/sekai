@@ -110,6 +110,7 @@ anonymous:
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
 | GET    | `/v1/repos/:organization/:name/info/refs` | Advertise the repository's refs (sync entry point) |
 | POST   | `/v1/repos/:organization/:name/fetch` | Stream the wanted object closure minus what the client has |
+| GET    | `/v1/admin/users`     | Every account and its roles (admin only)            |
 | GET    | `/v1/users/:id`       | Public profile, follow counts, viewer state, organizations, and starred repositories |
 | GET    | `/v1/users/:id/following` | Public accounts the user follows              |
 | GET    | `/v1/users/:id/following/organizations` | Public organizations the user follows |
@@ -429,8 +430,11 @@ One-time setup:
   follow, star, and organization aggregate counts (ADR-0055),
   `0010_organization_avatars.sql` adds avatar image BLOBs (ADR-0056),
   `0011_organization_follows.sql` adds directed account-to-organization
-  follows plus their metadata columns (ADR-0057), and `0012_objects.sql`
-  adds the history-scoped dim/region snapshot-tree and blob tables. A
+  follows plus their metadata columns (ADR-0057), `0012_objects.sql`
+  adds the history-scoped dim/region snapshot-tree and blob tables, and
+  `0013_user_roles.sql` adds account roles (`user_roles`). The admin page
+  at `/admin` reads `GET /v1/admin/users` and is available only to accounts
+  whose `user_roles` row has `role = 'admin'` (ADR-0058). A
   repository is born into a `histories` namespace; a fork shares
   its source's history so the network stores each commit once, while
   unrelated repositories stay isolated (ADR-0050). The schema is
@@ -443,9 +447,10 @@ One-time setup:
   `src/routes/auth/store.rs` tests, covering the sign-in batch, the
   owner-guarded link, single-use/provider-bound flow consumption,
   pending-flow caps, device-flow approval and single-use token consumption,
-  and cleanup. The organization/repository/user SQL has its own SQLite
-  tests in `src/routes/organizations.rs`, `src/routes/repos.rs`, and
-  `src/routes/users.rs`, the metadata backfill/triggers are tested in
+  role reads, and cleanup. The organization/repository/user/admin SQL has its
+  own SQLite tests in `src/routes/organizations.rs`, `src/routes/repos.rs`,
+  `src/routes/users.rs`, and `src/routes/admin.rs`, the metadata
+  backfill/triggers are tested in
   `src/routes/metadata.rs`, and the commit-graph schema (shared histories,
   fork isolation, and the cascade rules) is tested in
   `src/routes/commits.rs`. The D1 JS bridge

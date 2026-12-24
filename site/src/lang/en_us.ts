@@ -255,6 +255,34 @@ export const copy: Dictionary = {
     createRepo: "Create repository",
     createOrganization: "Create organization",
     viewPublicProfile: "View public profile",
+    openAdmin: "Open admin",
+  },
+  admin: {
+    meta: {
+      title: "Administration — sekai",
+      description: "Review sekai accounts and their role assignments.",
+    },
+    eyebrow: "admin",
+    heading: "Administration",
+    lead: "Review accounts and the roles granted to them.",
+    loading: "Loading accounts…",
+    forbiddenLabel: "403 / admin",
+    forbiddenTitle: "Administrators only",
+    forbiddenBody: "You need the admin role to view this page.",
+    errorLabel: "admin",
+    errorTitle: "Could not load the admin page",
+    errorBody:
+      "The server did not return the account list. Please try again later.",
+    retry: "Try again",
+    backHome: "Back to home",
+    backToAccount: "Back to account",
+    accountsTitle: "Accounts",
+    count: (count) =>
+      `${count.toLocaleString("en-US")} ${count === 1 ? "account" : "accounts"}`,
+    empty: "No accounts yet.",
+    memberSince: (date) => `Member since ${date}`,
+    rolesLabel: "Roles",
+    noRoles: "No roles",
   },
   newRepo: {
     meta: {

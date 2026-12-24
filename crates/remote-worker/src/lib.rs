@@ -5,8 +5,9 @@
 //! is no tokio and no filesystem - repository records live in the D1
 //! registry bound as `DB` (ADR-0044). `GET /health`, `/v1/organizations`,
 //! its public detail, avatar and member listings, `GET /v1/repos`, repository
-//! create/detail, one-star-per-user toggles, public user profiles, and the
-//! read side of the sync protocol (`info/refs` and `fetch`) exist so far;
+//! create/detail, one-star-per-user toggles, public user profiles, the
+//! admin-only account listing, and the read side of the sync protocol
+//! (`info/refs` and `fetch`) exist so far;
 //! organizations group users and own the repository namespace, so creation
 //! and listing share the registry, keyed by immutable UUID v7 ids so rename
 //! and transfer can move the address (ADR-0042, ADR-0043, ADR-0045,

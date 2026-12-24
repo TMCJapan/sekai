@@ -55,6 +55,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0012_objects.sql",
         include_str!("../../migrations/0012_objects.sql"),
     ),
+    (
+        "0013_user_roles.sql",
+        include_str!("../../migrations/0013_user_roles.sql"),
+    ),
 ];
 
 const ENTITY_METADATA_MIGRATION: &str = "0009_entity_metadata.sql";

@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from "vue-router";
 import HomePage from "./routes/home/index.vue";
 import LoginPage from "./routes/login/index.vue";
 import AccountPage from "./routes/account/index.vue";
+import AdminPage from "./routes/admin/index.vue";
 import NewRepoPage from "./routes/new/index.vue";
 import NewOrganizationPage from "./routes/new-organization/index.vue";
 import DevicePage from "./routes/device/index.vue";
@@ -26,6 +27,7 @@ export const router = createRouter({
     { path: "/", name: "home", component: HomePage },
     { path: "/login", name: "login", component: LoginPage },
     { path: "/account", name: "account", component: AccountPage },
+    { path: "/admin", name: "admin", component: AdminPage },
     { path: "/new", name: "new-repo", component: NewRepoPage },
     {
       path: "/organizations/new",
