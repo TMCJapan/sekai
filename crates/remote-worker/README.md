@@ -67,9 +67,13 @@ a commit ID, a 4-63 digit hex string is an abbreviated commit ID (a matching
 ref shadows it, otherwise it must name one commit or return
 `409 ambiguous_commit`), refs may be short (`main`, `v1`) or qualified
 (`heads/main`, `tags/v1`, `refs/heads/main`), and one `~<n>` step follows
-first parents. A name matching both a branch and a tag is `409 ambiguous_ref`
-instead of a silent branch-or-tag choice; an unknown ref or commit is `404`,
-and malformed revision syntax is `422`.
+first parents. Served commits (including abbreviated matches) are gated on
+reachability from the repository's own refs (ADR-0050), so another fork's
+unreachable commits are not exposed through the shared history. A name
+matching both a branch and a tag is `409 ambiguous_ref` instead of a silent
+branch-or-tag choice; an unknown or unreachable ref/commit is `404`, an
+out-of-range `limit` is `422 invalid_limit`, and malformed revision syntax
+is `422`.
 `GET /v1/users/:id` answers the account's display name, avatar, join date,
 follower/following counts, followed-organization count, the viewer's follow
 state, organization memberships, and starred repositories in one response

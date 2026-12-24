@@ -87,7 +87,7 @@ export const router = createRouter({
       component: RepositoryStargazersPage,
     },
     {
-      path: "/:org/:repo/commits/:revision(.*)",
+      path: "/:org/:repo/commits/:revision(.+)",
       name: "repository-commits",
       component: RepositoryCommitsPage,
     },

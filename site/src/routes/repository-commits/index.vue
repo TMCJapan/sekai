@@ -12,13 +12,16 @@ import {
   shortCommit,
   type ResolvedRevision,
 } from "../../revisions";
+import { routeParam } from "../../route-params";
 
 type PageState =
   | "loading"
   | "ready"
   | "not-found"
+  | "repository-not-found"
   | "invalid"
   | "ambiguous"
+  | "ambiguous-commit"
   | "error";
 
 const COMMIT_PAGE_LIMIT = 500;
@@ -26,13 +29,9 @@ const COMMIT_PAGE_LIMIT = 500;
 const { t, locale } = useI18n();
 const route = useRoute();
 
-function param(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-const requestedOrganization = computed(() => param(route.params.org));
-const requestedName = computed(() => param(route.params.repo));
-const requestedRevision = computed(() => param(route.params.revision));
+const requestedOrganization = computed(() => routeParam(route.params.org));
+const requestedName = computed(() => routeParam(route.params.repo));
+const requestedRevision = computed(() => routeParam(route.params.revision));
 
 const organization = ref("");
 const name = ref("");
@@ -43,6 +42,8 @@ const ambiguousRefs = ref<RepositoryRef[]>([]);
 const state = ref<PageState>("loading");
 
 let generation = 0;
+
+const capped = computed(() => commits.value.length >= COMMIT_PAGE_LIMIT);
 
 const dateFormat = computed(
   () =>
@@ -66,11 +67,13 @@ const revisionKind = computed(() =>
 );
 
 function commitDate(millis: number): string {
-  return dateFormat.value.format(new Date(millis));
+  const date = new Date(millis);
+  return Number.isNaN(date.getTime()) ? "—" : dateFormat.value.format(date);
 }
 
-function commitIso(millis: number): string {
-  return new Date(millis).toISOString();
+function commitIso(millis: number): string | undefined {
+  const date = new Date(millis);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
 function refLabel(record: RepositoryRef): string {
@@ -99,8 +102,12 @@ async function load(): Promise<void> {
   commits.value = [];
   ambiguousRefs.value = [];
 
-  if (!requestedOrg || !requestedRepo || !requested) {
-    state.value = "not-found";
+  if (!requestedOrg || !requestedRepo) {
+    state.value = "repository-not-found";
+    return;
+  }
+  if (!requested) {
+    state.value = "invalid";
     return;
   }
 
@@ -127,6 +134,31 @@ async function load(): Promise<void> {
       state.value = "ambiguous";
       return;
     }
+    if (resolution.status === "prefix") {
+      const history = await listRepositoryCommits(
+        requestedOrg,
+        requestedRepo,
+        resolution.raw,
+        COMMIT_PAGE_LIMIT,
+      );
+      if (current !== generation) {
+        return;
+      }
+      const target = history[0];
+      if (!target) {
+        state.value = "not-found";
+        return;
+      }
+      revision.value = {
+        raw: resolution.raw,
+        commit: target.id.toLowerCase(),
+        ref: null,
+        kind: "commit",
+      };
+      commits.value = history;
+      state.value = "ready";
+      return;
+    }
 
     revision.value = resolution.revision;
     const history = await listRepositoryCommits(
@@ -144,8 +176,21 @@ async function load(): Promise<void> {
     if (current !== generation) {
       return;
     }
-    state.value =
-      error instanceof ApiError && error.status === 404 ? "not-found" : "error";
+    if (error instanceof ApiError) {
+      if (error.code === "repository_not_found") {
+        state.value = "repository-not-found";
+        return;
+      }
+      if (error.code === "ambiguous_commit") {
+        state.value = "ambiguous-commit";
+        return;
+      }
+      if (error.status === 404) {
+        state.value = "not-found";
+        return;
+      }
+    }
+    state.value = "error";
   }
 }
 
@@ -165,6 +210,22 @@ watch(
         <p class="auth-loading">{{ t.repositoryCommits.loading }}</p>
       </div>
 
+      <div
+        v-else-if="state === 'repository-not-found'"
+        class="commits-state auth-card"
+      >
+        <p class="auth-card-label">{{ t.repositoryCommits.notFoundLabel }}</p>
+        <h1 class="auth-card-title">
+          {{ t.repositoryCommits.repositoryNotFoundTitle }}
+        </h1>
+        <p class="auth-card-text">
+          {{ t.repositoryCommits.repositoryNotFoundBody(organization, name) }}
+        </p>
+        <RouterLink class="btn btn--solid auth-action" to="/">
+          {{ t.repositoryCommits.backHome }}
+        </RouterLink>
+      </div>
+
       <div v-else-if="state === 'not-found'" class="commits-state auth-card">
         <p class="auth-card-label">{{ t.repositoryCommits.notFoundLabel }}</p>
         <h1 class="auth-card-title">{{ t.repositoryCommits.notFoundTitle }}</h1>
@@ -181,8 +242,11 @@ watch(
       <div v-else-if="state === 'invalid'" class="commits-state auth-card">
         <p class="auth-card-label">{{ t.repositoryCommits.invalidLabel }}</p>
         <h1 class="auth-card-title">{{ t.repositoryCommits.invalidTitle }}</h1>
-        <p class="auth-card-text">
+        <p v-if="rawRevision" class="auth-card-text">
           {{ t.repositoryCommits.invalidBody(rawRevision) }}
+        </p>
+        <p v-else class="auth-card-text">
+          {{ t.repositoryCommits.missingRevisionBody }}
         </p>
         <RouterLink
           class="btn btn--solid auth-action"
@@ -234,6 +298,30 @@ watch(
       </div>
 
       <div
+        v-else-if="state === 'ambiguous-commit'"
+        class="commits-state auth-card"
+      >
+        <p class="auth-card-label">{{ t.repositoryCommits.ambiguousLabel }}</p>
+        <h1 class="auth-card-title">
+          {{ t.repositoryCommits.ambiguousTitle }}
+        </h1>
+        <p class="auth-card-text">
+          {{
+            t.repositoryCommits.ambiguousCommitBody(organization, name, rawRevision)
+          }}
+        </p>
+        <RouterLink
+          class="btn btn--solid auth-action"
+          :to="{
+            name: 'repository',
+            params: { org: organization, repo: name },
+          }"
+        >
+          {{ t.repositoryCommits.viewRepository }}
+        </RouterLink>
+      </div>
+
+      <div
         v-else-if="state === 'error'"
         class="commits-state auth-card"
         role="alert"
@@ -241,7 +329,7 @@ watch(
         <p class="auth-card-label">{{ t.repositoryCommits.errorLabel }}</p>
         <h1 class="auth-card-title">{{ t.repositoryCommits.errorTitle }}</h1>
         <p class="auth-card-text">{{ t.repositoryCommits.errorBody }}</p>
-        <button class="btn btn--solid auth-action" type="button" @click="load">
+        <button type="button" class="btn btn--solid auth-action" @click="load">
           {{ t.repositoryCommits.retry }}
         </button>
       </div>
@@ -285,7 +373,9 @@ watch(
                 {{ organization }}/{{ name }}
               </RouterLink>
               <span aria-hidden="true">·</span>
-              <span>{{ t.repositoryCommits.summary(commits.length) }}</span>
+              <span>{{
+                t.repositoryCommits.summary(commits.length, capped)
+              }}</span>
               <span aria-hidden="true">·</span>
               <span class="commits-kind">{{ revisionKind }}</span>
               <code>{{ revisionLabel }}</code>
@@ -293,12 +383,16 @@ watch(
           </div>
         </header>
 
-        <section class="commits-panel" aria-labelledby="commits-list-title">
+        <section aria-labelledby="commits-list-title" class="commits-panel">
           <div class="commits-panel-head">
             <h2 id="commits-list-title" class="commits-panel-title">
               {{ t.repositoryCommits.listTitle }}
             </h2>
-            <span class="commits-count">{{ commits.length }}</span>
+            <span class="commits-count">{{
+              capped
+                ? t.repositoryCommits.listCountCapped(commits.length)
+                : commits.length
+            }}</span>
           </div>
           <p v-if="commits.length === 0" class="commits-empty">
             {{ t.repositoryCommits.empty }}
@@ -329,6 +423,9 @@ watch(
               </time>
             </li>
           </ol>
+          <p v-if="capped" class="commits-capped">
+            {{ t.repositoryCommits.cappedNotice(COMMIT_PAGE_LIMIT) }}
+          </p>
         </section>
 
         <RouterLink
@@ -556,6 +653,15 @@ watch(
   color: var(--ink-faint);
   font-size: 0.82rem;
   line-height: 1.85;
+}
+
+.commits-capped {
+  padding: 0.7rem clamp(1rem, 2vw, 1.35rem) 0.85rem;
+  border-block-start: 1px solid var(--line);
+  color: var(--ink-faint);
+  font-family: var(--font-data);
+  font-size: 0.62rem;
+  line-height: 1.7;
 }
 
 .commits-back {

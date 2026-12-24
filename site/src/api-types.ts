@@ -18,6 +18,7 @@
  *
  * Keep these in sync with the Rust DTOs in
  * `crates/remote-worker/src/routes/auth/dto.rs`,
+ * `crates/remote-worker/src/routes/history.rs`,
  * `crates/remote-worker/src/routes/organizations.rs`,
  * `crates/remote-worker/src/routes/repos.rs`, and
  * `crates/remote-worker/src/routes/users.rs`.

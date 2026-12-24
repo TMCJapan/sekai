@@ -3,20 +3,19 @@ import { listRepositoryRefs } from "./commits";
 
 /** A full commit ID: 64 hexadecimal digits, as `CommitId` spells it. */
 const COMMIT_HASH_PATTERN = /^[0-9a-fA-F]{64}$/;
+/** An abbreviated commit ID: Git's 4-63 hexadecimal digits (ADR-0054). */
+const SHORT_COMMIT_PATTERN = /^[0-9a-fA-F]{4,63}$/;
 const REF_NAME_PATTERN = /^[A-Za-z0-9._/-]+$/;
 const REF_NAME_MAX_BYTES = 255;
 
-export type RevisionParseError =
-  | "empty"
-  | "too-long"
-  | "invalid"
-  | "traversal"
-  | "leading-dash"
-  | "reserved"
-  | "hex-like";
+type RevisionNameIssue = "empty" | "too-long" | "invalid" | "traversal";
+type RevisionRefIssue = "leading-dash" | "reserved";
+
+export type RevisionParseError = RevisionNameIssue | RevisionRefIssue;
 
 export type ParsedRevision =
   | { kind: "commit"; raw: string; hash: string }
+  | { kind: "short-commit"; raw: string; prefix: string }
   | { kind: "ref"; raw: string; name: string }
   | { kind: "invalid"; raw: string; reason: RevisionParseError };
 
@@ -36,17 +35,22 @@ export type RevisionResolution =
   | { status: "resolved"; revision: ResolvedRevision }
   | { status: "invalid"; reason: RevisionParseError }
   | { status: "unknown"; raw: string }
-  | { status: "ambiguous"; raw: string; refs: RepositoryRef[] };
+  | { status: "ambiguous"; raw: string; refs: RepositoryRef[] }
+  | { status: "prefix"; raw: string; prefix: string };
 
 /**
  * Parse the revision segment shared by `/commits/<revision>` and
  * `/tree/<revision>/<path...>`. A full commit ID always wins, matching the
  * CLI: ref names spelled like a commit ID are refused when they are created,
- * so there is no branch/tag collision to resolve.
+ * so there is no branch/tag collision to resolve. A 4-63 hex spelling is an
+ * abbreviated commit ID unless a ref shadows it at resolution time.
  */
 export function parseRevision(raw: string): ParsedRevision {
   if (COMMIT_HASH_PATTERN.test(raw)) {
     return { kind: "commit", raw, hash: raw.toLowerCase() };
+  }
+  if (SHORT_COMMIT_PATTERN.test(raw)) {
+    return { kind: "short-commit", raw, prefix: raw };
   }
   const reason = refNameIssue(raw);
   if (reason) {
@@ -58,7 +62,9 @@ export function parseRevision(raw: string): ParsedRevision {
 /**
  * Resolve a revision against a repository's advertised refs. This is the
  * pure half of the normalization path, so a tree page can reuse the refs it
- * already loaded while the commits page fetches them itself.
+ * already loaded while the commits page fetches them itself. A short commit
+ * ID shadowed by a ref resolves to that ref; otherwise it returns `prefix`
+ * for the caller to resolve against the commit history.
  */
 export function resolveRevisionAgainstRefs(
   parsed: ParsedRevision,
@@ -79,9 +85,13 @@ export function resolveRevisionAgainstRefs(
     };
   }
 
-  const candidates = new Set(refCandidates(parsed.name));
+  const name = parsed.kind === "short-commit" ? parsed.prefix : parsed.name;
+  const candidates = new Set(refCandidates(name));
   const matched = refs.filter((ref) => candidates.has(ref.name));
   if (matched.length === 0) {
+    if (parsed.kind === "short-commit") {
+      return { status: "prefix", raw: parsed.raw, prefix: parsed.prefix };
+    }
     return { status: "unknown", raw: parsed.raw };
   }
   if (matched.length > 1) {
@@ -106,7 +116,7 @@ export async function resolveRepositoryRevision(
   raw: string,
 ): Promise<RevisionResolution> {
   const parsed = parseRevision(raw);
-  if (parsed.kind !== "ref") {
+  if (parsed.kind !== "ref" && parsed.kind !== "short-commit") {
     return resolveRevisionAgainstRefs(parsed, []);
   }
   const refs = await listRepositoryRefs(organization, name);
@@ -175,9 +185,6 @@ function refNameIssue(value: string): RevisionParseError | null {
   }
   if (value === "HEAD") {
     return "reserved";
-  }
-  if (COMMIT_HASH_PATTERN.test(value)) {
-    return "hex-like";
   }
   return null;
 }

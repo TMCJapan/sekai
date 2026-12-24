@@ -598,18 +598,24 @@ export const copy: Dictionary = {
     eyebrow: "commits",
     loading: "コミットを読み込み中…",
     notFoundLabel: "404 / commits",
-    notFoundTitle: "リポジトリまたはリビジョンが見つかりません",
+    notFoundTitle: "リビジョンが見つかりません",
     notFoundBody: (organization, name, revision) =>
       `「${organization}/${name}」に「${revision}」というリビジョンは存在しません。`,
+    repositoryNotFoundTitle: "リポジトリが見つかりません",
+    repositoryNotFoundBody: (organization, name) =>
+      `「${organization}/${name}」というリポジトリは、このホストに存在しません。`,
     backHome: "ホームに戻る",
     invalidLabel: "commits",
     invalidTitle: "リビジョンが不正です",
     invalidBody: (revision) =>
       `「${revision}」はコミットハッシュ、ブランチ名、タグ名のいずれでもありません。`,
+    missingRevisionBody: "リビジョンを指定してください。",
     ambiguousLabel: "409 / 曖昧なリビジョン",
     ambiguousTitle: "名前が曖昧です",
     ambiguousBody: (revision) =>
       `「${revision}」はブランチとタグの両方に存在します。開きたい ref を選んでください。`,
+    ambiguousCommitBody: (organization, name, revision) =>
+      `省略コミット ID「${revision}」は「${organization}/${name}」の複数のコミットに一致します。より長いプレフィックスを指定してください。`,
     ambiguousHint: "明示的な ref を開く:",
     errorLabel: "commits",
     errorTitle: "コミット履歴を読み込めませんでした",
@@ -618,7 +624,13 @@ export const copy: Dictionary = {
     retry: "再読み込み",
     breadcrumb: "パンくずリスト",
     heading: "コミット履歴",
-    summary: (count) => `${count.toLocaleString("ja-JP")} コミット`,
+    summary: (count, capped) =>
+      capped
+        ? `最新 ${count.toLocaleString("ja-JP")} コミットを表示`
+        : `${count.toLocaleString("ja-JP")} コミット`,
+    listCountCapped: (count) => `最新 ${count.toLocaleString("ja-JP")}`,
+    cappedNotice: (limit) =>
+      `最新 ${limit.toLocaleString("ja-JP")} コミットまでを表示しています。`,
     listTitle: "コミット",
     target: "対象",
     kinds: {

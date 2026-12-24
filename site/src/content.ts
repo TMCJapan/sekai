@@ -442,13 +442,21 @@ export interface Dictionary {
       name: string,
       revision: string,
     ) => string;
+    repositoryNotFoundTitle: string;
+    repositoryNotFoundBody: (organization: string, name: string) => string;
     backHome: string;
     invalidLabel: string;
     invalidTitle: string;
     invalidBody: (revision: string) => string;
+    missingRevisionBody: string;
     ambiguousLabel: string;
     ambiguousTitle: string;
     ambiguousBody: (revision: string) => string;
+    ambiguousCommitBody: (
+      organization: string,
+      name: string,
+      revision: string,
+    ) => string;
     ambiguousHint: string;
     errorLabel: string;
     errorTitle: string;
@@ -456,7 +464,9 @@ export interface Dictionary {
     retry: string;
     breadcrumb: string;
     heading: string;
-    summary: (count: number) => string;
+    summary: (count: number, capped: boolean) => string;
+    listCountCapped: (count: number) => string;
+    cappedNotice: (limit: number) => string;
     listTitle: string;
     target: string;
     kinds: {

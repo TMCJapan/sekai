@@ -13,9 +13,10 @@ export async function listRepositoryRefs(
 
 /**
  * List the target commit and its ancestors, newest first. The server accepts
- * a commit hash or a ref name; callers that need the normalized hash use
- * `resolveRepositoryRevision` first so the same revision means the same
- * commit on every page.
+ * a commit hash, an abbreviated commit hash, or a ref name; callers that need
+ * the normalized hash use `resolveRepositoryRevision` first so the same
+ * revision means the same commit on every page. An unshadowed abbreviated
+ * hash is sent as written and resolved to its first (target) commit.
  */
 export async function listRepositoryCommits(
   organization: string,

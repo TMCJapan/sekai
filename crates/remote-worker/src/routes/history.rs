@@ -8,6 +8,10 @@
 //! and that otherwise must match one stored commit, a ref name may be
 //! qualified (`heads/main`, `tags/v1`) or bare, and a name that matches both
 //! a branch and a tag is ambiguous instead of silently choosing one.
+//!
+//! Served commits are gated on reachability from the repository's own refs
+//! (ADR-0050), so a fork never exposes commits that only another fork's refs
+//! reach through the shared history.
 
 use sekai_util::{CommitId, Ref, RefName, Revision, RevisionBase};
 use serde::{Deserialize, Serialize};
@@ -42,31 +46,87 @@ SELECT lower(hex(commit_hash)) AS commit_hex
 FROM commits
 WHERE history_id = ?1 AND commit_hash = ?2";
 
+/// Hex prefixes are matched as a byte range so the `(history_id,
+/// commit_hash)` primary key serves the lookup instead of scanning every
+/// commit through `lower(hex(commit_hash)) LIKE ?`.
 const SELECT_COMMITS_BY_PREFIX: &str = "\
 SELECT lower(hex(commit_hash)) AS commit_hex
 FROM commits
-WHERE history_id = ?1 AND lower(hex(commit_hash)) LIKE ?2
+WHERE history_id = ?1 AND commit_hash >= ?2 AND commit_hash < ?3
 ORDER BY commit_hash";
 
-const SELECT_FIRST_PARENT: &str = "\
-SELECT lower(hex(parent_hash)) AS parent
-FROM commit_parents
-WHERE history_id = ?1 AND commit_hash = ?2
-ORDER BY parent_hash
+const SELECT_COMMITS_BY_PREFIX_FROM: &str = "\
+SELECT lower(hex(commit_hash)) AS commit_hex
+FROM commits
+WHERE history_id = ?1 AND commit_hash >= ?2
+ORDER BY commit_hash";
+
+const SELECT_REF_TARGET: &str = "\
+SELECT lower(hex(commit_hash)) AS commit_hex
+FROM refs
+WHERE repository_id = ?1 AND commit_hash = ?2
 LIMIT 1";
+
+/// Whether `?3` is reachable by following parents from any of the
+/// repository's own refs. The `CROSS JOIN` pins `reachable` as the outer loop
+/// so each step seeks parents through the primary key, and `LIMIT 1` lets
+/// SQLite stop the recursive walk as soon as the target is found.
+const SELECT_REACHABLE: &str = "\
+WITH RECURSIVE reachable(commit_hash) AS (
+    SELECT commit_hash FROM refs WHERE repository_id = ?1
+    UNION
+    SELECT p.parent_hash
+    FROM reachable r
+    CROSS JOIN commit_parents p
+    WHERE p.history_id = ?2 AND p.commit_hash = r.commit_hash
+)
+SELECT lower(hex(commit_hash)) AS commit_hex
+FROM reachable
+WHERE commit_hash = ?3
+LIMIT 1";
+
+/// Follow the first parent (the smallest parent hash) `?3` steps from `?1` in
+/// one query. A step past a root yields no row.
+const SELECT_ANCESTOR: &str = "\
+WITH RECURSIVE chain(commit_hash, depth) AS (
+    SELECT ?1, 0
+    UNION ALL
+    SELECT p.parent_hash, c.depth + 1
+    FROM chain c
+    JOIN commit_parents p
+      ON p.history_id = ?2
+     AND p.commit_hash = c.commit_hash
+     AND p.parent_hash = (
+         SELECT MIN(parent.parent_hash)
+         FROM commit_parents parent
+         WHERE parent.history_id = p.history_id
+           AND parent.commit_hash = p.commit_hash
+     )
+    WHERE c.depth < ?3
+)
+SELECT lower(hex(commit_hash)) AS commit_hex
+FROM chain
+WHERE depth = ?3";
 
 /// The target commit followed by every ancestor, deduplicated by its nearest
 /// distance. Walking by depth keeps a parent after its child even when a
 /// skewed clock reads newer, matching the local history walk; a merge still
 /// reports each reachable commit once.
+///
+/// The recursion stops at depth `limit - 1`: a commit at depth `d` has at
+/// least `d` commits along its path above it, so it can never appear in the
+/// first `limit` rows. `UNION` also collapses duplicate paths through merges
+/// before the final `GROUP BY`.
 const SELECT_COMMITS: &str = "\
 WITH RECURSIVE ancestors(commit_hash, depth) AS (
     SELECT ?1, 0
-    UNION ALL
+    UNION
     SELECT p.parent_hash, a.depth + 1
-    FROM commit_parents p
-    JOIN ancestors a ON p.commit_hash = a.commit_hash
+    FROM ancestors a
+    CROSS JOIN commit_parents p
     WHERE p.history_id = ?2
+      AND p.commit_hash = a.commit_hash
+      AND a.depth + 1 < ?3
 )
 SELECT lower(hex(c.commit_hash)) AS id, c.created_at_ms
 FROM ancestors a
@@ -109,11 +169,7 @@ struct CommitHashRow {
     commit: String,
 }
 
-#[derive(Deserialize)]
-struct ParentRow {
-    parent: String,
-}
-
+#[derive(Debug)]
 enum ResolveFailure {
     UnknownRef(String),
     AmbiguousRef {
@@ -126,6 +182,7 @@ enum ResolveFailure {
         prefix: String,
         candidates: Vec<String>,
     },
+    UnknownAncestor,
     UnsupportedRevision,
     Storage(ApiError),
 }
@@ -166,12 +223,229 @@ impl ResolveFailure {
                 ),
             }
             .respond(409),
+            Self::UnknownAncestor => ApiError {
+                code: "unknown_revision",
+                message: format!("revision {raw:?} walks past a root commit"),
+            }
+            .respond(404),
             Self::UnsupportedRevision => invalid_revision(format!(
                 "revision {raw:?} cannot be resolved on a hosted repository"
             ))
             .respond(422),
             Self::Storage(error) => error.respond(500),
         }
+    }
+}
+
+/// Storage operations the history handlers need, behind a small boundary so
+/// revision resolution and SQL can be tested against native SQLite.
+trait HistoryStore {
+    async fn repository(
+        &self,
+        organization: &str,
+        name: &str,
+    ) -> std::result::Result<Option<RepositoryRow>, ApiError>;
+
+    async fn refs(&self, repository_id: &Uuid) -> std::result::Result<Vec<RefRow>, ApiError>;
+
+    async fn stored_commit(
+        &self,
+        history_id: &Uuid,
+        commit: CommitId,
+    ) -> std::result::Result<bool, ApiError>;
+
+    async fn commits_with_prefix(
+        &self,
+        history_id: &Uuid,
+        prefix: &str,
+    ) -> std::result::Result<Vec<CommitId>, ApiError>;
+
+    async fn ancestor(
+        &self,
+        history_id: &Uuid,
+        commit: CommitId,
+        steps: u32,
+    ) -> std::result::Result<Option<CommitId>, ApiError>;
+
+    async fn is_reachable(
+        &self,
+        repository: &RepositoryRow,
+        commit: CommitId,
+    ) -> std::result::Result<bool, ApiError>;
+
+    async fn commits(
+        &self,
+        history_id: &Uuid,
+        target: CommitId,
+        limit: i32,
+    ) -> std::result::Result<Vec<CommitRow>, ApiError>;
+}
+
+struct D1HistoryStore<'a> {
+    db: &'a D1Database,
+}
+
+impl HistoryStore for D1HistoryStore<'_> {
+    async fn repository(
+        &self,
+        organization: &str,
+        name: &str,
+    ) -> std::result::Result<Option<RepositoryRow>, ApiError> {
+        self.db
+            .prepare(SELECT_REPOSITORY)
+            .bind_refs(&[D1Type::Text(organization), D1Type::Text(name)])
+            .map_err(storage_error)?
+            .first(None)
+            .await
+            .map_err(storage_error)
+    }
+
+    async fn refs(&self, repository_id: &Uuid) -> std::result::Result<Vec<RefRow>, ApiError> {
+        self.db
+            .prepare(SELECT_REFS)
+            .bind_refs(&[D1Type::Blob(repository_id.as_bytes())])
+            .map_err(storage_error)?
+            .all()
+            .await
+            .map_err(storage_error)?
+            .results::<RefRow>()
+            .map_err(storage_error)
+    }
+
+    async fn stored_commit(
+        &self,
+        history_id: &Uuid,
+        commit: CommitId,
+    ) -> std::result::Result<bool, ApiError> {
+        let row: Option<CommitHashRow> = self
+            .db
+            .prepare(SELECT_COMMIT)
+            .bind_refs(&[D1Type::Blob(history_id.as_bytes()), D1Type::Blob(&commit.0)])
+            .map_err(storage_error)?
+            .first(None)
+            .await
+            .map_err(storage_error)?;
+        Ok(row.is_some())
+    }
+
+    async fn commits_with_prefix(
+        &self,
+        history_id: &Uuid,
+        prefix: &str,
+    ) -> std::result::Result<Vec<CommitId>, ApiError> {
+        let Some((low, high)) = prefix_range(prefix) else {
+            return Err(storage_error(format!("invalid commit prefix {prefix:?}")));
+        };
+        let rows: Vec<CommitHashRow> = if let Some(high) = high {
+            self.db
+                .prepare(SELECT_COMMITS_BY_PREFIX)
+                .bind_refs(&[
+                    D1Type::Blob(history_id.as_bytes()),
+                    D1Type::Blob(&low),
+                    D1Type::Blob(&high),
+                ])
+                .map_err(storage_error)?
+                .all()
+                .await
+                .map_err(storage_error)?
+                .results::<CommitHashRow>()
+                .map_err(storage_error)?
+        } else {
+            self.db
+                .prepare(SELECT_COMMITS_BY_PREFIX_FROM)
+                .bind_refs(&[D1Type::Blob(history_id.as_bytes()), D1Type::Blob(&low)])
+                .map_err(storage_error)?
+                .all()
+                .await
+                .map_err(storage_error)?
+                .results::<CommitHashRow>()
+                .map_err(storage_error)?
+        };
+        rows.iter()
+            .map(|row| parse_stored_commit(&row.commit))
+            .collect()
+    }
+
+    async fn ancestor(
+        &self,
+        history_id: &Uuid,
+        commit: CommitId,
+        steps: u32,
+    ) -> std::result::Result<Option<CommitId>, ApiError> {
+        if steps == 0 {
+            return Ok(Some(commit));
+        }
+        let Ok(steps) = i32::try_from(steps) else {
+            return Ok(None);
+        };
+        let row: Option<CommitHashRow> = self
+            .db
+            .prepare(SELECT_ANCESTOR)
+            .bind_refs(&[
+                D1Type::Blob(&commit.0),
+                D1Type::Blob(history_id.as_bytes()),
+                D1Type::Integer(steps),
+            ])
+            .map_err(storage_error)?
+            .first(None)
+            .await
+            .map_err(storage_error)?;
+        row.map(|row| parse_stored_commit(&row.commit)).transpose()
+    }
+
+    async fn is_reachable(
+        &self,
+        repository: &RepositoryRow,
+        commit: CommitId,
+    ) -> std::result::Result<bool, ApiError> {
+        let tip: Option<CommitHashRow> = self
+            .db
+            .prepare(SELECT_REF_TARGET)
+            .bind_refs(&[
+                D1Type::Blob(repository.id.as_bytes()),
+                D1Type::Blob(&commit.0),
+            ])
+            .map_err(storage_error)?
+            .first(None)
+            .await
+            .map_err(storage_error)?;
+        if tip.is_some() {
+            return Ok(true);
+        }
+        let reachable: Option<CommitHashRow> = self
+            .db
+            .prepare(SELECT_REACHABLE)
+            .bind_refs(&[
+                D1Type::Blob(repository.id.as_bytes()),
+                D1Type::Blob(repository.history_id.as_bytes()),
+                D1Type::Blob(&commit.0),
+            ])
+            .map_err(storage_error)?
+            .first(None)
+            .await
+            .map_err(storage_error)?;
+        Ok(reachable.is_some())
+    }
+
+    async fn commits(
+        &self,
+        history_id: &Uuid,
+        target: CommitId,
+        limit: i32,
+    ) -> std::result::Result<Vec<CommitRow>, ApiError> {
+        self.db
+            .prepare(SELECT_COMMITS)
+            .bind_refs(&[
+                D1Type::Blob(&target.0),
+                D1Type::Blob(history_id.as_bytes()),
+                D1Type::Integer(limit),
+            ])
+            .map_err(storage_error)?
+            .all()
+            .await
+            .map_err(storage_error)?
+            .results::<CommitRow>()
+            .map_err(storage_error)
     }
 }
 
@@ -190,13 +464,14 @@ pub async fn refs(_: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Respon
         return repository_not_found("", "").respond(404);
     };
     console_log!("GET /v1/repos/{organization}/{name}/refs");
-    let repository = match find_repository(&db, &organization, &name).await {
+    let store = D1HistoryStore { db: &db };
+    let repository = match store.repository(&organization, &name).await {
         Ok(Some(repository)) => repository,
         Ok(None) => return repository_not_found(&organization, &name).respond(404),
         Err(err) => return err.respond(500),
     };
-    match list_refs(&db, &repository.id).await {
-        Ok(refs) => Response::from_json(&refs),
+    match store.refs(&repository.id).await {
+        Ok(refs) => json_no_cache(&refs),
         Err(err) => err.respond(500),
     }
 }
@@ -219,27 +494,18 @@ pub async fn commits(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resu
     };
 
     let url = request.url()?;
-    let mut raw_revision = None;
-    let mut limit = DEFAULT_COMMIT_LIMIT;
-    for (key, value) in url.query_pairs() {
-        match key.as_ref() {
-            "ref" => raw_revision = Some(value.into_owned()),
-            "limit" => match value.parse::<i32>() {
-                Ok(parsed) if (1..=MAX_COMMIT_LIMIT).contains(&parsed) => limit = parsed,
-                _ => {
-                    return invalid_revision(format!(
-                        "limit must be between 1 and {MAX_COMMIT_LIMIT}"
-                    ))
-                    .respond(422);
-                }
-            },
-            _ => {}
-        }
-    }
-    let Some(raw) = raw_revision.filter(|raw| !raw.is_empty()) else {
-        return invalid_revision("ref is required".to_owned()).respond(422);
+    let query = match parse_commits_query(
+        url.query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned())),
+    ) {
+        Ok(query) => query,
+        Err(err) => return err.respond(422),
     };
-    console_log!("GET /v1/repos/{organization}/{name}/commits: ref={raw:?} limit={limit}");
+    let raw = query.revision;
+    console_log!(
+        "GET /v1/repos/{organization}/{name}/commits: ref={raw:?} limit={}",
+        query.limit
+    );
 
     let revision = match Revision::parse(&raw) {
         Ok(revision) => revision,
@@ -247,142 +513,153 @@ pub async fn commits(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resu
             return invalid_revision(format!("invalid revision {raw:?}: {err}")).respond(422);
         }
     };
-    let repository = match find_repository(&db, &organization, &name).await {
+    let store = D1HistoryStore { db: &db };
+    let repository = match store.repository(&organization, &name).await {
         Ok(Some(repository)) => repository,
         Ok(None) => return repository_not_found(&organization, &name).respond(404),
         Err(err) => return err.respond(500),
     };
-    let target = match resolve_revision(&db, &repository, &revision).await {
+    let target = match resolve_revision(&store, &repository, &revision).await {
         Ok(commit) => commit,
         Err(failure) => return failure.respond(&raw),
     };
-    match list_commits(&db, &repository.history_id, target, limit).await {
-        Ok(commits) => Response::from_json(&commits),
+    match store
+        .commits(&repository.history_id, target, query.limit)
+        .await
+    {
+        Ok(commits) => json_no_cache(&commits),
         Err(err) => err.respond(500),
     }
 }
 
-/// Read one repository by address. The repository is public, so no session
-/// is involved; the row exists only to scope the subsequent history reads.
-async fn find_repository(
-    db: &D1Database,
-    organization: &str,
-    name: &str,
-) -> std::result::Result<Option<RepositoryRow>, ApiError> {
-    db.prepare(SELECT_REPOSITORY)
-        .bind_refs(&[D1Type::Text(organization), D1Type::Text(name)])
-        .map_err(storage_error)?
-        .first(None)
-        .await
-        .map_err(storage_error)
+#[derive(Debug)]
+struct CommitsQuery {
+    revision: String,
+    limit: i32,
 }
 
-async fn list_refs(
-    db: &D1Database,
-    repository_id: &Uuid,
-) -> std::result::Result<Vec<RefRow>, ApiError> {
-    db.prepare(SELECT_REFS)
-        .bind_refs(&[D1Type::Blob(repository_id.as_bytes())])
-        .map_err(storage_error)?
-        .all()
-        .await
-        .map_err(storage_error)?
-        .results::<RefRow>()
-        .map_err(storage_error)
+fn parse_commits_query(
+    pairs: impl IntoIterator<Item = (String, String)>,
+) -> std::result::Result<CommitsQuery, ApiError> {
+    let mut raw_revision = None;
+    let mut limit = DEFAULT_COMMIT_LIMIT;
+    for (key, value) in pairs {
+        match key.as_str() {
+            "ref" => raw_revision = Some(value),
+            "limit" => match value.parse::<i32>() {
+                Ok(parsed) if (1..=MAX_COMMIT_LIMIT).contains(&parsed) => limit = parsed,
+                _ => {
+                    return Err(invalid_limit(format!(
+                        "limit must be between 1 and {MAX_COMMIT_LIMIT}"
+                    )));
+                }
+            },
+            _ => {}
+        }
+    }
+    let Some(revision) = raw_revision.filter(|raw| !raw.is_empty()) else {
+        return Err(invalid_revision("ref is required".to_owned()));
+    };
+    Ok(CommitsQuery { revision, limit })
 }
 
-async fn resolve_revision(
-    db: &D1Database,
+async fn resolve_revision<S: HistoryStore>(
+    store: &S,
     repository: &RepositoryRow,
     revision: &Revision,
 ) -> std::result::Result<CommitId, ResolveFailure> {
     let mut commit = match revision.base() {
         RevisionBase::Commit(id) => {
-            let stored = db
-                .prepare(SELECT_COMMIT)
-                .bind_refs(&[
-                    D1Type::Blob(repository.history_id.as_bytes()),
-                    D1Type::Blob(&id.0),
-                ])
-                .map_err(|err| ResolveFailure::Storage(storage_error(err)))?
-                .first::<CommitHashRow>(None)
+            let stored = store
+                .stored_commit(&repository.history_id, *id)
                 .await
-                .map_err(|err| ResolveFailure::Storage(storage_error(err)))?;
-            match stored {
-                Some(row) => parse_commit(&row.commit)?,
-                None => return Err(ResolveFailure::UnknownCommit(id.hex_string())),
+                .map_err(ResolveFailure::Storage)?;
+            if !stored {
+                return Err(ResolveFailure::UnknownCommit(id.hex_string()));
             }
+            if !store
+                .is_reachable(repository, *id)
+                .await
+                .map_err(ResolveFailure::Storage)?
+            {
+                return Err(ResolveFailure::UnknownCommit(id.hex_string()));
+            }
+            *id
         }
-        RevisionBase::ShortCommit(prefix) => resolve_short_commit(db, repository, prefix).await?,
-        RevisionBase::Name(name) => resolve_name(db, repository, name).await?,
+        RevisionBase::ShortCommit(prefix) => {
+            resolve_short_commit(store, repository, prefix).await?
+        }
+        RevisionBase::Name(name) => resolve_name(store, repository, name).await?,
         RevisionBase::Head => return Err(ResolveFailure::UnsupportedRevision),
     };
 
-    for _ in 0..revision.ancestor() {
-        let parent = db
-            .prepare(SELECT_FIRST_PARENT)
-            .bind_refs(&[
-                D1Type::Blob(repository.history_id.as_bytes()),
-                D1Type::Blob(&commit.0),
-            ])
-            .map_err(|err| ResolveFailure::Storage(storage_error(err)))?
-            .first::<ParentRow>(None)
+    let steps = revision.ancestor();
+    if steps > 0 {
+        commit = store
+            .ancestor(&repository.history_id, commit, steps)
             .await
-            .map_err(|err| ResolveFailure::Storage(storage_error(err)))?;
-        let Some(parent) = parent else {
-            return Err(ResolveFailure::UnknownCommit(commit.hex_string()));
-        };
-        commit = parse_commit(&parent.parent)?;
+            .map_err(ResolveFailure::Storage)?
+            .ok_or(ResolveFailure::UnknownAncestor)?;
     }
     Ok(commit)
 }
 
 /// Resolve an abbreviated commit ID as Git does: a ref spelled with the same
-/// hex digits shadows the prefix, then the prefix must match one stored
-/// commit in this history.
-async fn resolve_short_commit(
-    db: &D1Database,
+/// hex digits shadows the prefix, then the prefix must match one reachable
+/// commit in this repository.
+async fn resolve_short_commit<S: HistoryStore>(
+    store: &S,
     repository: &RepositoryRow,
     prefix: &str,
 ) -> std::result::Result<CommitId, ResolveFailure> {
     if let Ok(name) = RefName::parse(prefix) {
-        match resolve_name(db, repository, &name).await {
+        match resolve_name(store, repository, &name).await {
             Ok(commit) => return Ok(commit),
             Err(ResolveFailure::UnknownRef(_)) => {}
             Err(other) => return Err(other),
         }
     }
     let prefix = prefix.to_ascii_lowercase();
-    let rows = db
-        .prepare(SELECT_COMMITS_BY_PREFIX)
-        .bind_refs(&[
-            D1Type::Blob(repository.history_id.as_bytes()),
-            D1Type::Text(&format!("{prefix}%")),
-        ])
-        .map_err(|err| ResolveFailure::Storage(storage_error(err)))?
-        .all()
+    let candidates = store
+        .commits_with_prefix(&repository.history_id, &prefix)
         .await
-        .map_err(|err| ResolveFailure::Storage(storage_error(err)))?
-        .results::<CommitHashRow>()
-        .map_err(|err| ResolveFailure::Storage(storage_error(err)))?;
-    match rows.as_slice() {
+        .map_err(ResolveFailure::Storage)?;
+    let mut reachable = Vec::new();
+    for candidate in candidates {
+        if store
+            .is_reachable(repository, candidate)
+            .await
+            .map_err(ResolveFailure::Storage)?
+        {
+            reachable.push(candidate);
+        }
+    }
+    match reachable.as_slice() {
         [] => Err(ResolveFailure::UnknownCommitPrefix(prefix)),
-        [row] => parse_commit(&row.commit),
-        rows => Err(ResolveFailure::AmbiguousCommit {
+        [commit] => Ok(*commit),
+        commits => Err(ResolveFailure::AmbiguousCommit {
             prefix,
-            candidates: rows.iter().map(|row| row.commit.clone()).collect(),
+            candidates: commits.iter().map(|commit| commit.hex_string()).collect(),
         }),
     }
 }
 
-async fn resolve_name(
-    db: &D1Database,
+async fn resolve_name<S: HistoryStore>(
+    store: &S,
     repository: &RepositoryRow,
     name: &RefName,
 ) -> std::result::Result<CommitId, ResolveFailure> {
-    let refs = list_refs(db, &repository.id)
+    let refs = store
+        .refs(&repository.id)
         .await
         .map_err(ResolveFailure::Storage)?;
+    resolve_ref_match(&refs, name)
+}
+
+fn resolve_ref_match(
+    refs: &[RefRow],
+    name: &RefName,
+) -> std::result::Result<CommitId, ResolveFailure> {
     let candidates = ref_candidates(name);
     let matched: Vec<&RefRow> = refs
         .iter()
@@ -422,29 +699,59 @@ fn ref_candidates(name: &RefName) -> Vec<String> {
 }
 
 fn parse_commit(hex: &str) -> std::result::Result<CommitId, ResolveFailure> {
-    CommitId::from_hex(hex.as_bytes()).map_err(|err| {
-        ResolveFailure::Storage(storage_error(format!("invalid stored commit: {err}")))
-    })
+    parse_stored_commit(hex).map_err(ResolveFailure::Storage)
 }
 
-async fn list_commits(
-    db: &D1Database,
-    history_id: &Uuid,
-    target: CommitId,
-    limit: i32,
-) -> std::result::Result<Vec<CommitRow>, ApiError> {
-    db.prepare(SELECT_COMMITS)
-        .bind_refs(&[
-            D1Type::Blob(&target.0),
-            D1Type::Blob(history_id.as_bytes()),
-            D1Type::Integer(limit),
-        ])
-        .map_err(storage_error)?
-        .all()
-        .await
-        .map_err(storage_error)?
-        .results::<CommitRow>()
-        .map_err(storage_error)
+fn parse_stored_commit(hex: &str) -> std::result::Result<CommitId, ApiError> {
+    CommitId::from_hex(hex.as_bytes())
+        .map_err(|err| storage_error(format!("invalid stored commit: {err}")))
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// The inclusive lower and exclusive upper 32-byte bounds for commits whose
+/// hex spelling starts with `prefix`. `None` for the upper bound means the
+/// prefix ends in enough `f` nibbles that no larger bound fits in 32 bytes.
+fn prefix_range(prefix: &str) -> Option<([u8; 32], Option<[u8; 32]>)> {
+    let digits = prefix.as_bytes();
+    if digits.is_empty() || digits.len() > 63 {
+        return None;
+    }
+    let odd = digits.len() % 2 == 1;
+    let byte_len = digits.len().div_ceil(2);
+    let mut low = [0u8; 32];
+    for (index, &digit) in digits.iter().enumerate() {
+        let nibble = hex_nibble(digit)?;
+        if index % 2 == 0 {
+            low[index / 2] = nibble << 4;
+        } else {
+            low[index / 2] |= nibble;
+        }
+    }
+    let mut high = low;
+    let mut carry = if odd { 0x10u16 } else { 0x01u16 };
+    let mut index = byte_len;
+    while carry > 0 && index > 0 {
+        index -= 1;
+        let sum = u16::from(high[index]) + carry;
+        high[index] = u8::try_from(sum & 0xff).ok()?;
+        carry = sum >> 8;
+    }
+    let upper = (carry == 0).then_some(high);
+    Some((low, upper))
+}
+
+fn json_no_cache<T: Serialize>(value: &T) -> Result<Response> {
+    let mut response = Response::from_json(value)?;
+    response.headers_mut().set("cache-control", "no-cache")?;
+    Ok(response)
 }
 
 fn repository_not_found(organization: &str, name: &str) -> ApiError {
@@ -461,6 +768,13 @@ const fn invalid_revision(message: String) -> ApiError {
     }
 }
 
+const fn invalid_limit(message: String) -> ApiError {
+    ApiError {
+        code: "invalid_limit",
+        message,
+    }
+}
+
 fn storage_error(err: impl std::fmt::Display) -> ApiError {
     console_error!("repository history storage failed: {err}");
     ApiError {
@@ -473,14 +787,30 @@ fn storage_error(err: impl std::fmt::Display) -> ApiError {
 mod tests {
     use super::*;
     use crate::routes::test_support;
+    use sqlx::Row;
     use sqlx::sqlite::SqlitePool;
 
     fn hash(byte: u8) -> Vec<u8> {
         vec![byte; 32]
     }
 
+    fn hash_str(byte: u8) -> String {
+        format!("{byte:02x}").repeat(32)
+    }
+
     fn name(raw: &str) -> RefName {
         RefName::parse(raw).unwrap()
+    }
+
+    fn revision(raw: &str) -> Revision {
+        Revision::parse(raw).unwrap()
+    }
+
+    fn query_pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
     }
 
     async fn seed_network(pool: &SqlitePool, repository_name: &str) -> (Uuid, Uuid, Uuid) {
@@ -496,12 +826,22 @@ mod tests {
     }
 
     async fn seed_commit(pool: &SqlitePool, history: &Uuid, commit: &[u8], created_at_ms: i64) {
+        let root = hash(0xee);
+        sqlx::query("INSERT OR IGNORE INTO root_tree (history_id, hash, node) VALUES (?, ?, ?)")
+            .bind(history.as_bytes().to_vec())
+            .bind(root.clone())
+            .bind(vec![0u8])
+            .execute(pool)
+            .await
+            .unwrap();
         sqlx::query(
-            "INSERT INTO commits (history_id, commit_hash, created_at_ms) VALUES (?, ?, ?)",
+            "INSERT INTO commits (history_id, commit_hash, created_at_ms, root_hash)
+             VALUES (?, ?, ?, ?)",
         )
         .bind(history.as_bytes().to_vec())
         .bind(commit.to_vec())
         .bind(created_at_ms)
+        .bind(root)
         .execute(pool)
         .await
         .unwrap();
@@ -537,6 +877,163 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    /// The same SQL-backed store over native SQLite, driving resolution
+    /// through the real queries and migrations.
+    struct SqlStore<'a> {
+        pool: &'a SqlitePool,
+    }
+
+    impl HistoryStore for SqlStore<'_> {
+        async fn repository(
+            &self,
+            organization: &str,
+            name: &str,
+        ) -> std::result::Result<Option<RepositoryRow>, ApiError> {
+            let row = sqlx::query(SELECT_REPOSITORY)
+                .bind(organization)
+                .bind(name)
+                .fetch_optional(self.pool)
+                .await
+                .unwrap();
+            Ok(row.map(|row| {
+                let id: Vec<u8> = row.try_get("id").unwrap();
+                let history: Vec<u8> = row.try_get("history_id").unwrap();
+                RepositoryRow {
+                    id: Uuid::from_slice(&id).unwrap(),
+                    history_id: Uuid::from_slice(&history).unwrap(),
+                }
+            }))
+        }
+
+        async fn refs(&self, repository_id: &Uuid) -> std::result::Result<Vec<RefRow>, ApiError> {
+            let rows = sqlx::query(SELECT_REFS)
+                .bind(repository_id.as_bytes().to_vec())
+                .fetch_all(self.pool)
+                .await
+                .unwrap();
+            Ok(rows
+                .into_iter()
+                .map(|row| RefRow {
+                    name: row.try_get("name").unwrap(),
+                    commit: row.try_get("commit_hex").unwrap(),
+                    created_at_ms: row.try_get("created_at_ms").unwrap(),
+                })
+                .collect())
+        }
+
+        async fn stored_commit(
+            &self,
+            history_id: &Uuid,
+            commit: CommitId,
+        ) -> std::result::Result<bool, ApiError> {
+            Ok(sqlx::query(SELECT_COMMIT)
+                .bind(history_id.as_bytes().to_vec())
+                .bind(commit.0.to_vec())
+                .fetch_optional(self.pool)
+                .await
+                .unwrap()
+                .is_some())
+        }
+
+        async fn commits_with_prefix(
+            &self,
+            history_id: &Uuid,
+            prefix: &str,
+        ) -> std::result::Result<Vec<CommitId>, ApiError> {
+            let (low, high) = prefix_range(prefix).unwrap();
+            let rows = match high {
+                Some(high) => sqlx::query(SELECT_COMMITS_BY_PREFIX)
+                    .bind(history_id.as_bytes().to_vec())
+                    .bind(low.to_vec())
+                    .bind(high.to_vec())
+                    .fetch_all(self.pool)
+                    .await
+                    .unwrap(),
+                None => sqlx::query(SELECT_COMMITS_BY_PREFIX_FROM)
+                    .bind(history_id.as_bytes().to_vec())
+                    .bind(low.to_vec())
+                    .fetch_all(self.pool)
+                    .await
+                    .unwrap(),
+            };
+            Ok(rows
+                .into_iter()
+                .map(|row| {
+                    let hex: String = row.try_get("commit_hex").unwrap();
+                    CommitId::from_hex(hex.as_bytes()).unwrap()
+                })
+                .collect())
+        }
+
+        async fn ancestor(
+            &self,
+            history_id: &Uuid,
+            commit: CommitId,
+            steps: u32,
+        ) -> std::result::Result<Option<CommitId>, ApiError> {
+            if steps == 0 {
+                return Ok(Some(commit));
+            }
+            let row = sqlx::query(SELECT_ANCESTOR)
+                .bind(commit.0.to_vec())
+                .bind(history_id.as_bytes().to_vec())
+                .bind(i64::from(steps))
+                .fetch_optional(self.pool)
+                .await
+                .unwrap();
+            Ok(row.map(|row| {
+                let hex: String = row.try_get("commit_hex").unwrap();
+                CommitId::from_hex(hex.as_bytes()).unwrap()
+            }))
+        }
+
+        async fn is_reachable(
+            &self,
+            repository: &RepositoryRow,
+            commit: CommitId,
+        ) -> std::result::Result<bool, ApiError> {
+            let tip = sqlx::query(SELECT_REF_TARGET)
+                .bind(repository.id.as_bytes().to_vec())
+                .bind(commit.0.to_vec())
+                .fetch_optional(self.pool)
+                .await
+                .unwrap();
+            if tip.is_some() {
+                return Ok(true);
+            }
+            Ok(sqlx::query(SELECT_REACHABLE)
+                .bind(repository.id.as_bytes().to_vec())
+                .bind(repository.history_id.as_bytes().to_vec())
+                .bind(commit.0.to_vec())
+                .fetch_optional(self.pool)
+                .await
+                .unwrap()
+                .is_some())
+        }
+
+        async fn commits(
+            &self,
+            history_id: &Uuid,
+            target: CommitId,
+            limit: i32,
+        ) -> std::result::Result<Vec<CommitRow>, ApiError> {
+            let rows = sqlx::query(SELECT_COMMITS)
+                .bind(target.0.to_vec())
+                .bind(history_id.as_bytes().to_vec())
+                .bind(i64::from(limit))
+                .fetch_all(self.pool)
+                .await
+                .unwrap();
+            Ok(rows
+                .into_iter()
+                .map(|row| CommitRow {
+                    id: row.try_get("id").unwrap(),
+                    created_at_ms: row.try_get("created_at_ms").unwrap(),
+                })
+                .collect())
+        }
     }
 
     #[test]
@@ -595,6 +1092,97 @@ mod tests {
                 "refs/tags/v1".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn parses_commit_queries_and_rejects_bad_limits() {
+        let query = parse_commits_query(query_pairs(&[("ref", "main")])).unwrap();
+        assert_eq!(query.revision, "main");
+        assert_eq!(query.limit, DEFAULT_COMMIT_LIMIT);
+
+        let query = parse_commits_query(query_pairs(&[("ref", "main"), ("limit", "500")])).unwrap();
+        assert_eq!(query.limit, 500);
+
+        let query = parse_commits_query(query_pairs(&[
+            ("ref", "first"),
+            ("ref", "second"),
+            ("limit", "1"),
+        ]))
+        .unwrap();
+        assert_eq!(query.revision, "second");
+        assert_eq!(query.limit, 1);
+
+        for bad in ["0", "501", "-1", "many", ""] {
+            let err =
+                parse_commits_query(query_pairs(&[("ref", "main"), ("limit", bad)])).unwrap_err();
+            assert_eq!(err.code, "invalid_limit", "limit {bad:?}");
+            assert!(err.message.contains("between 1 and 500"));
+        }
+        for pairs in [
+            query_pairs(&[]),
+            query_pairs(&[("ref", "")]),
+            query_pairs(&[("limit", "10")]),
+        ] {
+            let err = parse_commits_query(pairs).unwrap_err();
+            assert_eq!(err.code, "invalid_revision");
+        }
+    }
+
+    #[test]
+    fn ref_matching_reports_unknown_unique_and_ambiguous_names() {
+        let refs = vec![
+            RefRow {
+                name: "refs/heads/main".to_owned(),
+                commit: hash_str(0xaa),
+                created_at_ms: 1,
+            },
+            RefRow {
+                name: "refs/tags/main".to_owned(),
+                commit: hash_str(0xbb),
+                created_at_ms: 1,
+            },
+        ];
+        assert!(matches!(
+            resolve_ref_match(&refs, &name("missing")),
+            Err(ResolveFailure::UnknownRef(_))
+        ));
+        assert_eq!(
+            resolve_ref_match(&refs[..1], &name("main"))
+                .unwrap()
+                .hex_string(),
+            hash_str(0xaa)
+        );
+        match resolve_ref_match(&refs, &name("main")).unwrap_err() {
+            ResolveFailure::AmbiguousRef { name, refs } => {
+                assert_eq!(name, "main");
+                assert_eq!(refs, ["refs/heads/main", "refs/tags/main"]);
+            }
+            other => panic!("expected ambiguous ref, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn prefix_ranges_cover_hex_nibbles() {
+        let (low, high) = prefix_range("ab").unwrap();
+        assert_eq!(low[0], 0xab);
+        assert_eq!(high.unwrap()[0], 0xac);
+
+        let (low, high) = prefix_range("abc").unwrap();
+        assert_eq!(&low[..2], &[0xab, 0xc0]);
+        assert_eq!(&high.unwrap()[..2], &[0xab, 0xd0]);
+
+        let (low, high) = prefix_range("abf").unwrap();
+        assert_eq!(&low[..2], &[0xab, 0xf0]);
+        assert_eq!(&high.unwrap()[..2], &[0xac, 0x00]);
+
+        let (low, high) = prefix_range(&"f".repeat(63)).unwrap();
+        assert_eq!(&low[..31], &[0xff; 31]);
+        assert_eq!(low[31], 0xf0);
+        assert!(high.is_none());
+
+        assert!(prefix_range("xyz").is_none());
+        assert!(prefix_range("").is_none());
+        assert!(prefix_range(&"a".repeat(64)).is_none());
     }
 
     #[tokio::test]
@@ -657,6 +1245,20 @@ mod tests {
             sqlx::Row::try_get::<String, _>(&limited[0], "id").unwrap(),
             "cc".repeat(32)
         );
+
+        // The depth bound stops before the root when only two rows fit.
+        let two = sqlx::query(SELECT_COMMITS)
+            .bind(hash(0xcc))
+            .bind(history.as_bytes().to_vec())
+            .bind(2_i64)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let ids: Vec<String> = two
+            .iter()
+            .map(|row| sqlx::Row::try_get(row, "id").unwrap())
+            .collect();
+        assert_eq!(ids, ["cc".repeat(32), "bb".repeat(32)]);
     }
 
     #[tokio::test]
@@ -699,5 +1301,323 @@ mod tests {
             .await
             .unwrap();
         assert!(missing.is_none());
+    }
+
+    #[tokio::test]
+    async fn gates_full_commit_reads_on_reachability_from_own_refs() {
+        let pool = test_support::pool().await;
+        let (organization, history, source) = seed_network(&pool, "source").await;
+        let fork = Uuid::now_v7();
+        test_support::seed_repository(&pool, &organization, &fork, &history, "fork").await;
+        seed_commit(&pool, &history, &hash(0xaa), 1).await;
+        seed_commit(&pool, &history, &hash(0xbb), 2).await;
+        seed_parent(&pool, &history, &hash(0xbb), &hash(0xaa)).await;
+        seed_ref(&pool, &source, &history, "refs/heads/main", &hash(0xaa)).await;
+        seed_ref(&pool, &fork, &history, "refs/heads/feature", &hash(0xbb)).await;
+
+        let store = SqlStore { pool: &pool };
+        let source = store
+            .repository("org-source", "source")
+            .await
+            .unwrap()
+            .unwrap();
+        let fork = store
+            .repository("org-source", "fork")
+            .await
+            .unwrap()
+            .unwrap();
+        let a = hash_str(0xaa);
+        let b = hash_str(0xbb);
+
+        assert!(
+            matches!(resolve_revision(&store, &source, &revision(&b)).await, Err(ResolveFailure::UnknownCommit(id)) if id == b)
+        );
+        assert_eq!(
+            resolve_revision(&store, &fork, &revision(&b))
+                .await
+                .unwrap()
+                .hex_string(),
+            b
+        );
+        assert_eq!(
+            resolve_revision(&store, &source, &revision(&a))
+                .await
+                .unwrap()
+                .hex_string(),
+            a
+        );
+        assert!(matches!(
+            resolve_revision(&store, &source, &revision("cccc")).await,
+            Err(ResolveFailure::UnknownCommitPrefix(_))
+        ));
+        assert!(matches!(
+            resolve_revision(&store, &source, &revision(&hash_str(0xcc))).await,
+            Err(ResolveFailure::UnknownCommit(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolves_refs_ancestors_and_overshoot_errors() {
+        let pool = test_support::pool().await;
+        let (_, history, repository_id) = seed_network(&pool, "my-project").await;
+        seed_commit(&pool, &history, &hash(0xaa), 1).await;
+        seed_commit(&pool, &history, &hash(0xbb), 2).await;
+        seed_commit(&pool, &history, &hash(0xcc), 3).await;
+        seed_parent(&pool, &history, &hash(0xbb), &hash(0xaa)).await;
+        seed_parent(&pool, &history, &hash(0xcc), &hash(0xbb)).await;
+        seed_ref(
+            &pool,
+            &repository_id,
+            &history,
+            "refs/heads/main",
+            &hash(0xcc),
+        )
+        .await;
+
+        let store = SqlStore { pool: &pool };
+        let repository = store
+            .repository("org-my-project", "my-project")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resolve_revision(&store, &repository, &revision("main"))
+                .await
+                .unwrap()
+                .hex_string(),
+            hash_str(0xcc)
+        );
+        assert_eq!(
+            resolve_revision(&store, &repository, &revision("main~2"))
+                .await
+                .unwrap()
+                .hex_string(),
+            hash_str(0xaa)
+        );
+        assert!(matches!(
+            resolve_revision(&store, &repository, &revision("main~3")).await,
+            Err(ResolveFailure::UnknownAncestor)
+        ));
+        assert!(matches!(
+            resolve_revision(&store, &repository, &revision("missing")).await,
+            Err(ResolveFailure::UnknownRef(_))
+        ));
+
+        seed_ref(
+            &pool,
+            &repository_id,
+            &history,
+            "refs/tags/main",
+            &hash(0xaa),
+        )
+        .await;
+        assert!(matches!(
+            resolve_revision(&store, &repository, &revision("main")).await,
+            Err(ResolveFailure::AmbiguousRef { .. })
+        ));
+        assert!(matches!(
+            resolve_revision(&store, &repository, &revision("tags/main~1")).await,
+            Err(ResolveFailure::UnknownAncestor)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ancestor_steps_follow_the_smallest_parent_hash() {
+        let pool = test_support::pool().await;
+        let (_, history, repository_id) = seed_network(&pool, "my-project").await;
+        seed_commit(&pool, &history, &hash(0xaa), 1).await;
+        seed_commit(&pool, &history, &hash(0xbb), 2).await;
+        seed_commit(&pool, &history, &hash(0xcc), 3).await;
+        seed_parent(&pool, &history, &hash(0xcc), &hash(0xaa)).await;
+        seed_parent(&pool, &history, &hash(0xcc), &hash(0xbb)).await;
+        seed_ref(
+            &pool,
+            &repository_id,
+            &history,
+            "refs/heads/main",
+            &hash(0xcc),
+        )
+        .await;
+
+        let store = SqlStore { pool: &pool };
+        let repository = store
+            .repository("org-my-project", "my-project")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resolve_revision(&store, &repository, &revision("main~1"))
+                .await
+                .unwrap()
+                .hex_string(),
+            hash_str(0xaa)
+        );
+        assert!(matches!(
+            resolve_revision(&store, &repository, &revision("main~2")).await,
+            Err(ResolveFailure::UnknownAncestor)
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolves_abbreviated_commits_and_respects_ref_shadowing() {
+        let pool = test_support::pool().await;
+        let (_, history, repository_id) = seed_network(&pool, "my-project").await;
+        seed_commit(&pool, &history, &hash(0xaa), 1).await;
+        seed_commit(&pool, &history, &hash(0xbb), 2).await;
+        seed_parent(&pool, &history, &hash(0xbb), &hash(0xaa)).await;
+        seed_ref(
+            &pool,
+            &repository_id,
+            &history,
+            "refs/heads/main",
+            &hash(0xbb),
+        )
+        .await;
+        // A ref spelled like abbreviated hex shadows the commit prefix.
+        seed_ref(
+            &pool,
+            &repository_id,
+            &history,
+            "refs/heads/aaaa",
+            &hash(0xbb),
+        )
+        .await;
+
+        let store = SqlStore { pool: &pool };
+        let repository = store
+            .repository("org-my-project", "my-project")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resolve_revision(&store, &repository, &revision("bbbb"))
+                .await
+                .unwrap()
+                .hex_string(),
+            hash_str(0xbb)
+        );
+        assert_eq!(
+            resolve_revision(&store, &repository, &revision("aaaa"))
+                .await
+                .unwrap()
+                .hex_string(),
+            hash_str(0xbb)
+        );
+        assert!(matches!(
+            resolve_revision(&store, &repository, &revision("ffff")).await,
+            Err(ResolveFailure::UnknownCommitPrefix(_))
+        ));
+        assert!(matches!(
+            resolve_revision(&store, &repository, &revision("HEAD")).await,
+            Err(ResolveFailure::UnsupportedRevision)
+        ));
+    }
+
+    #[tokio::test]
+    async fn short_commit_ambiguity_ignores_unreachable_commits() {
+        let pool = test_support::pool().await;
+        let (organization, history, source_id) = seed_network(&pool, "source").await;
+        let fork_id = Uuid::now_v7();
+        test_support::seed_repository(&pool, &organization, &fork_id, &history, "fork").await;
+        let first = prefixed_hash(0x01);
+        let second = prefixed_hash(0x02);
+        let third = prefixed_hash(0x03);
+        seed_commit(&pool, &history, &first, 1).await;
+        seed_commit(&pool, &history, &second, 2).await;
+        seed_commit(&pool, &history, &third, 3).await;
+        seed_ref(&pool, &source_id, &history, "refs/heads/main", &first).await;
+        seed_ref(&pool, &fork_id, &history, "refs/heads/main", &second).await;
+
+        let store = SqlStore { pool: &pool };
+        let source = store
+            .repository("org-source", "source")
+            .await
+            .unwrap()
+            .unwrap();
+        let fork = store
+            .repository("org-source", "fork")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resolve_revision(&store, &source, &revision("1234"))
+                .await
+                .unwrap()
+                .0,
+            first.as_slice()
+        );
+        assert_eq!(
+            resolve_revision(&store, &fork, &revision("1234"))
+                .await
+                .unwrap()
+                .0,
+            second.as_slice()
+        );
+
+        seed_ref(&pool, &source_id, &history, "refs/tags/other", &third).await;
+        match resolve_revision(&store, &source, &revision("1234"))
+            .await
+            .unwrap_err()
+        {
+            ResolveFailure::AmbiguousCommit { prefix, candidates } => {
+                assert_eq!(prefix, "1234");
+                let mut expected = vec![hex_commit(&first), hex_commit(&third)];
+                expected.sort();
+                let mut candidates = candidates;
+                candidates.sort();
+                assert_eq!(candidates, expected);
+            }
+            other => panic!("expected ambiguous commit, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn prefix_lookups_use_the_commit_range_index() {
+        let pool = test_support::pool().await;
+        let (_, history, _) = seed_network(&pool, "my-project").await;
+        seed_commit(&pool, &history, &hash(0xaa), 1).await;
+        seed_commit(&pool, &history, &hash(0xab), 2).await;
+        seed_commit(&pool, &history, &hash(0xba), 3).await;
+
+        let store = SqlStore { pool: &pool };
+        let matches = store.commits_with_prefix(&history, "aaaa").await.unwrap();
+        assert_eq!(matches, vec![CommitId([0xaa; 32])]);
+        let matches = store.commits_with_prefix(&history, "aba").await.unwrap();
+        assert_eq!(matches, vec![CommitId([0xab; 32])]);
+        let matches = store.commits_with_prefix(&history, "a").await.unwrap();
+        assert_eq!(matches.len(), 2);
+
+        let rows = sqlx::query(
+            "EXPLAIN QUERY PLAN
+             SELECT lower(hex(commit_hash)) FROM commits
+             WHERE history_id = ? AND commit_hash >= ? AND commit_hash < ?",
+        )
+        .bind(history.as_bytes().to_vec())
+        .bind(hash(0xaa))
+        .bind(hash(0xab))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let plan: Vec<String> = rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect();
+        assert!(
+            plan.iter().any(|step| step.contains("USING")
+                && (step.contains("INDEX") || step.contains("COVERING INDEX"))),
+            "prefix lookup must use the commit index, got {plan:?}"
+        );
+    }
+
+    fn prefixed_hash(tail: u8) -> Vec<u8> {
+        let mut hash = vec![tail; 32];
+        hash[0] = 0x12;
+        hash[1] = 0x34;
+        hash
+    }
+
+    fn hex_commit(bytes: &[u8]) -> String {
+        let array: [u8; 32] = bytes.try_into().unwrap();
+        CommitId(array).hex_string()
     }
 }

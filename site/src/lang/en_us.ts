@@ -609,18 +609,24 @@ export const copy: Dictionary = {
     eyebrow: "commits",
     loading: "Loading commits…",
     notFoundLabel: "404 / commits",
-    notFoundTitle: "Repository or revision not found",
+    notFoundTitle: "Revision not found",
     notFoundBody: (organization, name, revision) =>
       `No revision named "${revision}" exists in "${organization}/${name}" on this host.`,
+    repositoryNotFoundTitle: "Repository not found",
+    repositoryNotFoundBody: (organization, name) =>
+      `No repository named "${organization}/${name}" exists on this host.`,
     backHome: "Back to home",
     invalidLabel: "commits",
     invalidTitle: "Invalid revision",
     invalidBody: (revision) =>
       `"${revision}" is not a commit hash, branch name, or tag name.`,
+    missingRevisionBody: "A revision is required.",
     ambiguousLabel: "409 / ambiguous revision",
     ambiguousTitle: "This name is ambiguous",
     ambiguousBody: (revision) =>
       `"${revision}" is both a branch and a tag. Choose the ref you meant.`,
+    ambiguousCommitBody: (organization, name, revision) =>
+      `The abbreviated commit ID "${revision}" matches more than one commit in "${organization}/${name}". Enter a longer prefix.`,
     ambiguousHint: "Open one explicitly:",
     errorLabel: "commits",
     errorTitle: "Could not load the commit history",
@@ -629,8 +635,13 @@ export const copy: Dictionary = {
     retry: "Try again",
     breadcrumb: "Breadcrumb",
     heading: "Commit history",
-    summary: (count) =>
-      `${count.toLocaleString("en-US")} ${count === 1 ? "commit" : "commits"}`,
+    summary: (count, capped) =>
+      capped
+        ? `Showing the latest ${count.toLocaleString("en-US")} commits`
+        : `${count.toLocaleString("en-US")} ${count === 1 ? "commit" : "commits"}`,
+    listCountCapped: (count) => `first ${count.toLocaleString("en-US")}`,
+    cappedNotice: (limit) =>
+      `Only the latest ${limit.toLocaleString("en-US")} commits are shown.`,
     listTitle: "Commits",
     target: "target",
     kinds: {
