@@ -496,12 +496,22 @@ mod tests {
     }
 
     async fn seed_commit(pool: &SqlitePool, history: &Uuid, commit: &[u8], created_at_ms: i64) {
+        let root = hash(0xee);
+        sqlx::query("INSERT OR IGNORE INTO root_tree (history_id, hash, node) VALUES (?, ?, ?)")
+            .bind(history.as_bytes().to_vec())
+            .bind(root.clone())
+            .bind(vec![0u8])
+            .execute(pool)
+            .await
+            .unwrap();
         sqlx::query(
-            "INSERT INTO commits (history_id, commit_hash, created_at_ms) VALUES (?, ?, ?)",
+            "INSERT INTO commits (history_id, commit_hash, created_at_ms, root_hash)
+             VALUES (?, ?, ?, ?)",
         )
         .bind(history.as_bytes().to_vec())
         .bind(commit.to_vec())
         .bind(created_at_ms)
+        .bind(root)
         .execute(pool)
         .await
         .unwrap();
