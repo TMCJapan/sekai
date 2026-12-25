@@ -2,16 +2,15 @@
 //!
 //! One credential per remote base URL, preferably kept in the platform's
 //! secure store (macOS Keychain, Windows Credential Manager, the Secret
-//! Service on Linux) through `keyring`. When no platform store is available
-//! (headless Linux without a Secret Service, for example), `save` falls back
-//! to an owner-only JSON file under the user's config directory. The remote
-//! URL is canonicalized into the entry name, so every spelling of one base
-//! names one credential.
+//! Service on Linux) through `keyring-core` and its platform store crates.
+//! When no platform store is available (headless Linux without a Secret
+//! Service, for example), `save` falls back to an owner-only JSON file under
+//! the user's config directory. The remote URL is canonicalized into the
+//! entry name, so every spelling of one base names one credential.
 //!
 //! The API is synchronous. On Linux the Secret Service backend runs over
-//! zbus with its tokio feature: call these functions from a blocking thread
-//! (`tokio::task::spawn_blocking`), never from a runtime worker thread, or
-//! the bus round trip can deadlock (keyring-rs issue #132).
+//! zbus: call these functions from a blocking thread (`tokio::task::spawn_blocking`),
+//! never from a runtime worker thread, or the bus round trip can deadlock.
 
 use std::path::PathBuf;
 
@@ -61,7 +60,7 @@ pub struct StoredCredential {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("OS keyring operation failed")]
-    Keyring(#[from] keyring::Error),
+    Keyring(#[from] keyring_core::Error),
     #[error("fallback credential file operation failed")]
     File(#[from] std::io::Error),
     #[error("stored credential is not valid JSON")]
@@ -70,7 +69,7 @@ pub enum Error {
     NoConfigDir,
     #[error("OS keyring operation failed ({keyring}) and the fallback credential file failed")]
     Fallback {
-        keyring: keyring::Error,
+        keyring: keyring_core::Error,
         #[source]
         file: Box<Self>,
     },

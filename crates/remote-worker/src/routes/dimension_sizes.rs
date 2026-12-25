@@ -26,12 +26,27 @@ type Hash = [u8; 32];
 
 /// Bound on bound parameters per D1 statement (kept below D1's limit).
 const QUERY_BATCH: usize = 60;
+/// Bound on statements per D1 batch call for listing lookups.
+const STATEMENT_BATCH: usize = 32;
+/// Bound on cached dimension-size statements issued for one listing. Larger
+/// listings skip the remaining lookups and report zero for those repositories
+/// instead of exceeding D1's per-invocation query budget.
+const MAX_LISTING_SIZE_STATEMENTS: usize = 64;
+/// Bound on `(history_id, hash)` pairs per cached size lookup (two bound
+/// parameters per pair), letting one statement cover multiple histories.
+const SIZE_QUERY_PAIRS: usize = QUERY_BATCH / 2;
 
 /// Bound on hashes one legacy read fallback may walk across cached-size,
 /// tree-node, and blob queries. A pre-migration snapshot with more entries
 /// than this skips the optional storage list instead of spending the whole
 /// Worker query budget on one page view.
 const MAX_LEGACY_WALK_HASHES: usize = 2048;
+
+/// Bound on D1 statements issued by legacy size fallbacks per request. A
+/// repository listing shares one budget across every legacy history so
+/// pre-migration repositories cannot collectively exhaust D1's per-invocation
+/// query budget; histories reached after it is spent report zero.
+const MAX_LEGACY_WALK_STATEMENTS: usize = 256;
 
 /// Rows per multi-row size-cache insert (three bound parameters per row).
 const SIZE_INSERT_ROWS: usize = QUERY_BATCH / 3;
@@ -125,6 +140,25 @@ fn log_error(message: &str) {
 
 #[cfg(not(target_arch = "wasm32"))]
 const fn log_error(_message: &str) {}
+
+#[derive(Deserialize)]
+struct HistorySizeRow {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    history_id: Uuid,
+    hash: Vec<u8>,
+    bytes: i64,
+}
+
+/// Active main snapshot root of one repository in a listing.
+pub(crate) struct SnapshotRoot {
+    pub history_id: Uuid,
+    pub hash: Vec<u8>,
+    pub node: Vec<u8>,
+}
+
+struct SizeQuery {
+    pairs: Vec<(Uuid, Hash)>,
+}
 
 fn storage_error(detail: impl std::fmt::Display) -> ApiError {
     log_error(&format!("dimension size storage failed: {detail}"));
@@ -283,6 +317,11 @@ trait DimensionStore {
         hashes: &BTreeSet<Hash>,
     ) -> Result<BTreeMap<Hash, u64>, ApiError>;
 
+    async fn cached_dimension_sizes_batched(
+        &self,
+        needs: &BTreeMap<Uuid, BTreeSet<Hash>>,
+    ) -> Result<BTreeMap<(Uuid, Hash), Option<u64>>, ApiError>;
+
     async fn nodes(
         &self,
         history_id: &Uuid,
@@ -335,6 +374,13 @@ impl DimensionStore for D1DimensionStore<'_> {
         );
         let rows: Vec<SizeRow> = query_by_hashes(self.db, &select, history_id, hashes).await?;
         parse_size_rows(rows)
+    }
+
+    async fn cached_dimension_sizes_batched(
+        &self,
+        needs: &BTreeMap<Uuid, BTreeSet<Hash>>,
+    ) -> Result<BTreeMap<(Uuid, Hash), Option<u64>>, ApiError> {
+        load_cached_dimension_sizes_batched(self.db, needs).await
     }
 
     async fn nodes(
@@ -433,15 +479,49 @@ impl HashBudget {
     }
 }
 
+struct StatementBudget {
+    remaining: usize,
+}
+
+impl StatementBudget {
+    const fn new(limit: usize) -> Self {
+        Self { remaining: limit }
+    }
+
+    const fn charge(&mut self, statements: usize) -> bool {
+        let Some(remaining) = self.remaining.checked_sub(statements) else {
+            return false;
+        };
+        self.remaining = remaining;
+        true
+    }
+}
+
+const fn query_statements(hashes: usize) -> usize {
+    hashes.div_ceil(QUERY_BATCH)
+}
+
+const fn insert_statements(entries: usize) -> usize {
+    entries.div_ceil(SIZE_INSERT_ROWS)
+}
+
 /// Cache computed sizes after a fallback walk. The cache is derived state and
-/// the sizes are already in hand, so a failed write only means the next view
-/// recomputes them instead of failing this one.
+/// the sizes are already in hand, so a failed or budget-skipped write only
+/// means the next view recomputes them instead of failing this one.
 async fn cache_fallback_sizes<S: DimensionStore>(
     store: &S,
     history_id: &Uuid,
     kind: TreeKind,
     sizes: &BTreeMap<Hash, u64>,
+    statements: &mut StatementBudget,
 ) {
+    if sizes.is_empty() {
+        return;
+    }
+    if !statements.charge(insert_statements(sizes.len())) {
+        log_error("dimension size cache write skipped: statement budget exhausted");
+        return;
+    }
     if let Err(err) = store.cache_sizes(history_id, kind, sizes).await {
         log_error(&format!(
             "dimension size cache write failed: {}",
@@ -455,8 +535,12 @@ async fn load_region_sizes<S: DimensionStore>(
     history_id: &Uuid,
     hashes: &BTreeSet<Hash>,
     budget: &mut HashBudget,
+    statements: &mut StatementBudget,
 ) -> Result<Option<BTreeMap<Hash, u64>>, ApiError> {
     if !budget.charge(hashes.len()) {
+        return Ok(None);
+    }
+    if !statements.charge(query_statements(hashes.len())) {
         return Ok(None);
     }
     let mut sizes = store
@@ -471,6 +555,9 @@ async fn load_region_sizes<S: DimensionStore>(
         return Ok(Some(sizes));
     }
     if !budget.charge(missing.len()) {
+        return Ok(None);
+    }
+    if !statements.charge(query_statements(missing.len())) {
         return Ok(None);
     }
     let nodes = store.nodes(history_id, TreeKind::Region, &missing).await?;
@@ -489,6 +576,9 @@ async fn load_region_sizes<S: DimensionStore>(
     if !budget.charge(all_blobs.len()) {
         return Ok(None);
     }
+    if !statements.charge(query_statements(all_blobs.len())) {
+        return Ok(None);
+    }
     let blob_sizes = store.blob_sizes(history_id, &all_blobs).await?;
     let mut computed = BTreeMap::new();
     for (hash, blobs) in region_blobs {
@@ -496,7 +586,7 @@ async fn load_region_sizes<S: DimensionStore>(
         sizes.insert(hash, bytes);
         computed.insert(hash, bytes);
     }
-    cache_fallback_sizes(store, history_id, TreeKind::Region, &computed).await;
+    cache_fallback_sizes(store, history_id, TreeKind::Region, &computed, statements).await;
     Ok(Some(sizes))
 }
 
@@ -506,7 +596,11 @@ async fn load_dimension_sizes<S: DimensionStore>(
     hashes: &BTreeSet<Hash>,
 ) -> Result<Option<BTreeMap<Hash, u64>>, ApiError> {
     let mut budget = HashBudget::new(MAX_LEGACY_WALK_HASHES);
+    let mut statements = StatementBudget::new(MAX_LEGACY_WALK_STATEMENTS);
     if !budget.charge(hashes.len()) {
+        return Ok(None);
+    }
+    if !statements.charge(query_statements(hashes.len())) {
         return Ok(None);
     }
     let mut sizes = store
@@ -520,13 +614,36 @@ async fn load_dimension_sizes<S: DimensionStore>(
     if missing.is_empty() {
         return Ok(Some(sizes));
     }
+    let Some(computed) =
+        load_uncached_dimension_sizes(store, history_id, &missing, &mut budget, &mut statements)
+            .await?
+    else {
+        return Ok(None);
+    };
+    sizes.extend(computed);
+    Ok(Some(sizes))
+}
+
+async fn load_uncached_dimension_sizes<S: DimensionStore>(
+    store: &S,
+    history_id: &Uuid,
+    missing: &BTreeSet<Hash>,
+    budget: &mut HashBudget,
+    statements: &mut StatementBudget,
+) -> Result<Option<BTreeMap<Hash, u64>>, ApiError> {
+    if missing.is_empty() {
+        return Ok(Some(BTreeMap::new()));
+    }
     if !budget.charge(missing.len()) {
         return Ok(None);
     }
-    let nodes = store.nodes(history_id, TreeKind::Dim, &missing).await?;
+    if !statements.charge(query_statements(missing.len())) {
+        return Ok(None);
+    }
+    let nodes = store.nodes(history_id, TreeKind::Dim, missing).await?;
     let mut dim_regions = BTreeMap::new();
     let mut all_regions = BTreeSet::new();
-    for hash in &missing {
+    for hash in missing {
         let node = nodes.get(hash).ok_or_else(|| {
             storage_error(format!("dim tree node {} is missing", hex_hash(*hash)))
         })?;
@@ -537,18 +654,211 @@ async fn load_dimension_sizes<S: DimensionStore>(
         dim_regions.insert(*hash, regions);
     }
     let Some(region_sizes) =
-        load_region_sizes(store, history_id, &all_regions, &mut budget).await?
+        load_region_sizes(store, history_id, &all_regions, budget, statements).await?
     else {
         return Ok(None);
     };
     let mut computed = BTreeMap::new();
     for (hash, regions) in dim_regions {
         let bytes = sum_referenced(&regions, &region_sizes, "region")?;
-        sizes.insert(hash, bytes);
         computed.insert(hash, bytes);
     }
-    cache_fallback_sizes(store, history_id, TreeKind::Dim, &computed).await;
-    Ok(Some(sizes))
+    cache_fallback_sizes(store, history_id, TreeKind::Dim, &computed, statements).await;
+    Ok(Some(computed))
+}
+
+fn size_query_sql(pair_count: usize) -> String {
+    let mut pairs = String::with_capacity(pair_count.saturating_mul(6));
+    for index in 0..pair_count {
+        if index > 0 {
+            pairs.push(',');
+        }
+        pairs.push_str("(?,?)");
+    }
+    format!(
+        "SELECT history_id, hash, bytes FROM dim_tree_sizes \
+         WHERE (history_id, hash) IN ({pairs})"
+    )
+}
+
+/// Pack the needed `(history_id, hash)` pairs into bounded statements.
+/// Returns whether pairs beyond `max_statements` were dropped.
+fn plan_size_queries(
+    needs: &BTreeMap<Uuid, BTreeSet<Hash>>,
+    max_statements: usize,
+) -> (Vec<SizeQuery>, bool) {
+    let mut pairs = needs
+        .iter()
+        .flat_map(|(history_id, hashes)| hashes.iter().map(move |hash| (*history_id, *hash)));
+    let mut queries = Vec::new();
+    loop {
+        let batch: Vec<(Uuid, Hash)> = pairs.by_ref().take(SIZE_QUERY_PAIRS).collect();
+        if batch.is_empty() {
+            return (queries, false);
+        }
+        if queries.len() == max_statements {
+            return (queries, true);
+        }
+        queries.push(SizeQuery { pairs: batch });
+    }
+}
+
+async fn load_cached_dimension_sizes_batched(
+    db: &D1Database,
+    needs: &BTreeMap<Uuid, BTreeSet<Hash>>,
+) -> Result<BTreeMap<(Uuid, Hash), Option<u64>>, ApiError> {
+    let (queries, truncated) = plan_size_queries(needs, MAX_LISTING_SIZE_STATEMENTS);
+    if truncated {
+        log_error("repository listing size lookup exceeds the statement cap");
+    }
+    // Requested pairs start as missing; pairs dropped by the statement cap
+    // stay absent so they neither trigger the legacy walk nor produce a
+    // partial total.
+    let mut sizes = BTreeMap::new();
+    for query in &queries {
+        for pair in &query.pairs {
+            sizes.insert(*pair, None);
+        }
+    }
+    for group in queries.chunks(STATEMENT_BATCH) {
+        let mut prepared = Vec::with_capacity(group.len());
+        for query in group {
+            let sql = size_query_sql(query.pairs.len());
+            let mut binds = Vec::with_capacity(query.pairs.len() * 2);
+            for (history_id, hash) in &query.pairs {
+                binds.push(D1Type::Blob(history_id.as_bytes()));
+                binds.push(D1Type::Blob(&hash[..]));
+            }
+            prepared.push(
+                db.prepare(sql.as_str())
+                    .bind_refs(&binds)
+                    .map_err(storage_error)?,
+            );
+        }
+        let results = db.batch(prepared).await.map_err(storage_error)?;
+        for result in results {
+            let rows: Vec<HistorySizeRow> = result.results().map_err(storage_error)?;
+            for row in rows {
+                let hash = hash_from_vec(row.hash)?;
+                let bytes = u64::try_from(row.bytes)
+                    .map_err(|_| storage_error("stored dimension size is negative"))?;
+                sizes.insert((row.history_id, hash), Some(bytes));
+            }
+        }
+    }
+    Ok(sizes)
+}
+
+fn snapshot_root_hashes(snapshot: &SnapshotRoot) -> Result<Vec<Hash>, ApiError> {
+    let root_hash = hash_from_vec(snapshot.hash.clone())?;
+    let root = RootNode::decode(&snapshot.node, RootHash::new(root_hash)).map_err(|err| {
+        storage_error(format!(
+            "root tree {} is invalid: {err}",
+            hex_hash(root_hash)
+        ))
+    })?;
+    Ok(root
+        .entries()
+        .iter()
+        .map(|entry| *entry.hash().as_bytes())
+        .collect())
+}
+
+/// Total stored payload bytes of each listed repository's active main
+/// snapshot, in the same order as `snapshots`. Cached dimension sizes are
+/// fetched in batched D1 calls; legacy snapshots without cached rows fall
+/// back per history under their own hash budget and a statement budget shared
+/// across the listing. Unreadable snapshots and walks that exceed either
+/// budget report zero instead of failing the whole listing.
+async fn snapshot_totals_with_store_and_budget<S: DimensionStore>(
+    store: &S,
+    snapshots: &[SnapshotRoot],
+    statements: &mut StatementBudget,
+) -> Result<Vec<u64>, ApiError> {
+    if snapshots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut snapshot_hashes: Vec<Vec<Hash>> = Vec::with_capacity(snapshots.len());
+    let mut needs: BTreeMap<Uuid, BTreeSet<Hash>> = BTreeMap::new();
+    for snapshot in snapshots {
+        match snapshot_root_hashes(snapshot) {
+            Ok(hashes) => {
+                needs
+                    .entry(snapshot.history_id)
+                    .or_default()
+                    .extend(hashes.iter().copied());
+                snapshot_hashes.push(hashes);
+            }
+            Err(err) => {
+                log_error(&format!(
+                    "repository listing skipped unreadable snapshot {}: {}",
+                    snapshot.history_id, err.message
+                ));
+                snapshot_hashes.push(Vec::new());
+            }
+        }
+    }
+
+    let mut sizes = store.cached_dimension_sizes_batched(&needs).await?;
+    for (history_id, hashes) in &needs {
+        let missing: BTreeSet<Hash> = hashes
+            .iter()
+            .filter(|hash| matches!(sizes.get(&(*history_id, **hash)), Some(None)))
+            .copied()
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let mut budget = HashBudget::new(MAX_LEGACY_WALK_HASHES);
+        match load_uncached_dimension_sizes(store, history_id, &missing, &mut budget, statements)
+            .await
+        {
+            Ok(Some(extra)) => {
+                for (hash, bytes) in extra {
+                    sizes.insert((*history_id, hash), Some(bytes));
+                }
+            }
+            Ok(None) => log_error("legacy snapshot exceeds the dimension size walk budget"),
+            Err(err) => log_error(&format!(
+                "legacy snapshot size walk failed for history {history_id}: {}",
+                err.message
+            )),
+        }
+    }
+
+    let mut totals = Vec::with_capacity(snapshots.len());
+    for (snapshot, hashes) in snapshots.iter().zip(&snapshot_hashes) {
+        let mut total = 0u64;
+        let mut complete = true;
+        for hash in hashes {
+            let Some(Some(bytes)) = sizes.get(&(snapshot.history_id, *hash)).copied() else {
+                complete = false;
+                break;
+            };
+            total = total
+                .checked_add(bytes)
+                .ok_or_else(|| storage_error("repository size overflow"))?;
+        }
+        totals.push(if complete { total } else { 0 });
+    }
+    Ok(totals)
+}
+
+async fn snapshot_totals_with_store<S: DimensionStore>(
+    store: &S,
+    snapshots: &[SnapshotRoot],
+) -> Result<Vec<u64>, ApiError> {
+    let mut statements = StatementBudget::new(MAX_LEGACY_WALK_STATEMENTS);
+    snapshot_totals_with_store_and_budget(store, snapshots, &mut statements).await
+}
+
+/// Total stored payload bytes of each listed repository's active main
+/// snapshot, in the same order as `snapshots`.
+pub(crate) async fn snapshot_totals(
+    db: &D1Database,
+    snapshots: &[SnapshotRoot],
+) -> Result<Vec<u64>, ApiError> {
+    snapshot_totals_with_store(&D1DimensionStore { db }, snapshots).await
 }
 
 async fn load_repository_dimensions<S: DimensionStore>(
@@ -854,6 +1164,42 @@ mod tests {
             Ok(out)
         }
 
+        async fn cached_dimension_sizes_batched(
+            &self,
+            needs: &BTreeMap<Uuid, BTreeSet<Hash>>,
+        ) -> Result<BTreeMap<(Uuid, Hash), Option<u64>>, ApiError> {
+            let (queries, _) = plan_size_queries(needs, MAX_LISTING_SIZE_STATEMENTS);
+            let mut out = BTreeMap::new();
+            for query in &queries {
+                for pair in &query.pairs {
+                    out.insert(*pair, None);
+                }
+            }
+            for query in queries {
+                let sql = size_query_sql(query.pairs.len());
+                let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+                for (history_id, hash) in &query.pairs {
+                    statement = statement
+                        .bind(history_id.as_bytes().to_vec())
+                        .bind(hash.to_vec());
+                }
+                let rows = statement.fetch_all(self.pool).await.map_err(sqlite_error)?;
+                for row in rows {
+                    let history_raw: Vec<u8> = row.try_get("history_id").map_err(sqlite_error)?;
+                    let history_id = Uuid::from_slice(&history_raw).map_err(sqlite_error)?;
+                    let hash_raw: Vec<u8> = row.try_get("hash").map_err(sqlite_error)?;
+                    let hash: Hash = hash_raw
+                        .try_into()
+                        .map_err(|_| sqlite_error("stored hash is not 32 bytes"))?;
+                    let bytes =
+                        u64::try_from(row.try_get::<i64, _>("bytes").map_err(sqlite_error)?)
+                            .map_err(sqlite_error)?;
+                    out.insert((history_id, hash), Some(bytes));
+                }
+            }
+            Ok(out)
+        }
+
         async fn nodes(
             &self,
             history_id: &Uuid,
@@ -1120,5 +1466,292 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn snapshot_totals_reads_cached_sizes_in_listing_order() {
+        let pool = test_support::pool().await;
+        let history_a = Uuid::from_u128(1);
+        let history_b = Uuid::from_u128(2);
+        let dim_a = hash32(0x51);
+        let dim_b1 = hash32(0x52);
+        let dim_b2 = hash32(0x53);
+        let (root_a_hash, root_a) = root_node_bytes(&[(Dimension::OVERWORLD.raw(), dim_a)]);
+        let (root_b_hash, root_b) = root_node_bytes(&[
+            (Dimension::OVERWORLD.raw(), dim_b1),
+            (Dimension::NETHER.raw(), dim_b2),
+        ]);
+
+        for (history, dims) in [
+            (history_a, vec![(dim_a, 4096)]),
+            (history_b, vec![(dim_b1, 512), (dim_b2, 128)]),
+        ] {
+            test_support::seed_history(&pool, &history).await;
+            for (dim, bytes) in dims {
+                insert_node(&pool, "dim_tree", &history, dim, &[0u8; 44]).await;
+                insert_size_row(&pool, "dim_tree_sizes", &history, dim, bytes).await;
+            }
+        }
+        let snapshots = [
+            SnapshotRoot {
+                history_id: history_b,
+                hash: root_b_hash.to_vec(),
+                node: root_b,
+            },
+            SnapshotRoot {
+                history_id: history_a,
+                hash: root_a_hash.to_vec(),
+                node: root_a,
+            },
+        ];
+        let store = SqliteDimensionStore { pool: &pool };
+        let totals = snapshot_totals_with_store(&store, &snapshots)
+            .await
+            .unwrap();
+        assert_eq!(totals, vec![640, 4096]);
+    }
+
+    #[tokio::test]
+    async fn snapshot_totals_walks_and_caches_legacy_sizes() {
+        let pool = test_support::pool().await;
+        let history = Uuid::from_u128(3);
+        let blob = hash32(0xa1);
+        let (region, region_node) = region_node_bytes(&[(0, 0, blob)]);
+        let (dim, dim_node) = dim_node_bytes(&[(RegionKind::Region, 0, 0, region)]);
+        let (root_hash, root_bytes) = root_node_bytes(&[(Dimension::OVERWORLD.raw(), dim)]);
+        test_support::seed_history(&pool, &history).await;
+        insert_node(&pool, "dim_tree", &history, dim, &dim_node).await;
+        insert_node(&pool, "region_tree", &history, region, &region_node).await;
+        insert_blob(&pool, &history, blob, &[1u8; 10]).await;
+
+        let snapshots = [SnapshotRoot {
+            history_id: history,
+            hash: root_hash.to_vec(),
+            node: root_bytes,
+        }];
+        let store = SqliteDimensionStore { pool: &pool };
+        let totals = snapshot_totals_with_store(&store, &snapshots)
+            .await
+            .unwrap();
+        assert_eq!(totals, vec![10]);
+        assert_eq!(
+            size_rows(&pool, "dim_tree_sizes", &history).await.get(&dim),
+            Some(&10)
+        );
+        assert_eq!(
+            size_rows(&pool, "region_tree_sizes", &history)
+                .await
+                .get(&region),
+            Some(&10)
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_totals_isolates_legacy_walk_budgets_per_history() {
+        let pool = test_support::pool().await;
+        let oversized_history = Uuid::from_u128(10);
+        let valid_history = Uuid::from_u128(20);
+
+        // This snapshot charges the walk budget twice for its 1023 region
+        // hashes, then fails on the missing region nodes.
+        let entries: Vec<(RegionKind, i32, i32, Hash)> = (0..1023)
+            .map(|index| {
+                (
+                    RegionKind::Region,
+                    i32::try_from(index).unwrap(),
+                    0,
+                    indexed_hash(index),
+                )
+            })
+            .collect();
+        let (oversized_dim, oversized_dim_node) = dim_node_bytes(&entries);
+        let (oversized_root_hash, oversized_root) =
+            root_node_bytes(&[(Dimension::OVERWORLD.raw(), oversized_dim)]);
+        test_support::seed_history(&pool, &oversized_history).await;
+        insert_node(
+            &pool,
+            "dim_tree",
+            &oversized_history,
+            oversized_dim,
+            &oversized_dim_node,
+        )
+        .await;
+
+        let valid_blob = hash32(0xb2);
+        let mut valid_regions = Vec::with_capacity(100);
+        test_support::seed_history(&pool, &valid_history).await;
+        for index in 0..100 {
+            let cx = u8::try_from(index % 32).unwrap();
+            let cz = u8::try_from(index / 32).unwrap();
+            let (region, region_node) = region_node_bytes(&[(cx, cz, valid_blob)]);
+            insert_node(&pool, "region_tree", &valid_history, region, &region_node).await;
+            valid_regions.push(region);
+        }
+        let (valid_dim, valid_dim_node) = dim_node_bytes(
+            &valid_regions
+                .iter()
+                .enumerate()
+                .map(|(index, region)| {
+                    (
+                        RegionKind::Region,
+                        i32::try_from(index).unwrap(),
+                        0,
+                        *region,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+        let (valid_root_hash, valid_root) =
+            root_node_bytes(&[(Dimension::OVERWORLD.raw(), valid_dim)]);
+        insert_node(
+            &pool,
+            "dim_tree",
+            &valid_history,
+            valid_dim,
+            &valid_dim_node,
+        )
+        .await;
+        insert_blob(&pool, &valid_history, valid_blob, &[2u8; 7]).await;
+
+        let snapshots = [
+            SnapshotRoot {
+                history_id: oversized_history,
+                hash: oversized_root_hash.to_vec(),
+                node: oversized_root,
+            },
+            SnapshotRoot {
+                history_id: valid_history,
+                hash: valid_root_hash.to_vec(),
+                node: valid_root,
+            },
+        ];
+        let store = SqliteDimensionStore { pool: &pool };
+        let totals = snapshot_totals_with_store(&store, &snapshots)
+            .await
+            .unwrap();
+        assert_eq!(totals, vec![0, 700]);
+    }
+
+    #[tokio::test]
+    async fn snapshot_totals_shares_legacy_statement_budget_across_histories() {
+        let pool = test_support::pool().await;
+        let history_a = Uuid::from_u128(40);
+        let history_b = Uuid::from_u128(41);
+        let mut snapshots = Vec::new();
+        for (history, byte) in [(history_a, 0xc1u8), (history_b, 0xc2u8)] {
+            let blob = hash32(byte);
+            let (region, region_bytes) = region_node_bytes(&[(0, 0, blob)]);
+            let (dim, dim_bytes) = dim_node_bytes(&[(RegionKind::Region, 0, 0, region)]);
+            let (root_hash, root_bytes) = root_node_bytes(&[(Dimension::OVERWORLD.raw(), dim)]);
+            test_support::seed_history(&pool, &history).await;
+            insert_node(&pool, "dim_tree", &history, dim, &dim_bytes).await;
+            insert_node(&pool, "region_tree", &history, region, &region_bytes).await;
+            insert_blob(&pool, &history, blob, &[byte; 10]).await;
+            snapshots.push(SnapshotRoot {
+                history_id: history,
+                hash: root_hash.to_vec(),
+                node: root_bytes,
+            });
+        }
+
+        // Six statements per one-region legacy walk; the shared budget lets
+        // the first history finish and leaves too little for the second.
+        let store = SqliteDimensionStore { pool: &pool };
+        let mut statements = StatementBudget::new(8);
+        let totals = snapshot_totals_with_store_and_budget(&store, &snapshots, &mut statements)
+            .await
+            .unwrap();
+        assert_eq!(totals, vec![10, 0]);
+        assert_eq!(
+            size_rows(&pool, "dim_tree_sizes", &history_a).await.len(),
+            1
+        );
+        assert!(
+            size_rows(&pool, "dim_tree_sizes", &history_b)
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_totals_reports_zero_for_unreadable_snapshots() {
+        let pool = test_support::pool().await;
+        let invalid_root = SnapshotRoot {
+            history_id: Uuid::from_u128(30),
+            hash: vec![0u8; 32],
+            node: vec![1, 2, 3],
+        };
+
+        let missing_node_history = Uuid::from_u128(31);
+        let missing_dim = hash32(0x61);
+        let (missing_root_hash, missing_root) =
+            root_node_bytes(&[(Dimension::OVERWORLD.raw(), missing_dim)]);
+        test_support::seed_history(&pool, &missing_node_history).await;
+        let missing_node_snapshot = SnapshotRoot {
+            history_id: missing_node_history,
+            hash: missing_root_hash.to_vec(),
+            node: missing_root,
+        };
+
+        let valid_history = Uuid::from_u128(32);
+        let valid_dim = hash32(0x62);
+        let (valid_root_hash, valid_root) =
+            root_node_bytes(&[(Dimension::OVERWORLD.raw(), valid_dim)]);
+        test_support::seed_history(&pool, &valid_history).await;
+        insert_node(&pool, "dim_tree", &valid_history, valid_dim, &[0u8; 44]).await;
+        insert_size_row(&pool, "dim_tree_sizes", &valid_history, valid_dim, 2048).await;
+        let valid_snapshot = SnapshotRoot {
+            history_id: valid_history,
+            hash: valid_root_hash.to_vec(),
+            node: valid_root,
+        };
+
+        let snapshots = [invalid_root, missing_node_snapshot, valid_snapshot];
+        let store = SqliteDimensionStore { pool: &pool };
+        let totals = snapshot_totals_with_store(&store, &snapshots)
+            .await
+            .unwrap();
+        assert_eq!(totals, vec![0, 0, 2048]);
+    }
+
+    #[test]
+    fn plans_size_queries_across_histories_with_statement_cap() {
+        let history_a = Uuid::from_u128(1);
+        let history_b = Uuid::from_u128(2);
+        let mut needs = BTreeMap::new();
+        needs.insert(
+            history_a,
+            (0..31).map(indexed_hash).collect::<BTreeSet<Hash>>(),
+        );
+        needs.insert(
+            history_b,
+            (100..105).map(indexed_hash).collect::<BTreeSet<Hash>>(),
+        );
+
+        let (queries, truncated) = plan_size_queries(&needs, MAX_LISTING_SIZE_STATEMENTS);
+        assert!(!truncated);
+        assert_eq!(queries.len(), 2);
+        assert_eq!(queries[0].pairs.len(), SIZE_QUERY_PAIRS);
+        assert_eq!(queries[1].pairs.len(), 6);
+        let mut pairs: Vec<(Uuid, Hash)> = queries
+            .iter()
+            .flat_map(|query| query.pairs.iter().copied())
+            .collect();
+        pairs.sort_unstable();
+        let mut expected: Vec<(Uuid, Hash)> = needs
+            .iter()
+            .flat_map(|(history_id, hashes)| hashes.iter().map(move |hash| (*history_id, *hash)))
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(pairs, expected);
+
+        let (queries, truncated) = plan_size_queries(&needs, 1);
+        assert!(truncated);
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].pairs.len(), SIZE_QUERY_PAIRS);
+
+        let (queries, truncated) = plan_size_queries(&needs, 0);
+        assert!(truncated);
+        assert!(queries.is_empty());
     }
 }
