@@ -16,6 +16,7 @@ export const REPO_DESCRIPTION_MAX_BYTES = 1024;
 
 const REPO_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const encoder = new TextEncoder();
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 
 export type RepoNameIssue = "empty" | "too-long" | "invalid" | "traversal";
 
@@ -41,6 +42,21 @@ export function repoNameIssue(value: string): RepoNameIssue | null {
 
 export function utf8Length(value: string): number {
   return encoder.encode(value).length;
+}
+
+/** Format stored payload bytes using binary units. */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const digits = unit === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${value.toFixed(digits)} ${BYTE_UNITS[unit]}`;
 }
 
 /** List repositories, optionally narrowed to one organization. */

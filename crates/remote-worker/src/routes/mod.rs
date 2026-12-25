@@ -8,6 +8,7 @@
 //! profile pages and follows.
 
 mod auth;
+mod dimension_sizes;
 mod health;
 mod organizations;
 mod repos;

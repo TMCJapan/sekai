@@ -105,7 +105,7 @@ anonymous:
 | DELETE | `/v1/organizations/:name/avatar` | Remove the avatar (members)             |
 | GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
 | POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
-| GET    | `/v1/repos/:organization/:name` | Public detail plus the viewer's star state |
+| GET    | `/v1/repos/:organization/:name` | Public detail plus the viewer's star state and active snapshot dimension storage |
 | GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles with account ids |
 | POST   | `/v1/repos/:organization/:name/star` | Star the repository (signed in, idempotent) |
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
@@ -233,7 +233,7 @@ curl -b cookies.txt -X POST http://localhost:8787/v1/repos \
 curl 'http://localhost:8787/v1/repos?organization=my-org'
 # 200 [{"organization":"my-org","name":"my-project","description":"My new repository"}]
 curl http://localhost:8787/v1/repos/my-org/my-project
-# 200 {"organization":"my-org","name":"my-project","description":"My new repository","starCount":0,"starred":false}
+# 200 {"organization":"my-org","name":"my-project","description":"My new repository","starCount":0,"starred":false,"dimensions":[]}
 curl http://localhost:8787/v1/repos/my-org/my-project/stargazers
 # 200 []
 curl -b cookies.txt -X POST http://localhost:8787/v1/repos/my-org/my-project/star \
@@ -431,8 +431,10 @@ One-time setup:
   follow, star, and organization aggregate counts (ADR-0055),
   `0010_organization_avatars.sql` adds avatar image BLOBs (ADR-0056),
   `0011_organization_follows.sql` adds directed account-to-organization
-  follows plus their metadata columns (ADR-0057), and `0012_objects.sql`
-  adds the history-scoped dim/region snapshot-tree and blob tables. A
+  follows plus their metadata columns (ADR-0057),
+  `0012_objects.sql` adds the history-scoped dim/region snapshot-tree and
+  blob tables, and `0013_dimension_sizes.sql` caches per-region and
+  per-dimension payload sizes for the repository page (ADR-0058). A
   repository is born into a `histories` namespace; a fork shares
   its source's history so the network stores each commit once, while
   unrelated repositories stay isolated (ADR-0050). The schema is

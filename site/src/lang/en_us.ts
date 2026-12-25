@@ -590,6 +590,17 @@ export const copy: Dictionary = {
       }. ${starred ? "Click to unstar." : "Click to star."}`,
     starError: "Could not update the star. Please try again.",
     stargazers: "Stargazers",
+    storage: "Storage",
+    noStorage:
+      "Nothing is stored yet. Push a commit to see each dimension's capacity.",
+    dimensionName: (dimension) =>
+      dimension === "overworld"
+        ? "Overworld"
+        : dimension === "nether"
+          ? "Nether"
+          : dimension === "end"
+            ? "End"
+            : dimension,
   },
   repositoryStargazers: {
     meta: (organization, name) => ({

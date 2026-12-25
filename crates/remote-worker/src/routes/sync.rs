@@ -33,6 +33,7 @@ use worker::{
 
 use super::DB_BINDING;
 use super::auth;
+use super::dimension_sizes::{dim_region_hashes, region_blob_hashes};
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
 
@@ -1429,6 +1430,12 @@ trait PushStore: FetchStore {
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeSet<Hash>, Failure>;
 
+    async fn region_sizes(
+        &self,
+        history_id: &Uuid,
+        hashes: &BTreeSet<Hash>,
+    ) -> std::result::Result<BTreeMap<Hash, u64>, Failure>;
+
     async fn apply_push(
         &mut self,
         repository: &Repository,
@@ -1463,13 +1470,15 @@ struct PushWrites {
     roots: Vec<(Hash, Vec<u8>)>,
     dims: Vec<(Hash, Vec<u8>)>,
     regions: Vec<(Hash, Vec<u8>)>,
+    region_sizes: Vec<(Hash, u64)>,
+    dim_sizes: Vec<(Hash, u64)>,
     commits: Vec<(Hash, Commit, Vec<Hash>)>,
     commands: Vec<PushCommandWrite>,
 }
 
 /// Project how many statements [`PushStore::apply_push`] will send in its
 /// single batch: one guard and one ref write per command, one insert per
-/// object, and one insert per commit parent edge.
+/// object or cached size row, and one insert per commit parent edge.
 fn push_statement_count(writes: &PushWrites) -> usize {
     let parents = writes
         .commits
@@ -1484,6 +1493,8 @@ fn push_statement_count(writes: &PushWrites) -> usize {
         .saturating_add(writes.roots.len())
         .saturating_add(writes.dims.len())
         .saturating_add(writes.regions.len())
+        .saturating_add(writes.region_sizes.len())
+        .saturating_add(writes.dim_sizes.len())
         .saturating_add(writes.commits.len())
         .saturating_add(parents)
 }
@@ -2025,6 +2036,140 @@ async fn is_ancestor_server<S: PushStore>(
     Ok(closure.contains(&ancestor))
 }
 
+/// Cached sizes for the new region and dimension nodes one push writes.
+#[derive(Debug, Default)]
+struct PushSizes {
+    regions: BTreeMap<Hash, u64>,
+    dims: BTreeMap<Hash, u64>,
+}
+
+fn sum_sizes(
+    hashes: &BTreeSet<Hash>,
+    sizes: &BTreeMap<Hash, u64>,
+    what: &str,
+) -> std::result::Result<u64, Failure> {
+    let mut total = 0u64;
+    for hash in hashes {
+        let size = sizes.get(hash).copied().ok_or_else(|| {
+            storage_failure(format!("missing {what} size for {}", hex_hash(*hash)))
+        })?;
+        total = total
+            .checked_add(size)
+            .ok_or_else(|| storage_failure("snapshot object size overflow"))?;
+    }
+    Ok(total)
+}
+
+/// Sum the distinct chunk payload bytes behind each new region and dimension
+/// node, reusing stored size rows for objects an incremental push omitted.
+async fn compute_push_sizes<S: PushStore>(
+    store: &S,
+    history_id: &Uuid,
+    parsed: &ParsedPush,
+) -> std::result::Result<PushSizes, Failure> {
+    let mut blob_sizes = BTreeMap::new();
+    for (hash, payload) in &parsed.blobs {
+        let size = u64::try_from(payload.len())
+            .map_err(|_| storage_failure("blob payload length overflow"))?;
+        blob_sizes.insert(*hash, size);
+    }
+    let mut region_blobs: BTreeMap<Hash, BTreeSet<Hash>> = BTreeMap::new();
+    let mut needed_blobs = BTreeSet::new();
+    for (hash, node) in &parsed.regions {
+        let blobs = region_blob_hashes(*hash, node).map_err(|err| {
+            storage_failure(format!("region tree {} is invalid: {err}", hex_hash(*hash)))
+        })?;
+        needed_blobs.extend(blobs.iter().copied());
+        region_blobs.insert(*hash, blobs);
+    }
+    let missing_blobs: BTreeSet<Hash> = needed_blobs
+        .iter()
+        .filter(|hash| !blob_sizes.contains_key(*hash))
+        .copied()
+        .collect();
+    if !missing_blobs.is_empty() {
+        let stored = store.blob_sizes(history_id, &missing_blobs).await?;
+        require_loaded(&missing_blobs, &stored, "blob")?;
+        for (hash, size) in stored {
+            let size =
+                u64::try_from(size).map_err(|_| storage_failure("stored blob size overflow"))?;
+            blob_sizes.insert(hash, size);
+        }
+    }
+    let mut persisted_region_sizes = BTreeMap::new();
+    for (hash, blobs) in &region_blobs {
+        persisted_region_sizes.insert(*hash, sum_sizes(blobs, &blob_sizes, "blob")?);
+    }
+    let mut region_sizes = persisted_region_sizes.clone();
+
+    let mut dim_regions: BTreeMap<Hash, BTreeSet<Hash>> = BTreeMap::new();
+    let mut needed_regions = BTreeSet::new();
+    for (hash, node) in &parsed.dims {
+        let regions = dim_region_hashes(*hash, node).map_err(|err| {
+            storage_failure(format!("dim tree {} is invalid: {err}", hex_hash(*hash)))
+        })?;
+        needed_regions.extend(regions.iter().copied());
+        dim_regions.insert(*hash, regions);
+    }
+    let missing_regions: BTreeSet<Hash> = needed_regions
+        .iter()
+        .filter(|hash| !region_sizes.contains_key(*hash))
+        .copied()
+        .collect();
+    if !missing_regions.is_empty() {
+        let stored = store.region_sizes(history_id, &missing_regions).await?;
+        region_sizes.extend(stored);
+        let legacy: BTreeSet<Hash> = missing_regions
+            .iter()
+            .filter(|hash| !region_sizes.contains_key(*hash))
+            .copied()
+            .collect();
+        if !legacy.is_empty() {
+            let nodes = store
+                .tree_nodes(history_id, TreeTable::Region, &legacy)
+                .await?;
+            require_loaded(&legacy, &nodes, "region tree node")?;
+            let mut legacy_blobs: BTreeMap<Hash, BTreeSet<Hash>> = BTreeMap::new();
+            let mut needed_legacy_blobs = BTreeSet::new();
+            for (hash, node) in &nodes {
+                let blobs = region_blob_hashes(*hash, node).map_err(|err| {
+                    storage_failure(format!("region tree {} is invalid: {err}", hex_hash(*hash)))
+                })?;
+                needed_legacy_blobs.extend(blobs.iter().copied());
+                legacy_blobs.insert(*hash, blobs);
+            }
+            let missing_blobs: BTreeSet<Hash> = needed_legacy_blobs
+                .iter()
+                .filter(|hash| !blob_sizes.contains_key(*hash))
+                .copied()
+                .collect();
+            if !missing_blobs.is_empty() {
+                let stored = store.blob_sizes(history_id, &missing_blobs).await?;
+                require_loaded(&missing_blobs, &stored, "blob")?;
+                for (hash, size) in stored {
+                    let size = u64::try_from(size)
+                        .map_err(|_| storage_failure("stored blob size overflow"))?;
+                    blob_sizes.insert(hash, size);
+                }
+            }
+            for (hash, blobs) in legacy_blobs {
+                let size = sum_sizes(&blobs, &blob_sizes, "blob")?;
+                region_sizes.insert(hash, size);
+                persisted_region_sizes.insert(hash, size);
+            }
+        }
+    }
+
+    let mut dim_sizes = BTreeMap::new();
+    for (hash, regions) in &dim_regions {
+        dim_sizes.insert(*hash, sum_sizes(regions, &region_sizes, "region")?);
+    }
+    Ok(PushSizes {
+        regions: persisted_region_sizes,
+        dims: dim_sizes,
+    })
+}
+
 async fn push_stream<S: PushStore>(
     store: &mut S,
     organization: &str,
@@ -2133,12 +2278,15 @@ async fn push_stream<S: PushStore>(
         })
         .collect();
     commits.sort_by_key(|(hash, _, _)| *hash);
+    let sizes = compute_push_sizes(store, &repository.history_id, &parsed).await?;
 
     let writes = PushWrites {
         blobs: parsed.blobs.into_iter().collect(),
         roots: parsed.roots.into_iter().collect(),
         dims: parsed.dims.into_iter().collect(),
         regions: parsed.regions.into_iter().collect(),
+        region_sizes: sizes.regions.into_iter().collect(),
+        dim_sizes: sizes.dims.into_iter().collect(),
         commits,
         commands: parsed
             .commands
@@ -2286,6 +2434,10 @@ struct HashRow {
 
 const INSERT_BLOB: &str = "\
 INSERT OR IGNORE INTO blobs (history_id, hash, payload) VALUES (?1, ?2, ?3)";
+const INSERT_REGION_SIZE: &str = "\
+INSERT OR IGNORE INTO region_tree_sizes (history_id, hash, bytes) VALUES (?1, ?2, ?3)";
+const INSERT_DIM_SIZE: &str = "\
+INSERT OR IGNORE INTO dim_tree_sizes (history_id, hash, bytes) VALUES (?1, ?2, ?3)";
 const INSERT_ROOT: &str = "\
 INSERT OR IGNORE INTO root_tree (history_id, hash, node) VALUES (?1, ?2, ?3)";
 const INSERT_DIM: &str = "\
@@ -2319,6 +2471,31 @@ UPDATE refs SET commit_hash = ?1 WHERE repository_id = ?2 AND name = ?3";
 const DELETE_REF: &str = "\
 DELETE FROM refs WHERE repository_id = ?1 AND name = ?2";
 
+async fn stored_tree_sizes(
+    db: &D1Database,
+    history_id: &Uuid,
+    table: &str,
+    hashes: &BTreeSet<Hash>,
+) -> std::result::Result<BTreeMap<Hash, u64>, Failure> {
+    let mut out = BTreeMap::new();
+    let all: Vec<Hash> = hashes.iter().copied().collect();
+    let statements = hash_statements(history_id, &all, |count| {
+        format!(
+            "SELECT hash, bytes AS size FROM {table} \
+             WHERE history_id = ? AND hash IN ({})",
+            placeholders(count)
+        )
+    });
+    let rows: Vec<HashSizeDbRow> = query_rows_batched(db, &statements).await?;
+    for row in rows {
+        let hash = hash_from_vec(row.hash)?;
+        let size =
+            u64::try_from(row.size).map_err(|_| storage_failure("stored tree size is negative"))?;
+        out.insert(hash, size);
+    }
+    Ok(out)
+}
+
 impl PushStore for D1FetchStore<'_> {
     async fn blobs_exist(
         &self,
@@ -2343,6 +2520,14 @@ impl PushStore for D1FetchStore<'_> {
             }
         }
         Ok(out)
+    }
+
+    async fn region_sizes(
+        &self,
+        history_id: &Uuid,
+        hashes: &BTreeSet<Hash>,
+    ) -> std::result::Result<BTreeMap<Hash, u64>, Failure> {
+        stored_tree_sizes(self.db, history_id, "region_tree_sizes", hashes).await
     }
 
     async fn apply_push(
@@ -2389,6 +2574,19 @@ impl PushStore for D1FetchStore<'_> {
                 ],
             )?);
         }
+        for (hash, bytes) in &writes.region_sizes {
+            let bytes = i64::try_from(*bytes)
+                .map_err(|_| storage_failure("region tree size overflows SQLite integer"))?;
+            statements.push(prepare_push(
+                self.db,
+                INSERT_REGION_SIZE,
+                &[
+                    PushBind::Blob(history),
+                    PushBind::Blob(hash),
+                    PushBind::Int(bytes),
+                ],
+            )?);
+        }
         for (hash, node) in &writes.dims {
             statements.push(prepare_push(
                 self.db,
@@ -2397,6 +2595,19 @@ impl PushStore for D1FetchStore<'_> {
                     PushBind::Blob(history),
                     PushBind::Blob(hash),
                     PushBind::Blob(node),
+                ],
+            )?);
+        }
+        for (hash, bytes) in &writes.dim_sizes {
+            let bytes = i64::try_from(*bytes)
+                .map_err(|_| storage_failure("dim tree size overflows SQLite integer"))?;
+            statements.push(prepare_push(
+                self.db,
+                INSERT_DIM_SIZE,
+                &[
+                    PushBind::Blob(history),
+                    PushBind::Blob(hash),
+                    PushBind::Int(bytes),
                 ],
             )?);
         }
@@ -2606,6 +2817,8 @@ mod tests {
         roots: BTreeMap<Hash, Vec<u8>>,
         dims: BTreeMap<Hash, Vec<u8>>,
         regions: BTreeMap<Hash, Vec<u8>>,
+        region_byte_sizes: BTreeMap<Hash, u64>,
+        dim_byte_sizes: BTreeMap<Hash, u64>,
         blobs: BTreeMap<Hash, Vec<u8>>,
         commit_requests: RefCell<Vec<BTreeSet<Hash>>>,
         tree_requests: RefCell<Vec<(TreeTable, BTreeSet<Hash>)>>,
@@ -2755,6 +2968,17 @@ mod tests {
                 .collect())
         }
 
+        async fn region_sizes(
+            &self,
+            _history_id: &Uuid,
+            hashes: &BTreeSet<Hash>,
+        ) -> std::result::Result<BTreeMap<Hash, u64>, Failure> {
+            Ok(hashes
+                .iter()
+                .filter_map(|hash| self.region_byte_sizes.get(hash).map(|size| (*hash, *size)))
+                .collect())
+        }
+
         async fn apply_push(
             &mut self,
             _repository: &Repository,
@@ -2766,8 +2990,14 @@ mod tests {
             for (hash, node) in &writes.regions {
                 self.regions.entry(*hash).or_insert_with(|| node.clone());
             }
+            for (hash, size) in &writes.region_sizes {
+                self.region_byte_sizes.entry(*hash).or_insert(*size);
+            }
             for (hash, node) in &writes.dims {
                 self.dims.entry(*hash).or_insert_with(|| node.clone());
+            }
+            for (hash, size) in &writes.dim_sizes {
+                self.dim_byte_sizes.entry(*hash).or_insert(*size);
             }
             for (hash, node) in &writes.roots {
                 self.roots.entry(*hash).or_insert_with(|| node.clone());
@@ -2872,6 +3102,9 @@ mod tests {
         store.roots.insert(root_hash, root);
         store.dims.insert(dim_hash, dim);
         store.regions.insert(region_hash, region);
+        let size = u64::try_from(payload.len()).unwrap();
+        store.region_byte_sizes.insert(region_hash, size);
+        store.dim_byte_sizes.insert(dim_hash, size);
         store.blobs.insert(blob_hash, payload);
         (store, commit, root_hash)
     }
@@ -3209,6 +3442,9 @@ mod tests {
         store.roots.insert(root_hash, root);
         store.dims.insert(dim_hash, dim);
         store.regions.insert(region_hash, region);
+        let size = u64::try_from(payload.len()).unwrap();
+        store.region_byte_sizes.insert(region_hash, size);
+        store.dim_byte_sizes.insert(dim_hash, size);
         store.blobs.insert(blob_hash, payload);
 
         let request = FetchRequest {
@@ -3591,6 +3827,132 @@ mod tests {
         (hash_bytes(&nbt), payload)
     }
 
+    fn valid_blob_from_nbt(nbt: &[u8]) -> (Hash, Vec<u8>) {
+        let mut payload = vec![3u8];
+        payload.extend_from_slice(nbt);
+        (hash_bytes(nbt), payload)
+    }
+
+    #[tokio::test]
+    async fn push_caches_dimension_sizes_from_new_and_stored_objects() {
+        let (blob_a, payload_a) = valid_blob_from_nbt(&[10, 0, 0, 0]);
+        let (blob_b, payload_b) = valid_blob_from_nbt(&[10, 0, 0, 1, 0, 1, b'a', 42, 0]);
+        let (region_a, region_a_node) = region_node(&[(0, 0, blob_a)]);
+        let (over_dim, over_dim_node) = dim_node(&[(RegionKind::Region, 0, 0, region_a)]);
+        let (nether_dim, nether_dim_node) = dim_node(&[(RegionKind::Poi, 0, 0, region_a)]);
+        let (root, root_node_bytes) = root_node(&[
+            (Dimension::OVERWORLD.raw(), over_dim),
+            (Dimension::NETHER.raw(), nether_dim),
+        ]);
+        let created_at_ms = 1_700_000_000_000u64;
+        let commit = commit_hash(&[], created_at_ms, RootHash::new(root)).0;
+        let commands = serde_json::json!([{
+            "ref": "refs/heads/main",
+            "old": null,
+            "new": hex(&commit),
+            "force": false,
+        }]);
+        let body = push_body(
+            &commands,
+            &[
+                ObjectRecord::Blob {
+                    hash: ChunkHash::new(blob_a),
+                    payload: payload_a.clone(),
+                },
+                ObjectRecord::Blob {
+                    hash: ChunkHash::new(blob_b),
+                    payload: payload_b.clone(),
+                },
+                ObjectRecord::Region {
+                    hash: RegionHash::new(region_a),
+                    payload: region_a_node,
+                },
+                ObjectRecord::Dim {
+                    hash: DimHash::new(over_dim),
+                    payload: over_dim_node,
+                },
+                ObjectRecord::Dim {
+                    hash: DimHash::new(nether_dim),
+                    payload: nether_dim_node,
+                },
+                ObjectRecord::Root {
+                    hash: RootHash::new(root),
+                    payload: root_node_bytes,
+                },
+                push_commit(commit, created_at_ms, &[], root),
+            ],
+        );
+        let parsed = parse_push_body(&body).unwrap();
+        let mut store = empty_store();
+        push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .unwrap();
+        let bytes_a = u64::try_from(payload_a.len()).unwrap();
+        let bytes_b = u64::try_from(payload_b.len()).unwrap();
+        assert_eq!(store.region_byte_sizes.get(&region_a), Some(&bytes_a));
+        assert_eq!(store.dim_byte_sizes.get(&over_dim), Some(&bytes_a));
+        assert_eq!(store.dim_byte_sizes.get(&nether_dim), Some(&bytes_a));
+
+        // An incremental push adds one changed region; the new dimension node
+        // sums it with the stored region size without reloading the old node.
+        let (region_new, region_new_node) = region_node(&[(2, 2, blob_b), (3, 3, blob_a)]);
+        let (over_new, over_new_node) = dim_node(&[
+            (RegionKind::Region, 0, 0, region_a),
+            (RegionKind::Region, 1, 1, region_new),
+        ]);
+        let (root_new, root_new_node) = root_node(&[
+            (Dimension::OVERWORLD.raw(), over_new),
+            (Dimension::NETHER.raw(), nether_dim),
+        ]);
+        let child_time = created_at_ms + 1;
+        let child = commit_hash(&[CommitId(commit)], child_time, RootHash::new(root_new)).0;
+        let commands = serde_json::json!([{
+            "ref": "refs/heads/main",
+            "old": hex(&commit),
+            "new": hex(&child),
+            "force": false,
+        }]);
+        let body = push_body(
+            &commands,
+            &[
+                ObjectRecord::Region {
+                    hash: RegionHash::new(region_new),
+                    payload: region_new_node,
+                },
+                ObjectRecord::Dim {
+                    hash: DimHash::new(over_new),
+                    payload: over_new_node,
+                },
+                ObjectRecord::Root {
+                    hash: RootHash::new(root_new),
+                    payload: root_new_node,
+                },
+                push_commit(child, child_time, &[commit], root_new),
+            ],
+        );
+        let parsed = parse_push_body(&body).unwrap();
+        push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .unwrap();
+        let new_region_bytes = bytes_a + bytes_b;
+        assert_eq!(
+            store.region_byte_sizes.get(&region_new),
+            Some(&new_region_bytes)
+        );
+        assert_eq!(
+            store.dim_byte_sizes.get(&over_new),
+            Some(&(bytes_a + new_region_bytes))
+        );
+        assert!(
+            !store
+                .tree_requests
+                .borrow()
+                .iter()
+                .any(|(table, _)| *table == TreeTable::Root || *table == TreeTable::Dim),
+            "incremental sizing must reuse cached region sizes"
+        );
+    }
+
     #[tokio::test]
     async fn push_verifies_objects_and_applies_commands() {
         let (blob_hash, blob_payload) = valid_blob_fixture();
@@ -3641,6 +4003,12 @@ mod tests {
         assert_eq!(store.refs[0].commit, commit);
         assert_eq!(store.blobs.get(&blob_hash), Some(&blob_payload));
         assert!(store.commits.contains_key(&commit));
+        let payload_bytes = u64::try_from(blob_payload.len()).unwrap();
+        assert_eq!(
+            store.region_byte_sizes.get(&region_hash),
+            Some(&payload_bytes)
+        );
+        assert_eq!(store.dim_byte_sizes.get(&dim_hash), Some(&payload_bytes));
 
         // A child commit only needs to upload the commit record.
         let child_time = created_at_ms + 1;
@@ -3806,11 +4174,17 @@ mod tests {
             roots: vec![(hash(0x03), Vec::new())],
             dims: vec![(hash(0x04), Vec::new())],
             regions: vec![(hash(0x09), Vec::new())],
+            region_sizes: Vec::new(),
+            dim_sizes: Vec::new(),
             commits: vec![(hash(0x05), commit, vec![hash(0x06), hash(0x07)])],
             commands: vec![command],
         };
         assert_eq!(push_statement_count(&writes), 9);
         assert!(check_push_statement_budget(&writes).is_ok());
+
+        writes.region_sizes = vec![(hash(0x0b), 10)];
+        writes.dim_sizes = vec![(hash(0x0c), 20)];
+        assert_eq!(push_statement_count(&writes), 11);
 
         writes.blobs = vec![(hash(0x0a), Vec::new()); MAX_PUSH_STATEMENTS];
         let failure = check_push_statement_budget(&writes).err().unwrap();
@@ -4284,6 +4658,17 @@ mod tests {
                 .await
                 .unwrap();
         }
+        for sql in [
+            "INSERT INTO dim_tree_sizes (history_id, hash, bytes) VALUES (?, ?, 3)",
+            "INSERT INTO region_tree_sizes (history_id, hash, bytes) VALUES (?, ?, 3)",
+        ] {
+            sqlx::query(sql)
+                .bind(history.as_bytes().to_vec())
+                .bind(hash(0xcc).to_vec())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
 
         // Another history's identical hashes stay isolated.
         let other_history = Uuid::now_v7();
@@ -4313,6 +4698,8 @@ mod tests {
             "SELECT COUNT(*) FROM dim_tree WHERE history_id = ?",
             "SELECT COUNT(*) FROM region_tree WHERE history_id = ?",
             "SELECT COUNT(*) FROM blobs WHERE history_id = ?",
+            "SELECT COUNT(*) FROM dim_tree_sizes WHERE history_id = ?",
+            "SELECT COUNT(*) FROM region_tree_sizes WHERE history_id = ?",
         ] {
             let remaining: i64 = sqlx::query_scalar(sql)
                 .bind(history.as_bytes().to_vec())

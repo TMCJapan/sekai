@@ -579,6 +579,17 @@ export const copy: Dictionary = {
       }`,
     starError: "スターを更新できませんでした。もう一度お試しください。",
     stargazers: "スターした人",
+    storage: "容量",
+    noStorage:
+      "まだデータがありません。コミットを push するとディメンションごとの容量が表示されます。",
+    dimensionName: (dimension) =>
+      dimension === "overworld"
+        ? "オーバーワールド"
+        : dimension === "nether"
+          ? "ネザー"
+          : dimension === "end"
+            ? "エンド"
+            : dimension,
   },
   repositoryStargazers: {
     meta: (organization, name) => ({
