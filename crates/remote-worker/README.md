@@ -103,7 +103,7 @@ anonymous:
 | GET    | `/v1/organizations/:name/avatar` | Public avatar image (`BLOB`, versioned URL) |
 | POST   | `/v1/organizations/:name/avatar` | Upload/replace avatar, raw image body ≤ 2 MiB (members) |
 | DELETE | `/v1/organizations/:name/avatar` | Remove the avatar (members)             |
-| GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
+| GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`) with per-repository `sizeBytes` |
 | POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
 | GET    | `/v1/repos/:organization/:name` | Public detail plus the viewer's star state and active snapshot dimension storage |
 | GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles with account ids |
@@ -231,7 +231,7 @@ curl -b cookies.txt -X POST http://localhost:8787/v1/repos \
   -d '{"organization":"my-org","name":"my-project"}'
 # 201 {"organization":"my-org","name":"my-project","description":"My new repository","created":false}
 curl 'http://localhost:8787/v1/repos?organization=my-org'
-# 200 [{"organization":"my-org","name":"my-project","description":"My new repository"}]
+# 200 [{"organization":"my-org","name":"my-project","description":"My new repository","sizeBytes":0}]
 curl http://localhost:8787/v1/repos/my-org/my-project
 # 200 {"organization":"my-org","name":"my-project","description":"My new repository","starCount":0,"starred":false,"dimensions":[]}
 curl http://localhost:8787/v1/repos/my-org/my-project/stargazers

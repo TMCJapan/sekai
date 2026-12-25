@@ -23,6 +23,8 @@ type Hash = [u8; 32];
 
 /// Bound on bound parameters per D1 statement (kept below D1's limit).
 const QUERY_BATCH: usize = 60;
+/// Bound on statements per D1 batch call for listing lookups.
+const STATEMENT_BATCH: usize = 32;
 
 /// Active branch's commit for the repository addressed by (?1, ?2). The
 /// snapshot root is joined directly so the page pays one query before
@@ -79,6 +81,26 @@ struct NodeRow {
 struct BlobSizeRow {
     hash: Vec<u8>,
     size: i64,
+}
+
+#[derive(Deserialize)]
+struct HistorySizeRow {
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    history_id: Uuid,
+    hash: Vec<u8>,
+    bytes: i64,
+}
+
+/// Active main snapshot root of one repository in a listing.
+pub(crate) struct SnapshotRoot {
+    pub history_id: Uuid,
+    pub hash: Vec<u8>,
+    pub node: Vec<u8>,
+}
+
+struct SizeQuery {
+    history_id: Uuid,
+    hashes: Vec<Hash>,
 }
 
 fn storage_error(detail: impl std::fmt::Display) -> ApiError {
@@ -282,13 +304,21 @@ async fn load_dimension_sizes(
         .filter(|hash| !sizes.contains_key(*hash))
         .copied()
         .collect();
-    if missing.is_empty() {
-        return Ok(sizes);
+    if !missing.is_empty() {
+        sizes.extend(load_uncached_dimension_sizes(db, history_id, &missing).await?);
     }
-    let nodes = load_nodes(db, history_id, "dim_tree", &missing).await?;
+    Ok(sizes)
+}
+
+async fn load_uncached_dimension_sizes(
+    db: &D1Database,
+    history_id: &Uuid,
+    missing: &BTreeSet<Hash>,
+) -> Result<BTreeMap<Hash, u64>, ApiError> {
+    let nodes = load_nodes(db, history_id, "dim_tree", missing).await?;
     let mut dim_regions = BTreeMap::new();
     let mut all_regions = BTreeSet::new();
-    for hash in &missing {
+    for hash in missing {
         let node = nodes.get(hash).ok_or_else(|| {
             storage_error(format!("dim tree node {} is missing", hex_hash(*hash)))
         })?;
@@ -299,11 +329,128 @@ async fn load_dimension_sizes(
         dim_regions.insert(*hash, regions);
     }
     let region_sizes = load_region_sizes(db, history_id, &all_regions).await?;
+    let mut sizes = BTreeMap::new();
     for (hash, regions) in dim_regions {
         let bytes = sum_referenced(&regions, &region_sizes, "region")?;
         sizes.insert(hash, bytes);
     }
     Ok(sizes)
+}
+
+async fn load_cached_dimension_sizes_batched(
+    db: &D1Database,
+    needs: &BTreeMap<Uuid, BTreeSet<Hash>>,
+) -> Result<BTreeMap<(Uuid, Hash), u64>, ApiError> {
+    let mut queries = Vec::new();
+    for (history_id, hashes) in needs {
+        let all: Vec<Hash> = hashes.iter().copied().collect();
+        for chunk in all.chunks(QUERY_BATCH) {
+            queries.push(SizeQuery {
+                history_id: *history_id,
+                hashes: chunk.to_vec(),
+            });
+        }
+    }
+    let mut sizes = BTreeMap::new();
+    for group in queries.chunks(STATEMENT_BATCH) {
+        let mut prepared = Vec::with_capacity(group.len());
+        for query in group {
+            let sql = format!(
+                "SELECT history_id, hash, bytes FROM dim_tree_sizes \
+                 WHERE history_id = ? AND hash IN ({})",
+                placeholders(query.hashes.len())
+            );
+            let mut binds = Vec::with_capacity(query.hashes.len() + 1);
+            binds.push(D1Type::Blob(query.history_id.as_bytes()));
+            for hash in &query.hashes {
+                binds.push(D1Type::Blob(&hash[..]));
+            }
+            prepared.push(
+                db.prepare(sql.as_str())
+                    .bind_refs(&binds)
+                    .map_err(storage_error)?,
+            );
+        }
+        let results = db.batch(prepared).await.map_err(storage_error)?;
+        for result in results {
+            let rows: Vec<HistorySizeRow> = result.results().map_err(storage_error)?;
+            for row in rows {
+                let hash = hash_from_vec(row.hash)?;
+                let bytes = u64::try_from(row.bytes)
+                    .map_err(|_| storage_error("stored dimension size is negative"))?;
+                sizes.insert((row.history_id, hash), bytes);
+            }
+        }
+    }
+    Ok(sizes)
+}
+
+/// Total stored payload bytes of each listed repository's active main
+/// snapshot, in the same order as `snapshots`. Cached dimension sizes are
+/// fetched in batched D1 calls; legacy snapshots without cached rows fall
+/// back per history.
+pub(crate) async fn snapshot_totals(
+    db: &D1Database,
+    snapshots: &[SnapshotRoot],
+) -> Result<Vec<u64>, ApiError> {
+    if snapshots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut snapshot_hashes: Vec<Vec<Hash>> = Vec::with_capacity(snapshots.len());
+    let mut needs: BTreeMap<Uuid, BTreeSet<Hash>> = BTreeMap::new();
+    for snapshot in snapshots {
+        let root_hash = hash_from_vec(snapshot.hash.clone())?;
+        let root = RootNode::decode(&snapshot.node, RootHash::new(root_hash)).map_err(|err| {
+            storage_error(format!(
+                "root tree {} is invalid: {err}",
+                hex_hash(root_hash)
+            ))
+        })?;
+        let hashes: Vec<Hash> = root
+            .entries()
+            .iter()
+            .map(|entry| *entry.hash().as_bytes())
+            .collect();
+        needs
+            .entry(snapshot.history_id)
+            .or_default()
+            .extend(hashes.iter().copied());
+        snapshot_hashes.push(hashes);
+    }
+
+    let mut sizes = load_cached_dimension_sizes_batched(db, &needs).await?;
+    for (history_id, hashes) in &needs {
+        let missing: BTreeSet<Hash> = hashes
+            .iter()
+            .filter(|hash| !sizes.contains_key(&(*history_id, **hash)))
+            .copied()
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let extra = load_uncached_dimension_sizes(db, history_id, &missing).await?;
+        for (hash, bytes) in extra {
+            sizes.insert((*history_id, hash), bytes);
+        }
+    }
+
+    let mut totals = Vec::with_capacity(snapshots.len());
+    for (snapshot, hashes) in snapshots.iter().zip(&snapshot_hashes) {
+        let mut total = 0u64;
+        for hash in hashes {
+            let bytes = sizes
+                .get(&(snapshot.history_id, *hash))
+                .copied()
+                .ok_or_else(|| {
+                    storage_error(format!("dimension size for {} is missing", hex_hash(*hash)))
+                })?;
+            total = total
+                .checked_add(bytes)
+                .ok_or_else(|| storage_error("repository size overflow"))?;
+        }
+        totals.push(total);
+    }
+    Ok(totals)
 }
 
 /// Stored payload bytes per dimension for the repository's active main

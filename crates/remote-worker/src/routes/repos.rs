@@ -26,7 +26,7 @@ use worker::{
 
 use super::DB_BINDING;
 use super::auth;
-use super::dimension_sizes::{DimensionSize, repository_dimensions};
+use super::dimension_sizes::{DimensionSize, SnapshotRoot, repository_dimensions, snapshot_totals};
 use super::viewer_json;
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
@@ -57,15 +57,27 @@ JOIN organizations o ON o.id = r.organization
 WHERE r.organization = ?1 AND r.name = ?2";
 
 const SELECT_REPOS: &str = "\
-SELECT o.name AS organization, r.name, r.description
+SELECT o.name AS organization, r.name, r.description,
+       r.history_id, rt.hash AS root_hash, rt.node AS root_node
 FROM repositories r
 JOIN organizations o ON o.id = r.organization
+LEFT JOIN refs f ON f.repository_id = r.id AND f.name = 'refs/heads/main'
+LEFT JOIN commits c
+       ON c.history_id = f.history_id AND c.commit_hash = f.commit_hash
+LEFT JOIN root_tree rt
+       ON rt.history_id = c.history_id AND rt.hash = c.root_hash
 ORDER BY o.name, r.name";
 
 const SELECT_REPOS_BY_ORGANIZATION: &str = "\
-SELECT o.name AS organization, r.name, r.description
+SELECT o.name AS organization, r.name, r.description,
+       r.history_id, rt.hash AS root_hash, rt.node AS root_node
 FROM repositories r
 JOIN organizations o ON o.id = r.organization
+LEFT JOIN refs f ON f.repository_id = r.id AND f.name = 'refs/heads/main'
+LEFT JOIN commits c
+       ON c.history_id = f.history_id AND c.commit_hash = f.commit_hash
+LEFT JOIN root_tree rt
+       ON rt.history_id = c.history_id AND rt.hash = c.root_hash
 WHERE o.name = ?1
 ORDER BY o.name, r.name";
 
@@ -157,12 +169,28 @@ struct RepoRecord {
 
 /// A row of the `repositories` table joined with its organization, which is
 /// also the wire shape of one repository in a `GET /v1/repos` listing
-/// (ADR-0043).
+/// (ADR-0043, ADR-0059). `size_bytes` is the active main snapshot's total
+/// stored payload bytes.
 #[derive(Deserialize, Serialize)]
 struct RepoRow {
     organization: String,
     name: String,
     description: Option<String>,
+    #[serde(default, rename = "sizeBytes")]
+    size_bytes: u64,
+}
+
+/// One listing row with its active main root, before dimension sizes are
+/// resolved. Root columns are NULL for a repository without main commits.
+#[derive(Deserialize)]
+struct RepoListRow {
+    organization: String,
+    name: String,
+    description: Option<String>,
+    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
+    history_id: Uuid,
+    root_hash: Option<Vec<u8>>,
+    root_node: Option<Vec<u8>>,
 }
 
 /// The UUID a conditional insert or lookup reports through `id`.
@@ -269,12 +297,45 @@ async fn list_repos(
             .map_err(storage_error)?,
         None => statement,
     };
-    statement
+    let rows: Vec<RepoListRow> = statement
         .all()
         .await
         .map_err(storage_error)?
-        .results::<RepoRow>()
-        .map_err(storage_error)
+        .results()
+        .map_err(storage_error)?;
+    let mut snapshots = Vec::new();
+    let mut listed = Vec::with_capacity(rows.len());
+    for row in rows {
+        let snapshot = match (row.root_hash, row.root_node) {
+            (Some(hash), Some(node)) => {
+                let index = snapshots.len();
+                snapshots.push(SnapshotRoot {
+                    history_id: row.history_id,
+                    hash,
+                    node,
+                });
+                Some(index)
+            }
+            _ => None,
+        };
+        listed.push((row.organization, row.name, row.description, snapshot));
+    }
+    let totals = snapshot_totals(&db, &snapshots).await?;
+    listed
+        .into_iter()
+        .map(|(organization, name, description, snapshot)| {
+            let size_bytes = match snapshot {
+                Some(index) => *totals.get(index).ok_or_else(storage_failure)?,
+                None => 0,
+            };
+            Ok(RepoRow {
+                organization,
+                name,
+                description,
+                size_bytes,
+            })
+        })
+        .collect()
 }
 
 /// `GET /v1/repos/:organization/:name`: public repository detail. A
@@ -758,12 +819,14 @@ mod tests {
         assert_eq!(row.organization, "my-org");
         assert_eq!(row.name, "my-project");
         assert_eq!(row.description, None);
+        assert_eq!(row.size_bytes, 0);
 
         let row: RepoRow = serde_json::from_str(
-            r#"{"organization":"my-org","name":"my-project","description":"held"}"#,
+            r#"{"organization":"my-org","name":"my-project","description":"held","sizeBytes":2048}"#,
         )
         .unwrap();
         assert_eq!(row.description.as_deref(), Some("held"));
+        assert_eq!(row.size_bytes, 2048);
     }
 
     #[test]
@@ -796,10 +859,11 @@ mod tests {
             organization: "my-org".to_owned(),
             name: "my-project".to_owned(),
             description: Some("My new repository".to_owned()),
+            size_bytes: 2048,
         };
         assert_eq!(
             serde_json::to_string(&row).unwrap(),
-            r#"{"organization":"my-org","name":"my-project","description":"My new repository"}"#
+            r#"{"organization":"my-org","name":"my-project","description":"My new repository","sizeBytes":2048}"#
         );
     }
 
@@ -1158,6 +1222,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(star_rows(&pool).await, 0, "account deletes cascade");
+    }
+
+    #[tokio::test]
+    async fn listing_query_joins_the_active_main_root() {
+        let pool = test_support::pool().await;
+        let organization_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization_id, "my-org").await;
+        let with_root = Uuid::now_v7();
+        let without_root = Uuid::now_v7();
+        seed_repository(&pool, &organization_id, &with_root, "with-root").await;
+        seed_repository(&pool, &organization_id, &without_root, "empty").await;
+        let history: Vec<u8> =
+            sqlx::query_scalar("SELECT history_id FROM repositories WHERE id = ?")
+                .bind(with_root.as_bytes().to_vec())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let root = vec![0x11u8; 32];
+        let root_node = vec![1u8, 2, 3];
+        sqlx::query("INSERT INTO root_tree (history_id, hash, node) VALUES (?, ?, ?)")
+            .bind(&history)
+            .bind(&root)
+            .bind(&root_node)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let commit = vec![0x22u8; 32];
+        sqlx::query(
+            "INSERT INTO commits (history_id, commit_hash, created_at_ms, root_hash)
+             VALUES (?, ?, 1, ?)",
+        )
+        .bind(&history)
+        .bind(&commit)
+        .bind(&root)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO refs (repository_id, history_id, name, commit_hash, created_at_ms)
+             VALUES (?, ?, 'refs/heads/main', ?, 1)",
+        )
+        .bind(with_root.as_bytes().to_vec())
+        .bind(&history)
+        .bind(&commit)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let rows = sqlx::query(SELECT_REPOS_BY_ORGANIZATION)
+            .bind("my-org")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].try_get::<String, _>("name").unwrap(), "empty");
+        assert!(
+            rows[0]
+                .try_get::<Option<Vec<u8>>, _>("root_hash")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(rows[1].try_get::<String, _>("name").unwrap(), "with-root");
+        assert_eq!(
+            rows[1].try_get::<Vec<u8>, _>("history_id").unwrap(),
+            history
+        );
+        assert_eq!(
+            rows[1].try_get::<Option<Vec<u8>>, _>("root_hash").unwrap(),
+            Some(root)
+        );
+        assert_eq!(
+            rows[1].try_get::<Option<Vec<u8>>, _>("root_node").unwrap(),
+            Some(root_node)
+        );
     }
 
     #[tokio::test]
