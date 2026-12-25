@@ -154,30 +154,18 @@ impl ObjectStreamDecoder {
 /// their canonical hash preimage payloads.
 pub(crate) fn encode_push_body(
     commands_json: &str,
-    objects: &[RemoteObject],
+    objects: impl IntoIterator<Item = RemoteObject>,
 ) -> Result<Vec<u8>, WireError> {
     let mut out = Vec::new();
     write_push_record(&mut out, &ObjectRecord::Commands(commands_json.to_owned()))?;
     for object in objects {
         let record = match object {
-            RemoteObject::Blob { hash, payload } => ObjectRecord::Blob {
-                hash: *hash,
-                payload: payload.clone(),
-            },
-            RemoteObject::Root { hash, payload } => ObjectRecord::Root {
-                hash: *hash,
-                payload: payload.clone(),
-            },
-            RemoteObject::Dim { hash, payload } => ObjectRecord::Dim {
-                hash: *hash,
-                payload: payload.clone(),
-            },
-            RemoteObject::Region { hash, payload } => ObjectRecord::Region {
-                hash: *hash,
-                payload: payload.clone(),
-            },
+            RemoteObject::Blob { hash, payload } => ObjectRecord::Blob { hash, payload },
+            RemoteObject::Root { hash, payload } => ObjectRecord::Root { hash, payload },
+            RemoteObject::Dim { hash, payload } => ObjectRecord::Dim { hash, payload },
+            RemoteObject::Region { hash, payload } => ObjectRecord::Region { hash, payload },
             RemoteObject::Commit(commit) => {
-                let mut parents = commit.parents.clone();
+                let mut parents = commit.parents;
                 parents.sort();
                 parents.dedup();
                 let derived = commit_hash(&parents, commit.created_at_ms, commit.root);
@@ -200,18 +188,29 @@ pub(crate) fn encode_push_body(
     Ok(out)
 }
 
-fn write_push_record(out: &mut Vec<u8>, record: &ObjectRecord) -> Result<(), WireError> {
-    if let Some(len) = record.payload_len() {
-        let len =
-            u64::try_from(len).map_err(|_| String::from("object payload length overflows u64"))?;
-        if len > MAX_OBJECT_LEN {
+fn record_encoded_len(record: &ObjectRecord) -> Result<usize, WireError> {
+    if let Some(payload_len) = record.payload_len() {
+        let payload_u64 = u64::try_from(payload_len)
+            .map_err(|_| String::from("object payload length overflows u64"))?;
+        if payload_u64 > MAX_OBJECT_LEN {
             return Err(format!(
-                "object payload of {len} bytes exceeds cap {MAX_OBJECT_LEN}"
+                "object payload of {payload_u64} bytes exceeds cap {MAX_OBJECT_LEN}"
             ));
         }
+        // Content record layout: variant tag, 32-byte hash, payload length
+        // varint, and payload bytes. Computing it from the length avoids
+        // walking a multi-megabyte payload once to size and again to encode.
+        return 1usize
+            .checked_add(32)
+            .and_then(|len| len.checked_add(postcard::varint::bytes_to_encode(payload_u64)))
+            .and_then(|len| len.checked_add(payload_len))
+            .ok_or_else(|| String::from("object record length overflow"));
     }
-    let record_len = postcard::serialized_size(record)
-        .map_err(|err| format!("encoding push record failed: {err}"))?;
+    postcard::serialized_size(record).map_err(|err| format!("encoding push record failed: {err}"))
+}
+
+fn write_push_record(out: &mut Vec<u8>, record: &ObjectRecord) -> Result<(), WireError> {
+    let record_len = record_encoded_len(record)?;
     let total = out
         .len()
         .checked_add(record_len)
@@ -636,6 +635,21 @@ mod tests {
             err.contains("size cap") || err.contains("exceeds cap"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn content_record_lengths_match_postcard_serialization() {
+        for len in [0usize, 1, 127, 128, 16_383, 16_384, 65_535, 65_536] {
+            let record = ObjectRecord::Blob {
+                hash: ChunkHash::new([1u8; 32]),
+                payload: vec![0u8; len],
+            };
+            assert_eq!(
+                record_encoded_len(&record).unwrap(),
+                postcard::serialized_size(&record).unwrap(),
+                "payload length {len}"
+            );
+        }
     }
 
     #[test]

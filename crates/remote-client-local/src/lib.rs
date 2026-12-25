@@ -369,7 +369,7 @@ impl RemoteClient for LocalRemoteClient {
             serde_json::to_string(&request_body).map_err(|err| RemoteError::Local {
                 message: format!("failed to encode push commands: {err}"),
             })?;
-        let body = wire::encode_push_body(&commands_json, &objects).map_err(|message| {
+        let body = wire::encode_push_body(&commands_json, objects).map_err(|message| {
             RemoteError::Protocol {
                 operation: operation.clone(),
                 message,
@@ -381,7 +381,7 @@ impl RemoteClient for LocalRemoteClient {
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .header(reqwest::header::ACCEPT, "application/json")
             .body(body);
-        let (request, expired_at_ms) = authorize_optional(request, self.credential.as_ref())?;
+        let request = authorize_required(request, self.credential.as_ref(), &self.base)?;
         let response = request
             .send()
             .await
@@ -390,7 +390,6 @@ impl RemoteClient for LocalRemoteClient {
                 target: display_url.clone(),
                 detail: err.to_string(),
             })?;
-        check_expired_optional(&response, expired_at_ms, &self.base)?;
         // The server applies all commands atomically and reports failures
         // through the HTTP error body; a success body is informational.
         let _report = response_bytes(response, &operation).await?;

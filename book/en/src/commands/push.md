@@ -118,16 +118,17 @@ Push talks to the sekai remote HTTP API (ADR-0041):
 Every uploaded blob is decoded and normalized to its chunk hash (the same
 ingest rule; there is no raw-byte fallback). Tree nodes must match their
 canonical encoding and hash, and commits must hash to their content-addressed
-ID. The client uploads the closure of the new tips minus what its local
-remote-tracking refs for that remote already cover; the server deduplicates
-by content hash anyway.
+ID. The client uploads the closure of the new tips minus what the remote's
+advertised tips and the local remote-tracking refs for that remote already
+cover; the server deduplicates by content hash anyway.
 
 After an accepted push, branch destinations update
 `refs/remotes/<remote>/<branch>` locally, and branch deletions remove that
-remote-tracking ref. Tags and local branches are not changed. If a stored,
-unexpired credential exists for the server, push sends it as a bearer
-token; otherwise the request is anonymous. Remote rejections are reported
-with their HTTP status plus the remote's `code` and `message`.
+remote-tracking ref. Tags and local branches are not changed. Push requires
+a stored, unexpired credential for the server (like `repo create`) and sends
+it as a bearer token; a missing or expired credential fails before the push
+request is sent. Remote rejections are reported with their HTTP status plus
+the remote's `code` and `message`.
 
 ## Human output
 

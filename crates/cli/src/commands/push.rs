@@ -20,7 +20,7 @@ use crate::style::Styler;
 type Instance = SekaiInstance<LocalStore>;
 
 /// Push selected refs and objects to a remote.
-pub async fn run(store: &str, args: &PushArgs, _style: Styler) -> anyhow::Result<()> {
+pub async fn run(store: &str, args: &PushArgs, style: Styler) -> anyhow::Result<()> {
     let mut instance = Instance::open(store).await?;
     let name = match &args.remote {
         Some(name) => name.clone(),
@@ -55,7 +55,7 @@ pub async fn run(store: &str, args: &PushArgs, _style: Styler) -> anyhow::Result
         return Ok(());
     }
     if !args.quiet {
-        render_human(&report, args);
+        render_human(&report, args, style);
     }
     Ok(())
 }
@@ -75,15 +75,15 @@ fn source_label(change: &sekai_app::PushChange) -> String {
     }
 }
 
-fn render_human(report: &PushReport, args: &PushArgs) {
+fn render_human(report: &PushReport, args: &PushArgs, style: Styler) {
     let mut lines = Vec::new();
     for change in &report.changes {
         let unchanged = change.old == change.new;
         if unchanged && !args.verbose {
             continue;
         }
-        let destination = change.destination.name.as_str();
-        let source = source_label(change);
+        let destination = style.bold(change.destination.name.as_str());
+        let source = style.bold(&source_label(change));
         if unchanged {
             lines.push(format!(" = [up to date]      {source} -> {destination}"));
             continue;
@@ -111,11 +111,12 @@ fn render_human(report: &PushReport, args: &PushArgs) {
         return;
     }
     let prefix = if report.dry_run { "(dry run) " } else { "" };
-    println!(
+    let header = format!(
         "{prefix}To {}/v1/repos/{}",
         report.remote.base_uri.trim_end_matches('/'),
         report.remote.repo
     );
+    println!("{}", style.bold(&header));
     for line in lines {
         println!("{line}");
     }
