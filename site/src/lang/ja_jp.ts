@@ -2,6 +2,12 @@ import type { Dictionary } from "../content";
 
 const repo = "https://github.com/tmcjapan/sekai";
 
+const DIMENSION_NAMES: Record<string, string> = {
+  overworld: "オーバーワールド",
+  nether: "ネザー",
+  end: "エンド",
+};
+
 export const copy: Dictionary = {
   metaDescription:
     "Minecraft Java 版のための、チャンク単位のバックアップ、バージョン管理ツール。",
@@ -579,6 +585,10 @@ export const copy: Dictionary = {
       }`,
     starError: "スターを更新できませんでした。もう一度お試しください。",
     stargazers: "スターした人",
+    storage: "容量",
+    noStorage:
+      "まだデータがありません。コミットを push するとディメンションごとの容量が表示されます。",
+    dimensionName: (dimension) => DIMENSION_NAMES[dimension] ?? dimension,
   },
   repositoryStargazers: {
     meta: (organization, name) => ({

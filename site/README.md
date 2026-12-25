@@ -88,8 +88,11 @@ refuses to remove the last member.
 
 `/<organization-name>/<repository-name>` is public too. It reads the
 dedicated repository record (`GET /v1/repos/<organization>/<repository>`) and
-shows its description, address, star count, and a link back to the
-organization. Signed-in visitors get a star toggle in the header: `POST` or
+shows its description, address, star count, per-dimension stored capacity of
+the active snapshot, and a link back to the organization. The Storage panel
+shows the total payload bytes and one formatted row per dimension (sorted
+largest first, with known vanilla dimension names localized). Signed-in
+visitors get a star toggle in the header: `POST` or
 `DELETE .../star` flips one star per account and repository, and an anonymous
 click returns to `/login` with the repository as `next`. The toggle ignores a
 response that arrives after the visitor navigated to another repository, so a
@@ -208,7 +211,8 @@ run with `bunx -b`.
   follower listing, follow toggle, settings members, member search,
   add/remove, and creation
 - `src/repos.ts` — repository listing, detail resolution, creation, star
-  toggles and stargazer listing, and client-side address validation
+  toggles and stargazer listing, byte-size formatting, and client-side
+  address validation
 - `src/users.ts` — public account profile reads, follow toggle, following/follower listings, and followed organizations
 - `src/initials.ts` — shared display-name initial helper for avatar fallbacks
 - `src/route-params.ts` — shared helper that coerces a route parameter to a string

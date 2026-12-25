@@ -2,9 +2,10 @@
 import { computed, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
+import type { RepositoryDimensionSize } from "../../api-types";
 import { useFollowToggle } from "../../follow-toggle";
 import { useI18n } from "../../i18n";
-import { getRepository, setRepositoryStar } from "../../repos";
+import { formatBytes, getRepository, setRepositoryStar } from "../../repos";
 import { routeParam } from "../../route-params";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
@@ -19,6 +20,7 @@ const name = ref("");
 const description = ref<string | null>(null);
 const starCount = ref(0);
 const starred = ref(false);
+const dimensions = ref<RepositoryDimensionSize[]>([]);
 const {
   pending: starPending,
   error: starError,
@@ -26,6 +28,16 @@ const {
   reset: resetStar,
 } = useFollowToggle();
 const state = ref<PageState>("loading");
+
+const sortedDimensions = computed(() =>
+  [...dimensions.value].sort(
+    (left, right) =>
+      right.bytes - left.bytes || left.dimension.localeCompare(right.dimension),
+  ),
+);
+const totalBytes = computed(() =>
+  dimensions.value.reduce((total, dimension) => total + dimension.bytes, 0),
+);
 
 let generation = 0;
 
@@ -38,6 +50,7 @@ async function load(): Promise<void> {
   description.value = null;
   starCount.value = 0;
   starred.value = false;
+  dimensions.value = [];
   resetStar();
 
   if (!requestedOrg || !requestedRepo) {
@@ -56,6 +69,7 @@ async function load(): Promise<void> {
     description.value = repository.description;
     starCount.value = repository.starCount;
     starred.value = repository.starred;
+    dimensions.value = repository.dimensions ?? [];
     state.value = "ready";
   } catch (error) {
     if (current !== generation) {
@@ -156,19 +170,49 @@ watch([requestedOrganization, requestedName], () => void load(), {
         </p>
 
         <div class="repo-grid">
-          <section class="repo-panel" aria-labelledby="repo-about-title">
-            <div class="repo-panel-head">
-              <h2 id="repo-about-title" class="repo-panel-title">
-                {{ t.repository.about }}
-              </h2>
-            </div>
-            <p
-              class="repo-description"
-              :class="{ 'repo-description--empty': !description }"
-            >
-              {{ description || t.repository.noDescription }}
-            </p>
-          </section>
+          <div class="repo-column">
+            <section class="repo-panel" aria-labelledby="repo-about-title">
+              <div class="repo-panel-head">
+                <h2 id="repo-about-title" class="repo-panel-title">
+                  {{ t.repository.about }}
+                </h2>
+              </div>
+              <p
+                class="repo-description"
+                :class="{ 'repo-description--empty': !description }"
+              >
+                {{ description || t.repository.noDescription }}
+              </p>
+            </section>
+
+            <section class="repo-panel" aria-labelledby="repo-storage-title">
+              <div class="repo-panel-head">
+                <h2 id="repo-storage-title" class="repo-panel-title">
+                  {{ t.repository.storage }}
+                </h2>
+                <span v-if="dimensions.length" class="repo-storage-total">
+                  {{ formatBytes(totalBytes) }}
+                </span>
+              </div>
+              <p
+                v-if="dimensions.length === 0"
+                class="repo-description repo-description--empty"
+              >
+                {{ t.repository.noStorage }}
+              </p>
+              <dl v-else class="repo-meta">
+                <div
+                  v-for="dimension in sortedDimensions"
+                  :key="dimension.dimension"
+                >
+                  <dt>
+                    {{ t.repository.dimensionName(dimension.dimension) }}
+                  </dt>
+                  <dd>{{ formatBytes(dimension.bytes) }}</dd>
+                </div>
+              </dl>
+            </section>
+          </div>
 
           <aside class="repo-panel" aria-labelledby="repo-details-title">
             <div class="repo-panel-head">
@@ -378,6 +422,12 @@ watch([requestedOrganization, requestedName], () => void load(), {
   margin-block-start: clamp(1.5rem, 3vw, 2.2rem);
 }
 
+.repo-column {
+  display: grid;
+  align-content: start;
+  gap: clamp(1.2rem, 2.5vw, 2rem);
+}
+
 .repo-panel {
   border: 1px solid var(--ink);
   background: var(--paper-2);
@@ -399,6 +449,14 @@ watch([requestedOrganization, requestedName], () => void load(), {
   letter-spacing: 0.08em;
   line-height: 1.5;
   text-transform: uppercase;
+}
+
+.repo-storage-total {
+  color: var(--ink-faint);
+  font-family: var(--font-data);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
 }
 
 .repo-description {
