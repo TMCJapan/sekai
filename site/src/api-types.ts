@@ -182,10 +182,18 @@ export interface RepositoryRecord extends RepositorySummary {
   created: boolean;
 }
 
+/** One dimension's stored chunk payload bytes in the active snapshot. */
+export interface RepositoryDimensionSize {
+  /** Canonical label (`overworld`, `nether`, `end`) or a custom raw code. */
+  dimension: string;
+  bytes: number;
+}
+
 /** `GET /v1/repos/:organization/:name`; `starred` reflects the viewer. */
 export interface RepositoryDetail extends RepositorySummary {
   starCount: number;
   starred: boolean;
+  dimensions: RepositoryDimensionSize[];
 }
 
 /** `POST`/`DELETE /v1/repos/:organization/:name/star`; idempotent. */
