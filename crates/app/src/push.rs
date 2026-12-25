@@ -5,6 +5,7 @@
 //! planning, object closure collection, the compare-and-swap commands, and
 //! updating local remote-tracking refs after an accepted push.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -15,16 +16,29 @@ use sekai_platform::{thread::ThreadRunner, time::Clock};
 use sekai_remote_client::{RemoteClient, RemoteObject, RemotePushCommand, RemoteRef};
 use sekai_storage::{BlobStore as _, DimNode, RegionNode, RootNode};
 use sekai_util::{
-    ChunkHash, Commit, CommitId, Ref, RefKind, RefName, Remote, Revision, RevisionBase,
+    ChunkHash, Commit, CommitId, Ref, RefKind, RefName, Remote, RemoteName, Revision, RevisionBase,
     worktree::HeadState,
 };
 
 use crate::error::AppError;
-use crate::fetch::is_ancestor;
+use crate::fetch::{is_ancestor, owned_tracking_branch};
 use crate::instance::SekaiInstance;
 
 const fn push_error(message: String) -> AppError {
-    AppError::Push(message)
+    AppError::Push {
+        message,
+        source: None,
+    }
+}
+
+fn push_error_with_source(
+    message: String,
+    source: impl core::error::Error + Send + Sync + 'static,
+) -> AppError {
+    AppError::Push {
+        message,
+        source: Some(Box::new(source)),
+    }
 }
 
 /// A destination named by a push refspec.
@@ -219,6 +233,30 @@ struct PushBinding {
     force: bool,
 }
 
+fn validate_push_options(options: &PushOptions) -> Result<(), AppError> {
+    if options.all && !options.refspecs.is_empty() {
+        return Err(push_error(String::from(
+            "--all cannot be combined with refspecs",
+        )));
+    }
+    if options.all && options.delete {
+        return Err(push_error(String::from(
+            "--all cannot be combined with --delete",
+        )));
+    }
+    if options.tags && options.delete {
+        return Err(push_error(String::from(
+            "--tags cannot be combined with --delete",
+        )));
+    }
+    if options.delete && options.refspecs.is_empty() {
+        return Err(push_error(String::from(
+            "--delete requires at least one ref name",
+        )));
+    }
+    Ok(())
+}
+
 impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
     /// Push selected local refs and the object closure they need to `remote`
     /// through `client`, as `git push` does.
@@ -228,6 +266,7 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
         client: &C,
         options: &PushOptions,
     ) -> Result<PushReport, AppError> {
+        validate_push_options(options)?;
         let advertised = client.list_refs().await?;
         let bindings = self.select_push_bindings(&advertised, options).await?;
         let changes = self.plan_push_changes(&advertised, bindings).await?;
@@ -238,7 +277,7 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             .cloned()
             .collect();
         if !changed.is_empty() && !options.dry_run {
-            let objects = collect_push_objects(self, remote, &changed).await?;
+            let objects = collect_push_objects(self, remote, &advertised, &changed).await?;
             let commands: Vec<RemotePushCommand> = changed
                 .iter()
                 .map(|change| RemotePushCommand {
@@ -265,7 +304,7 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
         options: &PushOptions,
     ) -> Result<Vec<PushBinding>, AppError> {
         let mut bindings = Vec::new();
-        if options.all && options.refspecs.is_empty() {
+        if options.all {
             for branch in self.list_branches().await? {
                 if let Some(commit) = branch.commit {
                     let reference = Ref::branch(branch.name);
@@ -282,27 +321,8 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
             }
             return dedup_bindings(bindings);
         }
-        if options.all || options.tags {
-            if !options.refspecs.is_empty() {
-                return Err(push_error(String::from(
-                    "--all cannot be combined with refspecs",
-                )));
-            }
-            if options.delete {
-                return Err(push_error(String::from(
-                    "--tags cannot be combined with --delete",
-                )));
-            }
-            push_all_tags(self, &mut bindings, options.force).await?;
-            return dedup_bindings(bindings);
-        }
 
         if options.delete {
-            if options.refspecs.is_empty() {
-                return Err(push_error(String::from(
-                    "--delete requires at least one ref name",
-                )));
-            }
             for spec in &options.refspecs {
                 let destination = delete_destination(spec, advertised)?;
                 bindings.push(PushBinding {
@@ -316,6 +336,10 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
         }
 
         if options.refspecs.is_empty() {
+            if options.tags {
+                push_all_tags(self, &mut bindings, options.force).await?;
+                return dedup_bindings(bindings);
+            }
             let head = self.head().await?;
             match head {
                 HeadState::Attached { branch, commit } => {
@@ -371,6 +395,9 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
                 force: options.force || spec.force(),
             });
         }
+        if options.tags {
+            push_all_tags(self, &mut bindings, options.force).await?;
+        }
         dedup_bindings(bindings)
     }
 
@@ -415,15 +442,23 @@ impl<S: crate::SekaiStore, T: ThreadRunner, B: Clock> SekaiInstance<S, T, B> {
                     }
                     RefKind::Branch | RefKind::Remote => {
                         let old_known = self.lookup_commit(old_commit).await?.is_some();
-                        let fast_forward = old_known
-                            && is_ancestor(self, old_commit, new_commit)
-                                .await
-                                .map_err(|err| {
-                                    push_error(format!(
+                        if !old_known {
+                            return Err(push_error(format!(
+                                "cannot verify fast-forward update to {}: remote commit {} is not stored locally; fetch first",
+                                binding.destination, old_commit
+                            )));
+                        }
+                        let fast_forward = is_ancestor(self, old_commit, new_commit)
+                            .await
+                            .map_err(|err| {
+                                push_error_with_source(
+                                    format!(
                                         "failed to check update of {}: {err}",
                                         binding.destination
-                                    ))
-                                })?;
+                                    ),
+                                    err,
+                                )
+                            })?;
                         if !fast_forward {
                             return Err(push_error(format!(
                                 "non-fast-forward update to {}: {} is not an ancestor of {}; use --force",
@@ -712,11 +747,17 @@ fn dedup_bindings(bindings: Vec<PushBinding>) -> Result<Vec<PushBinding>, AppErr
     Ok(out)
 }
 
-/// Collect the object closure the changed tips need, minus what the local
-/// remote-tracking refs of `remote` already cover.
+/// Collect the object closure the changed tips need, minus what the
+/// remote's advertised tips and the local remote-tracking refs of `remote`
+/// already cover.
+///
+/// Only the tips are treated as server-known commits: the server has every
+/// ancestor of an advertised ref, so a seek through the wanted history can
+/// stop at a tip without walking the remote's entire history on each push.
 async fn collect_push_objects<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
     instance: &SekaiInstance<S, T, B>,
     remote: &Remote,
+    advertised: &[RemoteRef],
     changes: &[PushChange],
 ) -> Result<Vec<RemoteObject>, AppError> {
     let wants: BTreeSet<CommitId> = changes.iter().filter_map(|change| change.new).collect();
@@ -724,25 +765,29 @@ async fn collect_push_objects<S: crate::SekaiStore, T: ThreadRunner, B: Clock>(
         return Ok(Vec::new());
     }
 
-    let prefix = format!("{}/", remote.name.as_str());
-    let mut have_commits = BTreeSet::new();
-    let mut have_commit_records: BTreeMap<CommitId, Commit> = BTreeMap::new();
-    let mut frontier = Vec::new();
+    let mut have_tips: BTreeSet<CommitId> = advertised.iter().map(|entry| entry.commit).collect();
+    let mut registered: Vec<RemoteName> = instance
+        .list_remotes()
+        .await?
+        .into_iter()
+        .map(|record| record.name)
+        .collect();
+    if !registered.contains(&remote.name) {
+        registered.push(remote.name.clone());
+    }
     for record in instance.list_remote_refs().await? {
-        if record.name.name.as_str().starts_with(&prefix) {
-            frontier.push(record.commit);
+        if owned_tracking_branch(record.name.name.as_str(), &remote.name, &registered).is_some() {
+            have_tips.insert(record.commit);
         }
     }
-    while let Some(id) = frontier.pop() {
-        if have_commits.contains(&id) {
-            continue;
-        }
-        if let Some(commit) = instance.lookup_commit(id).await? {
-            have_commits.insert(id);
-            frontier.extend(commit.parents.iter().copied());
-            have_commit_records.insert(id, commit);
+
+    let mut have_commit_records: BTreeMap<CommitId, Commit> = BTreeMap::new();
+    for id in &have_tips {
+        if let Some(commit) = instance.lookup_commit(*id).await? {
+            have_commit_records.insert(*id, commit);
         }
     }
+    let have_commits: BTreeSet<CommitId> = have_commit_records.keys().copied().collect();
 
     let mut want_commits: BTreeMap<CommitId, Commit> = BTreeMap::new();
     let mut stack: Vec<CommitId> = wants.iter().copied().collect();
@@ -913,15 +958,79 @@ async fn update_remote_tracking<S: crate::SekaiStore, T: ThreadRunner, B: Clock>
                 instance
                     .update_ref(&tracking, commit)
                     .await
-                    .map_err(|err| push_error(format!("failed to update {tracking}: {err}")))?;
+                    .map_err(|err| {
+                        let message = format!("failed to update {tracking}: {err}");
+                        push_error_with_source(message, err)
+                    })?;
             }
             None => {
-                instance
-                    .delete_ref(&tracking)
-                    .await
-                    .map_err(|err| push_error(format!("failed to delete {tracking}: {err}")))?;
+                instance.delete_ref(&tracking).await.map_err(|err| {
+                    let message = format!("failed to delete {tracking}: {err}");
+                    push_error_with_source(message, err)
+                })?;
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::ToString;
+    use alloc::vec;
+
+    fn refspec(raw: &str) -> PushRefspec {
+        raw.parse().unwrap()
+    }
+
+    #[test]
+    fn rejects_conflicting_push_options() {
+        let cases = [
+            (
+                PushOptions {
+                    all: true,
+                    delete: true,
+                    ..PushOptions::default()
+                },
+                "--all cannot be combined with --delete",
+            ),
+            (
+                PushOptions {
+                    all: true,
+                    refspecs: vec![refspec("main")],
+                    ..PushOptions::default()
+                },
+                "--all cannot be combined with refspecs",
+            ),
+            (
+                PushOptions {
+                    tags: true,
+                    delete: true,
+                    refspecs: vec![refspec("old")],
+                    ..PushOptions::default()
+                },
+                "--tags cannot be combined with --delete",
+            ),
+            (
+                PushOptions {
+                    delete: true,
+                    ..PushOptions::default()
+                },
+                "--delete requires at least one ref name",
+            ),
+        ];
+        for (options, expected) in cases {
+            let err = validate_push_options(&options).unwrap_err();
+            assert!(err.to_string().contains(expected), "{err}");
+        }
+        assert!(
+            validate_push_options(&PushOptions {
+                tags: true,
+                refspecs: vec![refspec("main")],
+                ..PushOptions::default()
+            })
+            .is_ok()
+        );
+    }
 }

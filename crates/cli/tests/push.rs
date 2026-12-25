@@ -17,14 +17,63 @@ fn tempdir(name: &str) -> tempfile::TempDir {
         .unwrap()
 }
 
+/// Run the binary with an isolated credential-config root, so a push reads
+/// only the credential this test stored, never the developer's real keyring
+/// or fallback file.
 fn sekai(store: impl AsRef<Path>, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sekai"))
+    let store = store.as_ref();
+    let config_home = store.parent().unwrap().join("config");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sekai"));
+    command
         .arg("--store")
-        .arg(store.as_ref())
+        .arg(store)
         .args(["--color", "never"])
-        .args(args)
-        .output()
-        .unwrap()
+        .args(args);
+    #[cfg(windows)]
+    command.env("APPDATA", &config_home);
+    #[cfg(target_os = "macos")]
+    command.env("HOME", &config_home);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    command.env("XDG_CONFIG_HOME", &config_home);
+    command.output().unwrap()
+}
+
+/// The fallback credential file under the test store's config root, matching
+/// the platform-specific layout of `sekai-credential-local`.
+#[cfg(windows)]
+fn fallback_file(config_home: impl AsRef<Path>) -> PathBuf {
+    config_home.as_ref().join("sekai").join("credentials.json")
+}
+
+#[cfg(target_os = "macos")]
+fn fallback_file(config_home: impl AsRef<Path>) -> PathBuf {
+    config_home
+        .as_ref()
+        .join("Library")
+        .join("Application Support")
+        .join("sekai")
+        .join("credentials.json")
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn fallback_file(config_home: impl AsRef<Path>) -> PathBuf {
+    config_home.as_ref().join("sekai").join("credentials.json")
+}
+
+/// Install one credential in the fallback file, as `sekai auth login` would.
+fn store_credential(store: impl AsRef<Path>, remote: &str) {
+    let config_home = store.as_ref().parent().unwrap().join("config");
+    let path = fallback_file(&config_home);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let credential = serde_json::json!({
+        "token": "session-token",
+        "expires_at_ms": 4_000_000_000_000_i64,
+        "display_name": "topi",
+    });
+    let key = sekai_credential_local::remote_key(&reqwest::Url::parse(remote).unwrap());
+    let mut credentials = std::collections::BTreeMap::new();
+    credentials.insert(key, credential);
+    std::fs::write(&path, serde_json::to_vec(&credentials).unwrap()).unwrap();
 }
 
 fn stdout(output: &Output) -> &str {
@@ -62,6 +111,7 @@ fn commit(store: impl AsRef<Path>, world: impl AsRef<Path>) -> String {
 
 struct Captured {
     request_line: String,
+    authorization: Option<String>,
     body: Vec<u8>,
 }
 
@@ -89,16 +139,19 @@ fn mock_remote(plan: Vec<(String, Vec<u8>)>) -> (String, std::thread::JoinHandle
             let mut request_line = String::new();
             reader.read_line(&mut request_line).unwrap();
             let mut content_length = 0usize;
+            let mut authorization = None;
             loop {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 if line == "\r\n" || line == "\n" {
                     break;
                 }
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    content_length = value.trim().parse().unwrap();
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    } else if name.eq_ignore_ascii_case("authorization") {
+                        authorization = Some(value.trim().to_owned());
+                    }
                 }
             }
             let mut body = vec![0u8; content_length];
@@ -119,6 +172,7 @@ fn mock_remote(plan: Vec<(String, Vec<u8>)>) -> (String, std::thread::JoinHandle
             stream.flush().unwrap();
             captured.push(Captured {
                 request_line: request_line.trim().to_owned(),
+                authorization,
                 body,
             });
         }
@@ -146,11 +200,16 @@ fn decode_records(body: &[u8]) -> Vec<(u8, [u8; 32], Vec<u8>)> {
     records
 }
 
-fn add_origin(store: impl AsRef<Path>, url: &str) {
+fn register_origin(store: impl AsRef<Path>, url: &str) {
     stdout(&sekai(
         store,
         &["remote", "add", "origin", "foo/bar", "--remote", url],
     ));
+}
+
+fn add_origin(store: impl AsRef<Path>, url: &str) {
+    register_origin(&store, url);
+    store_credential(&store, url);
 }
 
 #[test]
@@ -214,6 +273,10 @@ fn pushes_active_branch_closure_and_updates_remote_tracking() {
     assert_eq!(
         requests[2].request_line,
         "GET /v1/repos/foo/bar/info/refs HTTP/1.1"
+    );
+    assert_eq!(
+        requests[1].authorization.as_deref(),
+        Some("Bearer session-token")
     );
 
     let records = decode_records(&requests[1].body);
@@ -429,4 +492,109 @@ fn pushes_local_tags_with_tags_flag() {
             }]
         })
     );
+}
+
+#[test]
+fn pushes_tags_in_addition_to_refspecs() {
+    let root = tempdir("push-tags-refspec");
+    let store = init(root.path());
+    let world = make_world(root.path());
+    let tip = commit(&store, &world);
+    stdout(&sekai(&store, &["tag", "v1"]));
+
+    let (url, server) = mock_remote(vec![
+        (String::from(r#"{"protocol":2,"refs":[]}"#), b"{}".to_vec()),
+        (String::from(r#"{"refs":[]}"#), b"{}".to_vec()),
+    ]);
+    add_origin(&store, &url);
+
+    let output = sekai(&store, &["push", "origin", "main", "--tags", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(stdout(&output)).unwrap();
+    let refs = json["result"]["refs"].as_array().unwrap();
+    assert_eq!(
+        refs,
+        &[
+            serde_json::json!({
+                "name": "refs/heads/main",
+                "commit": tip,
+                "previous": null,
+            }),
+            serde_json::json!({
+                "name": "refs/tags/v1",
+                "commit": tip,
+                "previous": null,
+            }),
+        ]
+    );
+    let requests = server.join().unwrap();
+    let records = decode_records(&requests[1].body);
+    let commands: serde_json::Value = serde_json::from_slice(&records[0].2).unwrap();
+    assert_eq!(
+        commands,
+        serde_json::json!({
+            "commands": [
+                {
+                    "ref": "refs/heads/main",
+                    "old": null,
+                    "new": tip,
+                    "force": false,
+                },
+                {
+                    "ref": "refs/tags/v1",
+                    "old": null,
+                    "new": tip,
+                    "force": false,
+                },
+            ]
+        })
+    );
+}
+
+#[test]
+fn rejects_unverifiable_fast_forward_when_the_remote_commit_is_not_stored_locally() {
+    let root = tempdir("push-unknown-old");
+    let store = init(root.path());
+    let world = make_world(root.path());
+    let tip = commit(&store, &world);
+    let unknown = "9".repeat(64);
+    assert_ne!(tip, unknown);
+
+    let refs = format!(
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{unknown}","active":true}}]}}"#
+    );
+    let (url, server) = mock_remote(vec![(refs, b"{}".to_vec())]);
+    add_origin(&store, &url);
+
+    let output = sekai(&store, &["push", "origin", "main"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("is not stored locally; fetch first"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("non-fast-forward"), "{stderr}");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn requires_a_stored_credential_before_sending_a_push() {
+    let root = tempdir("push-auth");
+    let store = init(root.path());
+    let world = make_world(root.path());
+    let first = commit(&store, &world);
+    let second = commit(&store, &world);
+    assert_ne!(first, second);
+
+    let refs = format!(
+        r#"{{"protocol":2,"refs":[{{"name":"refs/heads/main","commit":"{first}","active":true}}]}}"#
+    );
+    let (url, server) = mock_remote(vec![(refs, b"{}".to_vec())]);
+    register_origin(&store, &url);
+
+    let output = sekai(&store, &["push", "origin", "main"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not logged in"), "{stderr}");
+    assert!(stderr.contains("sekai auth login"), "{stderr}");
+    assert_eq!(server.join().unwrap().len(), 1);
 }

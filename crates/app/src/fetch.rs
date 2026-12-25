@@ -781,7 +781,7 @@ fn dedup_bindings(bindings: Vec<RefBinding>) -> Result<Vec<RefBinding>, AppError
 
 /// Return the branch part of a remote-tracking short name when `remote` is
 /// the longest registered remote name matching its prefix.
-fn owned_tracking_branch<'a>(
+pub(crate) fn owned_tracking_branch<'a>(
     short: &'a str,
     remote: &RemoteName,
     registered: &[RemoteName],
