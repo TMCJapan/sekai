@@ -4,16 +4,13 @@
 use std::str::FromStr as _;
 
 use postcard::{DecodeError, DeserializerError, UnexpectedEnd};
-use sekai_anvil::{Chunk, decompress_into};
+use sekai_anvil::verify_chunk_hash;
 use sekai_remote_client::protocol::{
     CommitRecord, HASH_ALGORITHM, MAX_OBJECT_LEN, MAX_RESPONSE_LEN, ObjectRecord, PROTOCOL_VERSION,
 };
 use sekai_remote_client::{RemoteObject, RemoteRef};
 use sekai_storage::{DimNode, RegionNode, RootNode, commit_hash};
-use sekai_util::{
-    ChunkHash, Commit, CommitId, DimHash, Ref, RefName, RegionHash, RegionKind, RootHash,
-    hash_bytes,
-};
+use sekai_util::{Commit, CommitId, DimHash, Ref, RefName, RegionHash, RootHash};
 use serde::Deserialize;
 
 /// Internal wire decoding failure; the caller attaches the operation.
@@ -319,35 +316,6 @@ fn verify_region(hash: RegionHash, payload: &[u8]) -> Result<(), WireError> {
     Ok(())
 }
 
-/// Verify a chunk blob against its normalized chunk hash.
-///
-/// The record stream does not carry the region kind, so the payload is
-/// accepted when either legal rule's normalization produces the key: the
-/// validated raw NBT digest shared by the entities and poi families, or the
-/// region-family normalized digest. The payload is decompressed once, and a
-/// raw digest that already matches skips the level-chunk parse. The server
-/// applies the same rule with the kind it stored under.
-pub(crate) fn verify_blob(hash: ChunkHash, payload: &[u8]) -> Result<(), WireError> {
-    let mut raw_nbt = Vec::new();
-    decompress_into(payload, &mut raw_nbt)
-        .map_err(|err| format!("blob {hash} is not a decodable chunk payload: {err}"))?;
-
-    let raw_hash = ChunkHash::new(hash_bytes(&raw_nbt));
-    if raw_hash == hash
-        && Chunk::new(RegionKind::Entities, 0, 0, payload)
-            .normalized_hash_from_nbt(&raw_nbt)
-            .is_ok_and(|actual| actual == hash)
-    {
-        return Ok(());
-    }
-
-    match Chunk::new(RegionKind::Region, 0, 0, payload).normalized_hash_from_nbt(&raw_nbt) {
-        Ok(actual) if actual == hash => Ok(()),
-        Ok(actual) => Err(format!("blob {hash} normalized to {actual}, not its key")),
-        Err(_) => Err(format!("blob {hash} is not a decodable chunk payload")),
-    }
-}
-
 fn decode_record(record: ObjectRecord) -> Result<RemoteObject, WireError> {
     match record {
         ObjectRecord::Commands(_) => Err(String::from(
@@ -355,7 +323,7 @@ fn decode_record(record: ObjectRecord) -> Result<RemoteObject, WireError> {
         )),
         ObjectRecord::Blob { hash, payload } => {
             check_payload_len(hash, payload.len())?;
-            verify_blob(hash, &payload)?;
+            verify_chunk_hash(hash, &payload).map_err(|err| format!("blob {hash} {err}"))?;
             Ok(RemoteObject::Blob { hash, payload })
         }
         ObjectRecord::Root { hash, payload } => {
@@ -388,7 +356,7 @@ pub(crate) fn decode_stream(body: &[u8]) -> Result<Vec<RemoteObject>, WireError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sekai_util::hash_bytes;
+    use sekai_util::{ChunkHash, hash_bytes};
 
     #[test]
     fn reads_postcard_records_and_rejects_truncation() {
@@ -439,7 +407,7 @@ mod tests {
     fn blob_verification_uses_the_blob_hash_not_raw_bytes() {
         let payload = b"not a chunk";
         let raw = ChunkHash::new(hash_bytes(payload));
-        assert!(verify_blob(raw, payload).is_err());
+        assert!(verify_chunk_hash(raw, payload).is_err());
     }
 
     #[test]
@@ -448,14 +416,14 @@ mod tests {
         let mut payload = vec![3u8];
         payload.extend_from_slice(&nbt);
         let hash = ChunkHash::new(hash_bytes(&nbt));
-        assert!(verify_blob(hash, &payload).is_ok());
-        assert!(verify_blob(ChunkHash::new([7; 32]), &payload).is_err());
+        assert!(verify_chunk_hash(hash, &payload).is_ok());
+        assert!(verify_chunk_hash(ChunkHash::new([7; 32]), &payload).is_err());
 
         let invalid = b"not nbt";
         let mut payload = vec![3u8];
         payload.extend_from_slice(invalid);
         let hash = ChunkHash::new(hash_bytes(invalid));
-        assert!(verify_blob(hash, &payload).is_err());
+        assert!(verify_chunk_hash(hash, &payload).is_err());
     }
 
     #[test]

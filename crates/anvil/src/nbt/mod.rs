@@ -99,7 +99,7 @@ pub(crate) fn chunk_key_into(
 ///
 /// `entities`/`poi` documents are compounds at the root, so the body must be
 /// fully traversable as NBT. No level-chunk schema is applied.
-fn validate_nbt(raw_nbt: &[u8]) -> Result<(), ChunkNbtError> {
+pub(crate) fn validate_nbt(raw_nbt: &[u8]) -> Result<(), ChunkNbtError> {
     let mut reader = SliceReader::new(raw_nbt);
     let tag = reader.read_u8()?;
     let mut root_name = alloc::string::String::new();

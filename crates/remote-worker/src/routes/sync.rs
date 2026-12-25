@@ -1,30 +1,40 @@
-//! Read side of the remote sync protocol: `GET {base}/info/refs` and
-//! `POST {base}/fetch` (ADR-0041).
+//! Remote sync protocol: `GET {base}/info/refs`, `POST {base}/fetch`, and
+//! `POST {base}/push` (ADR-0041).
 //!
 //! Objects live in D1 scoped to the fork network's shared history
 //! (`migrations/0012_objects.sql`). Fetch validates the want/have request,
 //! gates wanted commits on reachability from the repository's own refs
 //! (ADR-0050), subtracts the `have` closure and the trees anchored by the
 //! `have` seeds, and returns the remaining commits, snapshot-tree nodes, and
-//! chunk blobs in the typed object stream the remote client verifies.
+//! chunk blobs in the typed object stream the remote client verifies. Push
+//! verifies the uploaded object stream and applies compare-and-swap ref
+//! commands atomically.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::{Stream, StreamExt};
+use postcard::{DecodeError, DeserializerError, UnexpectedEnd};
+use sekai_anvil::verify_chunk_hash;
 use sekai_remote_client::protocol::{
     CommitRecord, HASH_ALGORITHM, MAX_LIST_HASHES, MAX_OBJECT_LEN, MAX_RESPONSE_LEN, ObjectRecord,
     PROTOCOL_VERSION,
 };
-use sekai_storage::{DimNode, RegionNode, RootNode, STORE_VERSION};
-use sekai_util::{ChunkHash, CommitId, DimHash, RegionHash, RootHash};
+use sekai_storage::{DimNode, RegionNode, RootNode, STORE_VERSION, commit_hash};
+use sekai_util::{
+    ChunkHash, Commit, CommitId, DimHash, Ref, RefKind, RefName, RegionHash, RootHash,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use worker::{D1Database, D1Type, Request, Response, Result, RouteContext, console_log};
+use worker::{
+    D1Database, D1PreparedStatement, D1Type, Request, Response, Result, RouteContext, console_log,
+    wasm_bindgen::JsValue,
+};
 
 use super::DB_BINDING;
+use super::auth;
 use crate::error::ApiError;
-use crate::origin::AllowedOrigin;
+use crate::origin::{self, AllowedOrigin};
 
 /// The repository's default active branch, advertised as its short name.
 const ACTIVE_SHORT_REF: &str = "main";
@@ -58,6 +68,13 @@ const TREE_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// `have` is only a subtraction hint: ignoring additional trees past this
 /// cap can only re-send objects, never omit needed ones.
 const HAVE_TREE_BYTES: usize = 4 * 1024 * 1024;
+/// Bound on SQL statements in the single atomic D1 batch one push applies.
+/// A push is all-or-nothing, so it cannot be split across batch calls; this
+/// keeps the write inside the D1 per-invocation query budget instead of
+/// failing as an opaque storage error.
+const MAX_PUSH_STATEMENTS: usize = 1000;
+/// Largest commit timestamp D1 can store as an exact JavaScript number.
+const MAX_SAFE_TIMESTAMP_MS: u64 = (1 << 53) - 1;
 
 const SELECT_REPOSITORY: &str = "\
 SELECT r.id, r.history_id
@@ -141,6 +158,7 @@ trait FetchStore {
         &self,
         history_id: &Uuid,
         roots: &BTreeSet<Hash>,
+        limit_failure: fn() -> Failure,
     ) -> std::result::Result<BTreeSet<Hash>, Failure>;
 
     async fn tree_node_sizes(
@@ -218,12 +236,12 @@ fn invalid_hash(field: &str, raw: &str) -> Failure {
     }
 }
 
-fn invalid_list(field: &str, len: usize) -> Failure {
+fn invalid_list(field: &str, kind: &str, len: usize) -> Failure {
     Failure {
         status: 422,
         error: ApiError {
             code: "invalid_request",
-            message: format!("{field} lists {len} commits, exceeding {MAX_LIST_HASHES}"),
+            message: format!("{field} lists {len} {kind}, exceeding {MAX_LIST_HASHES}"),
         },
     }
 }
@@ -260,6 +278,13 @@ const fn response_too_large(message: String) -> Failure {
 
 fn closure_too_large() -> Failure {
     response_too_large(format!("commit closure exceeds cap {MAX_CLOSURE_COMMITS}"))
+}
+
+fn push_closure_too_large() -> Failure {
+    validation_failure(
+        "closure_too_large",
+        format!("commit ancestry exceeds cap {MAX_CLOSURE_COMMITS}"),
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -539,6 +564,7 @@ impl FetchStore for D1FetchStore<'_> {
         &self,
         history_id: &Uuid,
         roots: &BTreeSet<Hash>,
+        limit_failure: fn() -> Failure,
     ) -> std::result::Result<BTreeSet<Hash>, Failure> {
         let mut out = BTreeSet::new();
         if roots.is_empty() {
@@ -554,12 +580,12 @@ impl FetchStore for D1FetchStore<'_> {
             binds.push(D1Type::Blob(history_id.as_bytes()));
             let rows: Vec<ClosureDbRow> = query_rows(self.db, &sql, &binds).await?;
             if rows.len() > MAX_CLOSURE_COMMITS {
-                return Err(closure_too_large());
+                return Err(limit_failure());
             }
             for row in rows {
                 out.insert(hash_from_vec(row.commit_hash)?);
                 if out.len() > MAX_CLOSURE_COMMITS {
-                    return Err(closure_too_large());
+                    return Err(limit_failure());
                 }
             }
         }
@@ -748,7 +774,7 @@ fn parse_hash(raw: &str) -> Option<Hash> {
 
 fn parse_hash_list(field: &str, raw: &[String]) -> std::result::Result<BTreeSet<Hash>, Failure> {
     if raw.len() > MAX_LIST_HASHES {
-        return Err(invalid_list(field, raw.len()));
+        return Err(invalid_list(field, "commits", raw.len()));
     }
     let mut hashes = BTreeSet::new();
     for value in raw {
@@ -786,11 +812,11 @@ where
     let mut stream = std::pin::pin!(stream);
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk
-            .map_err(|err| bad_request(format!("could not read fetch request body: {err}")))?;
+        let chunk =
+            chunk.map_err(|err| bad_request(format!("could not read request body: {err}")))?;
         if chunk.len() > limit.saturating_sub(bytes.len()) {
             return Err(request_too_large(format!(
-                "fetch request body exceeds cap {limit} bytes"
+                "request body exceeds cap {limit} bytes"
             )));
         }
         bytes.extend_from_slice(&chunk);
@@ -1199,7 +1225,9 @@ async fn fetch_stream<S: FetchStore>(
     let allowed = if parsed.want.is_subset(&ref_tips) {
         None
     } else {
-        let closure = store.closure(&repository.history_id, &ref_tips).await?;
+        let closure = store
+            .closure(&repository.history_id, &ref_tips, closure_too_large)
+            .await?;
         if let Some(&want) = parsed.want.iter().find(|hash| !closure.contains(*hash)) {
             return Err(commit_not_found(want, organization, name));
         }
@@ -1221,7 +1249,9 @@ async fn fetch_stream<S: FetchStore>(
         if let Some(allowed) = &allowed {
             (None, parsed.have.intersection(allowed).copied().collect())
         } else {
-            let closure = store.closure(&repository.history_id, &parsed.want).await?;
+            let closure = store
+                .closure(&repository.history_id, &parsed.want, closure_too_large)
+                .await?;
             let mut known: BTreeSet<Hash> = closure.union(&ref_tips).copied().collect();
             let unknown: BTreeSet<Hash> = parsed.have.difference(&known).copied().collect();
             if !unknown.is_empty() {
@@ -1232,7 +1262,11 @@ async fn fetch_stream<S: FetchStore>(
                 // still avoid the walk.
                 let existing = store.commits(&repository.history_id, &unknown).await?;
                 if !existing.is_empty() {
-                    known.extend(store.closure(&repository.history_id, &ref_tips).await?);
+                    known.extend(
+                        store
+                            .closure(&repository.history_id, &ref_tips, closure_too_large)
+                            .await?,
+                    );
                 }
             }
             (
@@ -1242,14 +1276,18 @@ async fn fetch_stream<S: FetchStore>(
         };
 
     let have_closure = store
-        .closure(&repository.history_id, &have_reachable)
+        .closure(&repository.history_id, &have_reachable, closure_too_large)
         .await?;
     if parsed.want.is_subset(&have_closure) {
         return Ok(Vec::new());
     }
     let want_closure = match want_closure {
         Some(closure) => closure,
-        None => store.closure(&repository.history_id, &parsed.want).await?,
+        None => {
+            store
+                .closure(&repository.history_id, &parsed.want, closure_too_large)
+                .await?
+        }
     };
     let serve_commits: BTreeSet<Hash> = want_closure.difference(&have_closure).copied().collect();
     if serve_commits.is_empty() {
@@ -1378,6 +1416,1100 @@ pub async fn fetch(mut req: Request, ctx: RouteContext<AllowedOrigin>) -> Result
             Ok(response)
         }
         Err(failure) => failure.respond(),
+    }
+}
+
+// --- Push -----------------------------------------------------------------
+
+/// Storage operations the push endpoint needs beyond the read-side trait.
+trait PushStore: FetchStore {
+    async fn blobs_exist(
+        &self,
+        history_id: &Uuid,
+        hashes: &BTreeSet<Hash>,
+    ) -> std::result::Result<BTreeSet<Hash>, Failure>;
+
+    async fn apply_push(
+        &mut self,
+        repository: &Repository,
+        writes: &PushWrites,
+    ) -> std::result::Result<(), Failure>;
+}
+
+/// One parsed compare-and-swap ref command from the commands record.
+#[derive(Debug, Clone)]
+struct ParsedPushCommand {
+    name: Ref,
+    old: Option<Hash>,
+    new: Option<Hash>,
+    force: bool,
+}
+
+/// A verified push object stream: commands plus content-addressed objects.
+#[derive(Debug, Default)]
+struct ParsedPush {
+    commands: Vec<ParsedPushCommand>,
+    commits: BTreeMap<Hash, Commit>,
+    roots: BTreeMap<Hash, Vec<u8>>,
+    dims: BTreeMap<Hash, Vec<u8>>,
+    regions: BTreeMap<Hash, Vec<u8>>,
+    blobs: BTreeMap<Hash, Vec<u8>>,
+}
+
+/// All writes one accepted push applies in one transaction.
+#[derive(Debug, Default)]
+struct PushWrites {
+    blobs: Vec<(Hash, Vec<u8>)>,
+    roots: Vec<(Hash, Vec<u8>)>,
+    dims: Vec<(Hash, Vec<u8>)>,
+    regions: Vec<(Hash, Vec<u8>)>,
+    commits: Vec<(Hash, Commit, Vec<Hash>)>,
+    commands: Vec<PushCommandWrite>,
+}
+
+/// Project how many statements [`PushStore::apply_push`] will send in its
+/// single batch: one guard and one ref write per command, one insert per
+/// object, and one insert per commit parent edge.
+fn push_statement_count(writes: &PushWrites) -> usize {
+    let parents = writes
+        .commits
+        .iter()
+        .map(|(_, _, parents)| parents.len())
+        .fold(0, usize::saturating_add);
+    writes
+        .commands
+        .len()
+        .saturating_mul(2)
+        .saturating_add(writes.blobs.len())
+        .saturating_add(writes.roots.len())
+        .saturating_add(writes.dims.len())
+        .saturating_add(writes.regions.len())
+        .saturating_add(writes.commits.len())
+        .saturating_add(parents)
+}
+
+fn check_push_statement_budget(writes: &PushWrites) -> std::result::Result<(), Failure> {
+    let statements = push_statement_count(writes);
+    if statements > MAX_PUSH_STATEMENTS {
+        return Err(validation_failure(
+            "payload_too_large",
+            format!("push requires {statements} statements, exceeding cap {MAX_PUSH_STATEMENTS}"),
+        ));
+    }
+    Ok(())
+}
+
+/// One ref move written by [`PushStore::apply_push`].
+#[derive(Debug, Clone)]
+struct PushCommandWrite {
+    name: Ref,
+    old: Option<Hash>,
+    new: Option<Hash>,
+}
+
+/// One ref result in a successful push report.
+#[derive(Debug, Serialize)]
+struct PushResultRef {
+    name: String,
+    commit: Option<String>,
+    previous: Option<String>,
+}
+
+/// Successful push response body.
+#[derive(Debug, Serialize)]
+struct PushReport {
+    refs: Vec<PushResultRef>,
+}
+
+/// `POST {base}/push` commands record JSON.
+#[derive(Debug, Deserialize)]
+struct PushCommandsBody {
+    commands: Vec<WirePushCommand>,
+}
+
+/// One command in the on-wire commands record.
+#[derive(Debug, Deserialize)]
+struct WirePushCommand {
+    #[serde(rename = "ref")]
+    name: String,
+    old: Option<String>,
+    new: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+const fn validation_failure(code: &'static str, message: String) -> Failure {
+    Failure {
+        status: 422,
+        error: ApiError { code, message },
+    }
+}
+
+const fn conflict_failure(code: &'static str, message: String) -> Failure {
+    Failure {
+        status: 409,
+        error: ApiError { code, message },
+    }
+}
+
+fn ref_not_found(name: &Ref) -> Failure {
+    Failure {
+        status: 404,
+        error: ApiError {
+            code: "ref_not_found",
+            message: format!("remote ref {name} does not exist"),
+        },
+    }
+}
+
+fn unauthorized() -> Failure {
+    Failure {
+        status: 401,
+        error: ApiError {
+            code: "unauthorized",
+            message: String::from("sign-in is required"),
+        },
+    }
+}
+
+fn not_organization_member(organization: &str) -> Failure {
+    Failure {
+        status: 403,
+        error: ApiError {
+            code: "not_organization_member",
+            message: format!("you are not a member of organization {organization:?}"),
+        },
+    }
+}
+
+fn parse_ref_name(raw: &str) -> std::result::Result<RefName, Failure> {
+    RefName::parse(raw).map_err(|err| {
+        validation_failure("invalid_ref", format!("invalid ref name {raw:?}: {err}"))
+    })
+}
+
+fn parse_push_ref(raw: &str) -> std::result::Result<Ref, Failure> {
+    let parsed = if let Ok(full) = Ref::from_full(raw) {
+        full
+    } else if raw.starts_with("refs/") {
+        return Err(validation_failure(
+            "invalid_ref",
+            format!("invalid ref name {raw:?}"),
+        ));
+    } else if let Some(rest) = raw.strip_prefix("heads/") {
+        Ref::branch(parse_ref_name(rest)?)
+    } else if let Some(rest) = raw.strip_prefix("tags/") {
+        Ref::tag(parse_ref_name(rest)?)
+    } else {
+        Ref::branch(parse_ref_name(raw)?)
+    };
+    if parsed.kind == RefKind::Remote {
+        return Err(validation_failure(
+            "invalid_ref",
+            format!("remote-tracking ref {parsed} cannot be pushed"),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn parse_command_hash(
+    raw: Option<&str>,
+    field: &str,
+    reference: &Ref,
+) -> std::result::Result<Option<Hash>, Failure> {
+    raw.map(|value| {
+        parse_hash(value).ok_or_else(|| {
+            validation_failure(
+                "invalid_hash",
+                format!("{field} hash {value:?} for ref {reference} is invalid"),
+            )
+        })
+    })
+    .transpose()
+}
+
+fn parse_commands(payload: &[u8]) -> std::result::Result<Vec<ParsedPushCommand>, Failure> {
+    let body: PushCommandsBody = serde_json::from_slice(payload).map_err(|err| {
+        validation_failure(
+            "invalid_commands",
+            format!("invalid push commands record: {err}"),
+        )
+    })?;
+    if body.commands.is_empty() {
+        return Err(validation_failure(
+            "invalid_commands",
+            String::from("push commands record is empty"),
+        ));
+    }
+    if body.commands.len() > MAX_LIST_HASHES {
+        return Err(invalid_list(
+            "commands record",
+            "commands",
+            body.commands.len(),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut commands = Vec::with_capacity(body.commands.len());
+    for raw in body.commands {
+        let name = parse_push_ref(&raw.name)?;
+        if !seen.insert(name.clone()) {
+            return Err(validation_failure(
+                "invalid_commands",
+                format!("push commands name {name} more than once"),
+            ));
+        }
+        let old = parse_command_hash(raw.old.as_deref(), "old", &name)?;
+        let new = parse_command_hash(raw.new.as_deref(), "new", &name)?;
+        commands.push(ParsedPushCommand {
+            name,
+            old,
+            new,
+            force: raw.force,
+        });
+    }
+    Ok(commands)
+}
+
+fn verify_blob(hash: Hash, payload: &[u8]) -> std::result::Result<(), Failure> {
+    verify_chunk_hash(ChunkHash::new(hash), payload)
+        .map_err(|err| validation_failure("invalid_blob", format!("blob {} {err}", hex_hash(hash))))
+}
+
+fn decode_push_commit(record: CommitRecord) -> std::result::Result<Commit, Failure> {
+    let CommitRecord {
+        id,
+        created_at_ms,
+        parents,
+        root,
+    } = record;
+    if parents.len() > 1 {
+        return Err(validation_failure(
+            "merge_commit",
+            format!(
+                "commit {id} has {} parents; merge commits are not supported",
+                parents.len()
+            ),
+        ));
+    }
+    if parents.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(validation_failure(
+            "invalid_commit",
+            String::from("commit parents must be strictly ascending (sorted and unique)"),
+        ));
+    }
+    if created_at_ms > MAX_SAFE_TIMESTAMP_MS {
+        return Err(validation_failure(
+            "invalid_commit",
+            format!(
+                "commit {id} created_at_ms {created_at_ms} exceeds the safe range {MAX_SAFE_TIMESTAMP_MS}"
+            ),
+        ));
+    }
+    let derived = commit_hash(&parents, created_at_ms, root);
+    if derived != id {
+        return Err(validation_failure(
+            "commit_hash_mismatch",
+            format!("commit {id} does not match its content hash {derived}"),
+        ));
+    }
+    Ok(Commit::new(id, created_at_ms, parents, root))
+}
+
+fn decode_node_record<T>(
+    kind: &str,
+    hash: Hash,
+    payload: Vec<u8>,
+    decode: impl FnOnce(&[u8]) -> std::result::Result<T, sekai_storage::TreeError>,
+) -> std::result::Result<(Hash, Vec<u8>), Failure> {
+    decode(&payload).map_err(|err| {
+        validation_failure(
+            "invalid_tree_node",
+            format!("invalid {kind} tree node {}: {err}", hex_hash(hash)),
+        )
+    })?;
+    Ok((hash, payload))
+}
+
+fn check_push_payload_len(hash: Hash, len: usize) -> std::result::Result<(), Failure> {
+    let len_raw = u64::try_from(len).map_err(|_| {
+        validation_failure(
+            "payload_too_large",
+            String::from("object payload length overflow"),
+        )
+    })?;
+    if len_raw > MAX_OBJECT_LEN {
+        return Err(validation_failure(
+            "payload_too_large",
+            format!(
+                "object {} payload of {len_raw} bytes exceeds cap {MAX_OBJECT_LEN}",
+                hex_hash(hash)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn take_push_record(input: &[u8]) -> std::result::Result<(ObjectRecord, &[u8]), Failure> {
+    postcard::take_from_bytes::<ObjectRecord>(input).map_err(
+        |err: DeserializerError<UnexpectedEnd, core::convert::Infallible>| match err {
+            DeserializerError::Decode(DecodeError::Pop(UnexpectedEnd)) => validation_failure(
+                "truncated_stream",
+                String::from("truncated push object stream record"),
+            ),
+            other => validation_failure(
+                "invalid_stream",
+                format!("invalid push object stream record: {other}"),
+            ),
+        },
+    )
+}
+
+fn parse_push_body(body: &[u8]) -> std::result::Result<ParsedPush, Failure> {
+    if body.len() > MAX_RESPONSE_LEN {
+        return Err(Failure {
+            status: 413,
+            error: ApiError {
+                code: "payload_too_large",
+                message: format!("push body exceeds the {MAX_RESPONSE_LEN} byte cap"),
+            },
+        });
+    }
+    if body.is_empty() {
+        return Err(validation_failure(
+            "invalid_stream",
+            String::from("push body has no commands record"),
+        ));
+    }
+    let mut parsed = ParsedPush::default();
+    let (first, mut remaining) = take_push_record(body)?;
+    let ObjectRecord::Commands(commands) = first else {
+        return Err(validation_failure(
+            "invalid_stream",
+            String::from("push body must start with a commands record"),
+        ));
+    };
+    parsed.commands = parse_commands(commands.as_bytes())?;
+    while !remaining.is_empty() {
+        let (record, rest) = take_push_record(remaining)?;
+        remaining = rest;
+        match record {
+            ObjectRecord::Commands(_) => {
+                return Err(validation_failure(
+                    "invalid_commands",
+                    String::from("push body carries more than one commands record"),
+                ));
+            }
+            ObjectRecord::Blob { hash, payload } => {
+                let raw_hash = *hash.as_bytes();
+                check_push_payload_len(raw_hash, payload.len())?;
+                verify_blob(raw_hash, &payload)?;
+                parsed.blobs.entry(raw_hash).or_insert(payload);
+            }
+            ObjectRecord::Root { hash, payload } => {
+                let raw_hash = *hash.as_bytes();
+                check_push_payload_len(raw_hash, payload.len())?;
+                let entry = decode_node_record("root", raw_hash, payload, |bytes| {
+                    RootNode::decode(bytes, hash).map(|_| ())
+                })?;
+                parsed.roots.entry(entry.0).or_insert(entry.1);
+            }
+            ObjectRecord::Dim { hash, payload } => {
+                let raw_hash = *hash.as_bytes();
+                check_push_payload_len(raw_hash, payload.len())?;
+                let entry = decode_node_record("dim", raw_hash, payload, |bytes| {
+                    DimNode::decode(bytes, hash).map(|_| ())
+                })?;
+                parsed.dims.entry(entry.0).or_insert(entry.1);
+            }
+            ObjectRecord::Region { hash, payload } => {
+                let raw_hash = *hash.as_bytes();
+                check_push_payload_len(raw_hash, payload.len())?;
+                let entry = decode_node_record("region", raw_hash, payload, |bytes| {
+                    RegionNode::decode(bytes, hash).map(|_| ())
+                })?;
+                parsed.regions.entry(entry.0).or_insert(entry.1);
+            }
+            ObjectRecord::Commit(record) => {
+                let commit = decode_push_commit(record)?;
+                parsed.commits.entry(commit.id.0).or_insert(commit);
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+async fn require_stored_commits<S: PushStore>(
+    store: &S,
+    history_id: &Uuid,
+    needed: &BTreeSet<Hash>,
+    incoming: &BTreeMap<Hash, Commit>,
+) -> std::result::Result<(), Failure> {
+    let missing: BTreeSet<Hash> = needed
+        .iter()
+        .copied()
+        .filter(|hash| !incoming.contains_key(hash))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let stored = store.commits(history_id, &missing).await?;
+    if let Some(hash) = missing.iter().find(|hash| !stored.contains_key(*hash)) {
+        return Err(validation_failure(
+            "missing_object",
+            format!(
+                "push references missing commit {}; fetch or push its history first",
+                hex_hash(*hash)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_push_objects<S: PushStore>(
+    store: &S,
+    history_id: &Uuid,
+    parsed: &ParsedPush,
+) -> std::result::Result<(), Failure> {
+    let mut all_parents = BTreeSet::new();
+    let mut needed_roots = BTreeSet::new();
+    for commit in parsed.commits.values() {
+        for parent in &commit.parents {
+            all_parents.insert(parent.0);
+        }
+        let root = *commit.root.as_bytes();
+        if !parsed.roots.contains_key(&root) {
+            needed_roots.insert(root);
+        }
+    }
+    require_stored_commits(store, history_id, &all_parents, &parsed.commits).await?;
+    if !needed_roots.is_empty() {
+        let stored = store
+            .tree_node_sizes(history_id, TreeTable::Root, &needed_roots)
+            .await?;
+        if let Some(hash) = needed_roots.iter().find(|hash| !stored.contains_key(*hash)) {
+            return Err(validation_failure(
+                "missing_object",
+                format!("push references missing root tree node {}", hex_hash(*hash)),
+            ));
+        }
+    }
+
+    let mut needed_dims = BTreeSet::new();
+    for (hash, bytes) in &parsed.roots {
+        let node = RootNode::decode(bytes, RootHash::new(*hash)).map_err(|err| {
+            validation_failure(
+                "invalid_tree_node",
+                format!("invalid root tree node {}: {err}", hex_hash(*hash)),
+            )
+        })?;
+        for entry in node.entries() {
+            let child = *entry.hash().as_bytes();
+            if !parsed.dims.contains_key(&child) {
+                needed_dims.insert(child);
+            }
+        }
+    }
+    if !needed_dims.is_empty() {
+        let stored = store
+            .tree_node_sizes(history_id, TreeTable::Dim, &needed_dims)
+            .await?;
+        if let Some(hash) = needed_dims.iter().find(|hash| !stored.contains_key(*hash)) {
+            return Err(validation_failure(
+                "missing_object",
+                format!("push references missing dim tree node {}", hex_hash(*hash)),
+            ));
+        }
+    }
+
+    let mut needed_regions = BTreeSet::new();
+    for (hash, bytes) in &parsed.dims {
+        let node = DimNode::decode(bytes, DimHash::new(*hash)).map_err(|err| {
+            validation_failure(
+                "invalid_tree_node",
+                format!("invalid dim tree node {}: {err}", hex_hash(*hash)),
+            )
+        })?;
+        for entry in node.entries() {
+            let child = *entry.hash().as_bytes();
+            if !parsed.regions.contains_key(&child) {
+                needed_regions.insert(child);
+            }
+        }
+    }
+    if !needed_regions.is_empty() {
+        let stored = store
+            .tree_node_sizes(history_id, TreeTable::Region, &needed_regions)
+            .await?;
+        if let Some(hash) = needed_regions
+            .iter()
+            .find(|hash| !stored.contains_key(*hash))
+        {
+            return Err(validation_failure(
+                "missing_object",
+                format!(
+                    "push references missing region tree node {}",
+                    hex_hash(*hash)
+                ),
+            ));
+        }
+    }
+
+    let mut needed_blobs = BTreeSet::new();
+    for (hash, bytes) in &parsed.regions {
+        let node = RegionNode::decode(bytes, RegionHash::new(*hash)).map_err(|err| {
+            validation_failure(
+                "invalid_tree_node",
+                format!("invalid region tree node {}: {err}", hex_hash(*hash)),
+            )
+        })?;
+        for entry in node.entries() {
+            let child = *entry.hash.as_bytes();
+            if !parsed.blobs.contains_key(&child) {
+                needed_blobs.insert(child);
+            }
+        }
+    }
+    if !needed_blobs.is_empty() {
+        let stored = store.blobs_exist(history_id, &needed_blobs).await?;
+        if let Some(hash) = needed_blobs.iter().find(|hash| !stored.contains(*hash)) {
+            return Err(validation_failure(
+                "missing_object",
+                format!("push references missing blob {}", hex_hash(*hash)),
+            ));
+        }
+    }
+
+    // Every new tip must be present in either the incoming stream or store.
+    let mut target_commits = BTreeSet::new();
+    for command in &parsed.commands {
+        if let Some(new) = command.new {
+            target_commits.insert(new);
+        }
+    }
+    require_stored_commits(store, history_id, &target_commits, &parsed.commits).await?;
+    Ok(())
+}
+
+async fn is_ancestor_server<S: PushStore>(
+    store: &S,
+    history_id: &Uuid,
+    incoming: &BTreeMap<Hash, Commit>,
+    ancestor: Hash,
+    descendant: Hash,
+) -> std::result::Result<bool, Failure> {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![descendant];
+    let mut stored_roots = BTreeSet::new();
+    while let Some(hash) = stack.pop() {
+        if hash == ancestor {
+            return Ok(true);
+        }
+        if !seen.insert(hash) {
+            continue;
+        }
+        if seen.len() > MAX_CLOSURE_COMMITS {
+            return Err(push_closure_too_large());
+        }
+        if let Some(commit) = incoming.get(&hash) {
+            stack.extend(commit.parents.iter().map(|parent| parent.0));
+        } else {
+            stored_roots.insert(hash);
+        }
+    }
+    if stored_roots.is_empty() {
+        return Ok(false);
+    }
+    let closure = store
+        .closure(history_id, &stored_roots, push_closure_too_large)
+        .await?;
+    Ok(closure.contains(&ancestor))
+}
+
+async fn push_stream<S: PushStore>(
+    store: &mut S,
+    organization: &str,
+    name: &str,
+    parsed: ParsedPush,
+) -> std::result::Result<PushReport, Failure> {
+    let repository = store
+        .repository(organization, name)
+        .await?
+        .ok_or_else(|| repository_not_found(organization, name))?;
+    let refs = store.refs(&repository).await?;
+    let ref_map: BTreeMap<String, Hash> = refs
+        .into_iter()
+        .map(|entry| (entry.name, entry.commit))
+        .collect();
+
+    validate_push_objects(store, &repository.history_id, &parsed).await?;
+
+    for command in &parsed.commands {
+        let full = command.name.full_name();
+        let current = ref_map.get(&full).copied();
+        if current != command.old {
+            let expected = command.old.map_or_else(|| String::from("absent"), hex_hash);
+            let actual = current.map_or_else(|| String::from("absent"), hex_hash);
+            return Err(conflict_failure(
+                "ref_changed",
+                format!("ref {full} is {actual}, expected {expected}"),
+            ));
+        }
+        match command.new {
+            None => {
+                if full == ACTIVE_FULL_REF {
+                    return Err(conflict_failure(
+                        "active_ref_protected",
+                        format!("the active ref {full} cannot be deleted"),
+                    ));
+                }
+                if current.is_none() {
+                    return Err(ref_not_found(&command.name));
+                }
+            }
+            Some(new) => {
+                if let Some(old) = current
+                    && old != new
+                    && !command.force
+                {
+                    match command.name.kind {
+                        RefKind::Tag => {
+                            return Err(conflict_failure(
+                                "not_continuing",
+                                format!(
+                                    "refusing to clobber existing tag {}; use force to replace it",
+                                    command.name
+                                ),
+                            ));
+                        }
+                        RefKind::Branch | RefKind::Remote => {
+                            let descendant = is_ancestor_server(
+                                store,
+                                &repository.history_id,
+                                &parsed.commits,
+                                old,
+                                new,
+                            )
+                            .await?;
+                            if !descendant {
+                                return Err(conflict_failure(
+                                    "not_continuing",
+                                    format!(
+                                        "new commit {} does not continue {} for ref {}",
+                                        hex_hash(new),
+                                        hex_hash(old),
+                                        command.name
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let results = parsed
+        .commands
+        .iter()
+        .map(|command| PushResultRef {
+            name: command.name.full_name(),
+            commit: command.new.map(hex_hash),
+            previous: command.old.map(hex_hash),
+        })
+        .collect();
+
+    let mut commits: Vec<(Hash, Commit, Vec<Hash>)> = parsed
+        .commits
+        .values()
+        .map(|commit| {
+            let mut parents = commit.parents.clone();
+            parents.sort();
+            parents.dedup();
+            (
+                commit.id.0,
+                commit.clone(),
+                parents.into_iter().map(|parent| parent.0).collect(),
+            )
+        })
+        .collect();
+    commits.sort_by_key(|(hash, _, _)| *hash);
+
+    let writes = PushWrites {
+        blobs: parsed.blobs.into_iter().collect(),
+        roots: parsed.roots.into_iter().collect(),
+        dims: parsed.dims.into_iter().collect(),
+        regions: parsed.regions.into_iter().collect(),
+        commits,
+        commands: parsed
+            .commands
+            .iter()
+            .map(|command| PushCommandWrite {
+                name: command.name.clone(),
+                old: command.old,
+                new: command.new,
+            })
+            .collect(),
+    };
+    check_push_statement_budget(&writes)?;
+    store.apply_push(&repository, &writes).await?;
+    Ok(PushReport { refs: results })
+}
+
+enum PushBind<'a> {
+    Blob(&'a [u8]),
+    Text(&'a str),
+    Int(i64),
+    Null,
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn prepare_push(
+    db: &D1Database,
+    sql: &str,
+    binds: &[PushBind<'_>],
+) -> std::result::Result<D1PreparedStatement, Failure> {
+    let values: Vec<JsValue> = binds
+        .iter()
+        .map(|bind| match bind {
+            PushBind::Blob(value) => JsValue::from(&D1Type::Blob(value)),
+            PushBind::Text(value) => JsValue::from(&D1Type::Text(value)),
+            PushBind::Int(value) => JsValue::from_f64(*value as f64),
+            PushBind::Null => JsValue::NULL,
+        })
+        .collect();
+    db.prepare(sql).bind(&values).map_err(storage_failure)
+}
+
+/// Resolve the repository named by (?1, ?2) and whether user ?3 belongs to
+/// its owning organization. A missing repository yields no row.
+const SELECT_PUSH_ACCESS: &str = "\
+SELECT EXISTS (
+    SELECT 1
+    FROM organization_members m
+    WHERE m.organization_id = r.organization AND m.user_id = ?3
+) AS is_member
+FROM repositories r
+JOIN organizations o ON o.id = r.organization
+WHERE o.name = ?1 AND r.name = ?2";
+
+#[derive(Deserialize)]
+struct PushAccessRow {
+    is_member: i64,
+}
+
+async fn require_push_access(
+    db: &D1Database,
+    organization: &str,
+    name: &str,
+    user_id: &Uuid,
+) -> std::result::Result<(), Failure> {
+    let row: Option<PushAccessRow> = db
+        .prepare(SELECT_PUSH_ACCESS)
+        .bind_refs(&[
+            D1Type::Text(organization),
+            D1Type::Text(name),
+            D1Type::Blob(user_id.as_bytes()),
+        ])
+        .map_err(storage_failure)?
+        .first(None)
+        .await
+        .map_err(storage_failure)?;
+    match row {
+        None => Err(repository_not_found(organization, name)),
+        Some(row) if row.is_member == 0 => Err(not_organization_member(organization)),
+        Some(_) => Ok(()),
+    }
+}
+
+/// `POST /v1/repos/:organization/:name/push`: verify the object stream and
+/// apply all compare-and-swap ref commands atomically. Writes require a
+/// signed-in member of the owning organization.
+pub async fn push(mut req: Request, ctx: RouteContext<AllowedOrigin>) -> Result<Response> {
+    if !origin::csrf_allows(&req, &ctx.data)? {
+        return ApiError::invalid_origin().respond(403);
+    }
+    let db = match ctx.d1(DB_BINDING) {
+        Ok(db) => db,
+        Err(err) => return storage_failure(err).respond(),
+    };
+    let Some(user_id) = auth::current_user_id(&req, &ctx.env, &db).await? else {
+        return unauthorized().respond();
+    };
+    let Some(organization) = ctx.param("organization").cloned() else {
+        return repository_not_found("", "").respond();
+    };
+    let Some(name) = ctx.param("name").cloned() else {
+        return repository_not_found("", "").respond();
+    };
+    if let Err(failure) = require_push_access(&db, &organization, &name, &user_id).await {
+        return failure.respond();
+    }
+    if let Some(length) = req.headers().get("content-length")?
+        && length
+            .trim()
+            .parse::<usize>()
+            .is_ok_and(|length| length > MAX_RESPONSE_LEN)
+    {
+        return request_too_large(format!(
+            "push request body exceeds cap {MAX_RESPONSE_LEN} bytes"
+        ))
+        .respond();
+    }
+    let stream = match req.stream() {
+        Ok(stream) => stream,
+        Err(err) => {
+            return bad_request(format!("could not read push request body: {err}")).respond();
+        }
+    };
+    let body = match read_body_bounded(stream, MAX_RESPONSE_LEN).await {
+        Ok(body) => body,
+        Err(failure) => return failure.respond(),
+    };
+    console_log!("POST /v1/repos/{organization}/{name}/push: user={user_id}");
+    let parsed = match parse_push_body(&body) {
+        Ok(parsed) => parsed,
+        Err(failure) => return failure.respond(),
+    };
+    // Release the raw body before building D1 bindings for the parsed objects.
+    drop(body);
+    let mut store = D1FetchStore { db: &db };
+    match push_stream(&mut store, &organization, &name, parsed).await {
+        Ok(report) => Response::from_json(&report),
+        Err(failure) => failure.respond(),
+    }
+}
+
+#[derive(Deserialize)]
+struct HashRow {
+    hash: Vec<u8>,
+}
+
+const INSERT_BLOB: &str = "\
+INSERT OR IGNORE INTO blobs (history_id, hash, payload) VALUES (?1, ?2, ?3)";
+const INSERT_ROOT: &str = "\
+INSERT OR IGNORE INTO root_tree (history_id, hash, node) VALUES (?1, ?2, ?3)";
+const INSERT_DIM: &str = "\
+INSERT OR IGNORE INTO dim_tree (history_id, hash, node) VALUES (?1, ?2, ?3)";
+const INSERT_REGION: &str = "\
+INSERT OR IGNORE INTO region_tree (history_id, hash, node) VALUES (?1, ?2, ?3)";
+const INSERT_COMMIT: &str = "\
+INSERT OR IGNORE INTO commits (history_id, commit_hash, created_at_ms, root_hash)
+VALUES (?1, ?2, ?3, ?4)";
+const INSERT_PARENT: &str = "\
+INSERT OR IGNORE INTO commit_parents (history_id, commit_hash, parent_hash)
+VALUES (?1, ?2, ?3)";
+/// Marker carried in [`GUARD_REF`]'s invalid JSON path so a CAS conflict can
+/// be told apart from unrelated batch errors.
+const REF_CHANGED_GUARD_MARKER: &str = "sekai push ref changed";
+const GUARD_REF: &str = "\
+SELECT CASE
+    WHEN (SELECT commit_hash FROM refs WHERE repository_id = ?1 AND name = ?2) IS ?3
+    THEN 1
+    ELSE json_extract('{}', 'sekai push ref changed')
+END";
+
+fn is_ref_changed_message(message: &str) -> bool {
+    message.contains(REF_CHANGED_GUARD_MARKER)
+}
+const INSERT_REF: &str = "\
+INSERT INTO refs (repository_id, history_id, name, commit_hash, created_at_ms)
+VALUES (?1, ?2, ?3, ?4, ?5)";
+const UPDATE_REF: &str = "\
+UPDATE refs SET commit_hash = ?1 WHERE repository_id = ?2 AND name = ?3";
+const DELETE_REF: &str = "\
+DELETE FROM refs WHERE repository_id = ?1 AND name = ?2";
+
+impl PushStore for D1FetchStore<'_> {
+    async fn blobs_exist(
+        &self,
+        history_id: &Uuid,
+        hashes: &BTreeSet<Hash>,
+    ) -> std::result::Result<BTreeSet<Hash>, Failure> {
+        let mut out = BTreeSet::new();
+        let all: Vec<Hash> = hashes.iter().copied().collect();
+        for chunk in all.chunks(QUERY_BATCH) {
+            let sql = format!(
+                "SELECT hash FROM blobs WHERE history_id = ? AND hash IN ({})",
+                placeholders(chunk.len())
+            );
+            let mut binds = Vec::with_capacity(chunk.len() + 1);
+            binds.push(D1Type::Blob(history_id.as_bytes()));
+            for hash in chunk {
+                binds.push(D1Type::Blob(&hash[..]));
+            }
+            let rows: Vec<HashRow> = query_rows(self.db, &sql, &binds).await?;
+            for row in rows {
+                out.insert(hash_from_vec(row.hash)?);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn apply_push(
+        &mut self,
+        repository: &Repository,
+        writes: &PushWrites,
+    ) -> std::result::Result<(), Failure> {
+        let history = repository.history_id.as_bytes();
+        let repo = repository.id.as_bytes();
+        let mut statements = Vec::new();
+
+        for command in &writes.commands {
+            let full = command.name.full_name();
+            let old_hash = command.old;
+            let guard_binds = [
+                PushBind::Blob(repo),
+                PushBind::Text(&full),
+                old_hash
+                    .as_ref()
+                    .map_or(PushBind::Null, |hash| PushBind::Blob(&hash[..])),
+            ];
+            statements.push(prepare_push(self.db, GUARD_REF, &guard_binds)?);
+        }
+
+        for (hash, payload) in &writes.blobs {
+            statements.push(prepare_push(
+                self.db,
+                INSERT_BLOB,
+                &[
+                    PushBind::Blob(history),
+                    PushBind::Blob(hash),
+                    PushBind::Blob(payload),
+                ],
+            )?);
+        }
+        for (hash, node) in &writes.regions {
+            statements.push(prepare_push(
+                self.db,
+                INSERT_REGION,
+                &[
+                    PushBind::Blob(history),
+                    PushBind::Blob(hash),
+                    PushBind::Blob(node),
+                ],
+            )?);
+        }
+        for (hash, node) in &writes.dims {
+            statements.push(prepare_push(
+                self.db,
+                INSERT_DIM,
+                &[
+                    PushBind::Blob(history),
+                    PushBind::Blob(hash),
+                    PushBind::Blob(node),
+                ],
+            )?);
+        }
+        for (hash, node) in &writes.roots {
+            statements.push(prepare_push(
+                self.db,
+                INSERT_ROOT,
+                &[
+                    PushBind::Blob(history),
+                    PushBind::Blob(hash),
+                    PushBind::Blob(node),
+                ],
+            )?);
+        }
+        for (hash, commit, _parents) in &writes.commits {
+            let timestamp = i64::try_from(commit.created_at_ms)
+                .map_err(|_| storage_failure("commit timestamp out of range"))?;
+            statements.push(prepare_push(
+                self.db,
+                INSERT_COMMIT,
+                &[
+                    PushBind::Blob(history),
+                    PushBind::Blob(hash),
+                    PushBind::Int(timestamp),
+                    PushBind::Blob(commit.root.as_bytes()),
+                ],
+            )?);
+        }
+        for (hash, _commit, parents) in &writes.commits {
+            for parent in parents {
+                statements.push(prepare_push(
+                    self.db,
+                    INSERT_PARENT,
+                    &[
+                        PushBind::Blob(history),
+                        PushBind::Blob(hash),
+                        PushBind::Blob(parent),
+                    ],
+                )?);
+            }
+        }
+
+        let now = super::auth::now_millis();
+        for command in &writes.commands {
+            let full = command.name.full_name();
+            match (command.old, command.new) {
+                (_, None) => {
+                    statements.push(prepare_push(
+                        self.db,
+                        DELETE_REF,
+                        &[PushBind::Blob(repo), PushBind::Text(&full)],
+                    )?);
+                }
+                (Some(_), Some(new)) => {
+                    statements.push(prepare_push(
+                        self.db,
+                        UPDATE_REF,
+                        &[
+                            PushBind::Blob(&new),
+                            PushBind::Blob(repo),
+                            PushBind::Text(&full),
+                        ],
+                    )?);
+                }
+                (None, Some(new)) => {
+                    statements.push(prepare_push(
+                        self.db,
+                        INSERT_REF,
+                        &[
+                            PushBind::Blob(repo),
+                            PushBind::Blob(history),
+                            PushBind::Text(&full),
+                            PushBind::Blob(&new),
+                            PushBind::Int(now),
+                        ],
+                    )?);
+                }
+            }
+        }
+
+        if statements.len() > MAX_PUSH_STATEMENTS {
+            return Err(validation_failure(
+                "payload_too_large",
+                format!(
+                    "push requires {} statements, exceeding cap {MAX_PUSH_STATEMENTS}",
+                    statements.len()
+                ),
+            ));
+        }
+        match self.db.batch(statements).await {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                // `GUARD_REF` aborts a conflicting CAS by raising SQLite's
+                // bad-JSON-path error from json_extract(), the only
+                // batch-level failure signal D1 exposes. The path marker
+                // isolates that abort from unrelated statement failures.
+                let message = err.to_string();
+                let guard_aborted = is_ref_changed_message(&message)
+                    || matches!(
+                        &err,
+                        worker::Error::D1(source)
+                            if is_ref_changed_message(&source.cause())
+                    );
+                if guard_aborted {
+                    Err(conflict_failure(
+                        "ref_changed",
+                        String::from("a ref changed while the push was being applied"),
+                    ))
+                } else {
+                    Err(storage_failure(err))
+                }
+            }
+        }
     }
 }
 
@@ -1536,6 +2668,7 @@ mod tests {
             &self,
             _history_id: &Uuid,
             roots: &BTreeSet<Hash>,
+            limit_failure: fn() -> Failure,
         ) -> std::result::Result<BTreeSet<Hash>, Failure> {
             self.closure_requests.borrow_mut().push(roots.clone());
             let mut seen = BTreeSet::new();
@@ -1545,7 +2678,7 @@ mod tests {
                     continue;
                 }
                 if seen.len() > MAX_CLOSURE_COMMITS {
-                    return Err(closure_too_large());
+                    return Err(limit_failure());
                 }
                 if let Some(parents) = self.parents.get(&hash) {
                     pending.extend(parents.iter().copied());
@@ -1605,6 +2738,65 @@ mod tests {
             hashes: &BTreeSet<Hash>,
         ) -> std::result::Result<BTreeMap<Hash, Vec<u8>>, Failure> {
             Ok(subset_map(&self.blobs, hashes))
+        }
+    }
+
+    #[allow(clippy::unused_async_trait_impl)]
+    impl PushStore for MemStore {
+        async fn blobs_exist(
+            &self,
+            _history_id: &Uuid,
+            hashes: &BTreeSet<Hash>,
+        ) -> std::result::Result<BTreeSet<Hash>, Failure> {
+            Ok(hashes
+                .iter()
+                .copied()
+                .filter(|hash| self.blobs.contains_key(hash))
+                .collect())
+        }
+
+        async fn apply_push(
+            &mut self,
+            _repository: &Repository,
+            writes: &PushWrites,
+        ) -> std::result::Result<(), Failure> {
+            for (hash, payload) in &writes.blobs {
+                self.blobs.entry(*hash).or_insert_with(|| payload.clone());
+            }
+            for (hash, node) in &writes.regions {
+                self.regions.entry(*hash).or_insert_with(|| node.clone());
+            }
+            for (hash, node) in &writes.dims {
+                self.dims.entry(*hash).or_insert_with(|| node.clone());
+            }
+            for (hash, node) in &writes.roots {
+                self.roots.entry(*hash).or_insert_with(|| node.clone());
+            }
+            for (hash, commit, parents) in &writes.commits {
+                self.commits.entry(*hash).or_insert(CommitRow {
+                    created_at_ms: commit.created_at_ms,
+                    root: *commit.root.as_bytes(),
+                });
+                self.parents.insert(*hash, parents.clone());
+            }
+            for command in &writes.commands {
+                let full = command.name.full_name();
+                match command.new {
+                    None => self.refs.retain(|entry| entry.name != full),
+                    Some(commit) => {
+                        if let Some(entry) = self.refs.iter_mut().find(|entry| entry.name == full) {
+                            entry.commit = commit;
+                        } else {
+                            self.refs.push(RefEntry {
+                                name: full,
+                                commit,
+                                created_at_ms: 1,
+                            });
+                        }
+                    }
+                }
+            }
+            Ok(())
         }
     }
 
@@ -2361,6 +3553,480 @@ mod tests {
             .unwrap();
         assert_eq!(failure.status, 500);
         assert_eq!(failure.error.code, "storage_error");
+    }
+
+    fn push_body(commands: &serde_json::Value, objects: &[ObjectRecord]) -> Vec<u8> {
+        let commands_json =
+            serde_json::to_string(&serde_json::json!({ "commands": commands })).unwrap();
+        let mut body = Vec::new();
+        write_record(&mut body, &ObjectRecord::Commands(commands_json)).unwrap();
+        for record in objects {
+            write_record(&mut body, record).unwrap();
+        }
+        body
+    }
+
+    fn push_commit(commit: Hash, created_at_ms: u64, parents: &[Hash], root: Hash) -> ObjectRecord {
+        ObjectRecord::Commit(CommitRecord {
+            id: CommitId(commit),
+            created_at_ms,
+            parents: parents.iter().copied().map(CommitId).collect(),
+            root: RootHash::new(root),
+        })
+    }
+
+    fn empty_store() -> MemStore {
+        MemStore {
+            organization: "my-org".to_owned(),
+            name: "my-repo".to_owned(),
+            repository: Some(repository()),
+            ..MemStore::default()
+        }
+    }
+
+    fn valid_blob_fixture() -> (Hash, Vec<u8>) {
+        let nbt = [10u8, 0, 0, 0];
+        let mut payload = vec![3u8];
+        payload.extend_from_slice(&nbt);
+        (hash_bytes(&nbt), payload)
+    }
+
+    #[tokio::test]
+    async fn push_verifies_objects_and_applies_commands() {
+        let (blob_hash, blob_payload) = valid_blob_fixture();
+        let (root_hash, root, dim_hash, dim, region_hash, region) = tree_fixture(blob_hash);
+        let created_at_ms = 1_700_000_000_000u64;
+        let commit = commit_hash(&[], created_at_ms, RootHash::new(root_hash)).0;
+
+        let commands = serde_json::json!([{
+            "ref": "refs/heads/main",
+            "old": null,
+            "new": hex(&commit),
+            "force": false,
+        }]);
+        let body = push_body(
+            &commands,
+            &[
+                ObjectRecord::Blob {
+                    hash: ChunkHash::new(blob_hash),
+                    payload: blob_payload.clone(),
+                },
+                ObjectRecord::Region {
+                    hash: RegionHash::new(region_hash),
+                    payload: region,
+                },
+                ObjectRecord::Dim {
+                    hash: DimHash::new(dim_hash),
+                    payload: dim,
+                },
+                ObjectRecord::Root {
+                    hash: RootHash::new(root_hash),
+                    payload: root,
+                },
+                push_commit(commit, created_at_ms, &[], root_hash),
+            ],
+        );
+        let parsed = parse_push_body(&body).unwrap();
+        let mut store = empty_store();
+        let report = push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .unwrap();
+        assert_eq!(report.refs[0].name, "refs/heads/main");
+        assert_eq!(
+            report.refs[0].commit.as_deref(),
+            Some(hex(&commit).as_str())
+        );
+        assert_eq!(store.refs.len(), 1);
+        assert_eq!(store.refs[0].name, "refs/heads/main");
+        assert_eq!(store.refs[0].commit, commit);
+        assert_eq!(store.blobs.get(&blob_hash), Some(&blob_payload));
+        assert!(store.commits.contains_key(&commit));
+
+        // A child commit only needs to upload the commit record.
+        let child_time = created_at_ms + 1;
+        let child = commit_hash(&[CommitId(commit)], child_time, RootHash::new(root_hash)).0;
+        let commands = serde_json::json!([{
+            "ref": "refs/heads/main",
+            "old": hex(&commit),
+            "new": hex(&child),
+            "force": false,
+        }]);
+        let body = push_body(
+            &commands,
+            &[push_commit(child, child_time, &[commit], root_hash)],
+        );
+        let parsed = parse_push_body(&body).unwrap();
+        push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .refs
+                .iter()
+                .find(|entry| entry.name == ACTIVE_FULL_REF)
+                .map(|entry| entry.commit),
+            Some(child)
+        );
+        assert!(
+            store.tree_requests.borrow().is_empty(),
+            "push existence checks must not load tree node payloads"
+        );
+
+        // A rewind is refused without force and the ref stays put.
+        let rewind = serde_json::json!([{
+            "ref": "refs/heads/main",
+            "old": hex(&child),
+            "new": hex(&commit),
+            "force": false,
+        }]);
+        let body = push_body(&rewind, &[]);
+        let parsed = parse_push_body(&body).unwrap();
+        let failure = push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(failure.status, 409);
+        assert_eq!(failure.error.code, "not_continuing");
+        assert_eq!(
+            store
+                .refs
+                .iter()
+                .find(|entry| entry.name == ACTIVE_FULL_REF)
+                .map(|entry| entry.commit),
+            Some(child)
+        );
+
+        // A stale old hash is a CAS conflict.
+        let stale = serde_json::json!([{
+            "ref": "refs/heads/main",
+            "old": hex(&commit),
+            "new": hex(&child),
+            "force": true,
+        }]);
+        let body = push_body(&stale, &[]);
+        let parsed = parse_push_body(&body).unwrap();
+        let failure = push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(failure.status, 409);
+        assert_eq!(failure.error.code, "ref_changed");
+
+        // The active ref cannot be deleted.
+        let delete_active = serde_json::json!([{
+            "ref": "refs/heads/main",
+            "old": hex(&child),
+            "new": null,
+            "force": false,
+        }]);
+        let body = push_body(&delete_active, &[]);
+        let parsed = parse_push_body(&body).unwrap();
+        let failure = push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(failure.status, 409);
+        assert_eq!(failure.error.code, "active_ref_protected");
+
+        // A non-active branch can be created and deleted.
+        let create_feature = serde_json::json!([{
+            "ref": "refs/heads/feature",
+            "old": null,
+            "new": hex(&commit),
+            "force": false,
+        }]);
+        let body = push_body(&create_feature, &[]);
+        let parsed = parse_push_body(&body).unwrap();
+        push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .unwrap();
+        let delete_feature = serde_json::json!([{
+            "ref": "refs/heads/feature",
+            "old": hex(&commit),
+            "new": null,
+            "force": false,
+        }]);
+        let body = push_body(&delete_feature, &[]);
+        let parsed = parse_push_body(&body).unwrap();
+        push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .refs
+                .iter()
+                .all(|entry| entry.name != "refs/heads/feature")
+        );
+    }
+
+    #[test]
+    fn push_commit_timestamp_must_fit_an_exact_js_number() {
+        let root = RootHash::new(hash(0x22));
+        let max = MAX_SAFE_TIMESTAMP_MS;
+        let max_id = commit_hash(&[], max, root);
+        assert!(
+            decode_push_commit(CommitRecord {
+                id: max_id,
+                created_at_ms: max,
+                parents: Vec::new(),
+                root,
+            })
+            .is_ok()
+        );
+
+        let too_large = max + 1;
+        let id = commit_hash(&[], too_large, root);
+        let failure = decode_push_commit(CommitRecord {
+            id,
+            created_at_ms: too_large,
+            parents: Vec::new(),
+            root,
+        })
+        .err()
+        .unwrap();
+        assert_eq!(failure.status, 422);
+        assert_eq!(failure.error.code, "invalid_commit");
+    }
+
+    #[test]
+    fn push_statement_budget_counts_guards_objects_and_parent_edges() {
+        let command = PushCommandWrite {
+            name: Ref::branch(RefName::parse("main").unwrap()),
+            old: None,
+            new: Some(hash(0x01)),
+        };
+        let commit = Commit::new(
+            CommitId(hash(0x05)),
+            1_000,
+            vec![CommitId(hash(0x06)), CommitId(hash(0x07))],
+            RootHash::new(hash(0x08)),
+        );
+        let mut writes = PushWrites {
+            blobs: vec![(hash(0x02), Vec::new())],
+            roots: vec![(hash(0x03), Vec::new())],
+            dims: vec![(hash(0x04), Vec::new())],
+            regions: vec![(hash(0x09), Vec::new())],
+            commits: vec![(hash(0x05), commit, vec![hash(0x06), hash(0x07)])],
+            commands: vec![command],
+        };
+        assert_eq!(push_statement_count(&writes), 9);
+        assert!(check_push_statement_budget(&writes).is_ok());
+
+        writes.blobs = vec![(hash(0x0a), Vec::new()); MAX_PUSH_STATEMENTS];
+        let failure = check_push_statement_budget(&writes).err().unwrap();
+        assert_eq!(failure.status, 422);
+        assert_eq!(failure.error.code, "payload_too_large");
+    }
+
+    #[tokio::test]
+    async fn push_access_query_checks_repository_existence_and_membership() {
+        use crate::routes::test_support;
+
+        let pool = test_support::pool().await;
+        let organization = Uuid::now_v7();
+        let history = Uuid::now_v7();
+        let repository_id = Uuid::now_v7();
+        let user_id = Uuid::now_v7();
+        test_support::seed_user(&pool, &user_id, "alice").await;
+        test_support::seed_organization(&pool, &organization, "my-org").await;
+        test_support::seed_history(&pool, &history).await;
+        test_support::seed_repository(&pool, &organization, &repository_id, &history, "my-repo")
+            .await;
+
+        let access = |org: &'static str, repo: &'static str, user: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(SELECT_PUSH_ACCESS)
+                    .bind(org)
+                    .bind(repo)
+                    .bind(user.as_bytes().to_vec())
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        assert_eq!(access("my-org", "missing", user_id).await, None);
+        assert_eq!(access("my-org", "my-repo", user_id).await, Some(0));
+
+        sqlx::query("INSERT INTO organization_members (organization_id, user_id) VALUES (?, ?)")
+            .bind(organization.as_bytes().to_vec())
+            .bind(user_id.as_bytes().to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(access("my-org", "my-repo", user_id).await, Some(1));
+    }
+
+    #[test]
+    fn push_commands_record_reports_its_own_oversized_list_message() {
+        let commands: Vec<serde_json::Value> = (0..=MAX_LIST_HASHES)
+            .map(|index| {
+                serde_json::json!({
+                    "ref": format!("refs/heads/b{index}"),
+                    "old": null,
+                    "new": null,
+                })
+            })
+            .collect();
+        let payload = serde_json::to_vec(&serde_json::json!({ "commands": commands })).unwrap();
+        let failure = parse_commands(&payload).err().unwrap();
+        assert_eq!(failure.status, 422);
+        assert_eq!(failure.error.code, "invalid_request");
+        assert!(failure.error.message.contains("commands record lists"));
+        assert!(!failure.error.message.contains("commits"));
+    }
+
+    #[tokio::test]
+    async fn guard_ref_aborts_a_stale_cas_and_marks_the_conflict() {
+        use crate::routes::test_support;
+
+        let pool = test_support::pool().await;
+        let organization = Uuid::now_v7();
+        let history = Uuid::now_v7();
+        let repository_id = Uuid::now_v7();
+        test_support::seed_organization(&pool, &organization, "my-org").await;
+        test_support::seed_history(&pool, &history).await;
+        test_support::seed_repository(&pool, &organization, &repository_id, &history, "my-repo")
+            .await;
+        let repo_id = repository_id.as_bytes().to_vec();
+
+        let root = hash(0x01);
+        let old = hash(0x02);
+        let new = hash(0x03);
+        sqlx::query("INSERT INTO root_tree (history_id, hash, node) VALUES (?, ?, ?)")
+            .bind(history.as_bytes().to_vec())
+            .bind(root.to_vec())
+            .bind(vec![0u8])
+            .execute(&pool)
+            .await
+            .unwrap();
+        for commit in [old, new] {
+            sqlx::query(
+                "INSERT INTO commits (history_id, commit_hash, created_at_ms, root_hash)
+                 VALUES (?, ?, 1, ?)",
+            )
+            .bind(history.as_bytes().to_vec())
+            .bind(commit.to_vec())
+            .bind(root.to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO refs (repository_id, history_id, name, commit_hash, created_at_ms)
+             VALUES (?, ?, ?, ?, 1)",
+        )
+        .bind(repo_id.clone())
+        .bind(history.as_bytes().to_vec())
+        .bind(ACTIVE_FULL_REF)
+        .bind(old.to_vec())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let apply_batch = |old: Option<Hash>, new: Hash| {
+            let pool = pool.clone();
+            let repo_id = repo_id.clone();
+            async move {
+                let mut tx = pool.begin().await.unwrap();
+                let guard = sqlx::query_scalar::<_, i64>(GUARD_REF)
+                    .bind(repo_id.clone())
+                    .bind(ACTIVE_FULL_REF)
+                    .bind(old.map(|hash| hash.to_vec()))
+                    .fetch_one(&mut *tx)
+                    .await;
+                if let Err(error) = guard {
+                    tx.rollback().await.unwrap();
+                    return Err(error);
+                }
+                sqlx::query(UPDATE_REF)
+                    .bind(new.to_vec())
+                    .bind(repo_id)
+                    .bind(ACTIVE_FULL_REF)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok::<(), sqlx::Error>(())
+            }
+        };
+
+        let stored_ref = || {
+            let pool = pool.clone();
+            let repo_id = repo_id.clone();
+            async move {
+                sqlx::query_scalar::<_, Vec<u8>>(
+                    "SELECT commit_hash FROM refs WHERE repository_id = ? AND name = ?",
+                )
+                .bind(repo_id)
+                .bind(ACTIVE_FULL_REF)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        assert!(GUARD_REF.contains(REF_CHANGED_GUARD_MARKER));
+        apply_batch(Some(old), new).await.unwrap();
+        assert_eq!(stored_ref().await, new.to_vec());
+
+        let error = apply_batch(Some(old), old).await.unwrap_err();
+        assert!(
+            is_ref_changed_message(&error.to_string()),
+            "guard error was {error:?}"
+        );
+        assert!(!is_ref_changed_message("malformed JSON"));
+        assert_eq!(stored_ref().await, new.to_vec());
+    }
+
+    #[tokio::test]
+    async fn push_rejects_invalid_blobs_and_missing_objects() {
+        let (blob_hash, blob_payload) = valid_blob_fixture();
+        let (root_hash, _root, _dim_hash, _dim, _region_hash, _region) = tree_fixture(blob_hash);
+        let created_at_ms = 1_700_000_000_000u64;
+        let commit = commit_hash(&[], created_at_ms, RootHash::new(root_hash)).0;
+        let commands = serde_json::json!([{
+            "ref": "refs/heads/main",
+            "old": null,
+            "new": hex(&commit),
+            "force": false,
+        }]);
+
+        // A blob whose bytes do not decode/normalize to its key is refused.
+        let bad_blob = b"not a chunk".to_vec();
+        let body = push_body(
+            &commands,
+            &[ObjectRecord::Blob {
+                hash: ChunkHash::new(blob_hash),
+                payload: bad_blob,
+            }],
+        );
+        let failure = parse_push_body(&body).err().unwrap();
+        assert_eq!(failure.status, 422);
+        assert_eq!(failure.error.code, "invalid_blob");
+
+        // Missing a referenced tree node fails before anything is stored.
+        let body = push_body(
+            &commands,
+            &[
+                ObjectRecord::Blob {
+                    hash: ChunkHash::new(blob_hash),
+                    payload: blob_payload,
+                },
+                push_commit(commit, created_at_ms, &[], root_hash),
+            ],
+        );
+        let parsed = parse_push_body(&body).unwrap();
+        let mut store = empty_store();
+        let failure = push_stream(&mut store, "my-org", "my-repo", parsed)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(failure.status, 422);
+        assert_eq!(failure.error.code, "missing_object");
+        assert!(store.refs.is_empty());
+        assert!(store.blobs.is_empty());
+        assert!(store.commits.is_empty());
     }
 
     #[tokio::test]
