@@ -3,12 +3,13 @@
 //! One module per resource: a handler lives next to its wire types, and
 //! new endpoints register here. `auth` serves the static site's account
 //! pages, `organizations` owns the namespace and membership, `repos` owns
-//! the repository registry, detail, and stars, `sync` owns the sync
-//! endpoints (`info/refs`, `fetch`, and `push`), and `users` owns the public
-//! profile pages and follows.
+//! the repository registry, detail, and stars, `history` owns refs and
+//! commit-history reads, `sync` owns the sync endpoints (`info/refs`, `fetch`,
+//! and `push`), and `users` owns the public profile pages and follows.
 
 mod auth;
 mod health;
+mod history;
 mod organizations;
 mod repos;
 mod sync;
@@ -114,6 +115,8 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
         .get_async("/v1/repos/:organization/:name", repos::detail)
+        .get_async("/v1/repos/:organization/:name/refs", history::refs)
+        .get_async("/v1/repos/:organization/:name/commits", history::commits)
         .get_async("/v1/repos/:organization/:name/info/refs", sync::info_refs)
         .post_async("/v1/repos/:organization/:name/fetch", sync::fetch)
         .post_async("/v1/repos/:organization/:name/push", sync::push)

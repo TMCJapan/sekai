@@ -14,10 +14,10 @@ for wasm, so the wire codec and verification rules can be shared with
 the native `remote` crate.
 
 `GET /health`, `/v1/organizations`, `GET /v1/repos`, `POST /v1/repos`,
-repository detail, repository stars, the public stargazer listing, the
-public user profile, and the sync endpoints (`info/refs`, `fetch`, and
-`push`) are implemented so far. Push requires a signed-in member of the
-repository's owning organization. An
+repository detail, repository stars, the public stargazer listing, the refs
+and commit-history reads, the public user profile, and the sync endpoints
+(`info/refs`, `fetch`, and `push`) are implemented so far. Push requires a
+signed-in member of the repository's owning organization. An
 organization owns a namespace and records its members:
 `POST /v1/organizations` creates an organization
 and adds the signed-in user as a member in one batch, and
@@ -59,6 +59,17 @@ reads the account ids, display names, and avatars behind those stars, in
 display-name order ([ADR-0049](../../docs/adr/0049-repository-stargazers.md)).
 The public organization member listing carries the same public account id,
 which is the profile address.
+`GET .../refs` advertises each branch and tag with its full refname and
+commit hash. `GET .../commits?ref=<revision>` returns the target commit and
+its ancestors, newest first, with an optional `limit` (default 100, maximum
+500). The revision rules match the local CLI: a 64-digit hex string is always
+a commit ID, a 4-63 digit hex string is an abbreviated commit ID (a matching
+ref shadows it, otherwise it must name one commit or return
+`409 ambiguous_commit`), refs may be short (`main`, `v1`) or qualified
+(`heads/main`, `tags/v1`, `refs/heads/main`), and one `~<n>` step follows
+first parents. A name matching both a branch and a tag is `409 ambiguous_ref`
+instead of a silent branch-or-tag choice; an unknown ref or commit is `404`,
+and malformed revision syntax is `422`.
 `GET /v1/users/:id` answers the account's display name, avatar, join date,
 follower/following counts, followed-organization count, the viewer's follow
 state, organization memberships, and starred repositories in one response
@@ -106,6 +117,8 @@ anonymous:
 | GET    | `/v1/repos`           | Public repository listing (`?organization=<name>`)  |
 | POST   | `/v1/repos`           | Create a repository in an organization the user belongs to |
 | GET    | `/v1/repos/:organization/:name` | Public detail plus the viewer's star state |
+| GET    | `/v1/repos/:organization/:name/refs` | Branches and tags with their commit hashes |
+| GET    | `/v1/repos/:organization/:name/commits` | History of `?ref=<revision>`, newest first (`?limit=`) |
 | GET    | `/v1/repos/:organization/:name/stargazers` | Public stargazer profiles with account ids |
 | POST   | `/v1/repos/:organization/:name/star` | Star the repository (signed in, idempotent) |
 | DELETE | `/v1/repos/:organization/:name/star` | Unstar the repository (signed in, idempotent) |
@@ -234,6 +247,10 @@ curl 'http://localhost:8787/v1/repos?organization=my-org'
 # 200 [{"organization":"my-org","name":"my-project","description":"My new repository"}]
 curl http://localhost:8787/v1/repos/my-org/my-project
 # 200 {"organization":"my-org","name":"my-project","description":"My new repository","starCount":0,"starred":false}
+curl http://localhost:8787/v1/repos/my-org/my-project/refs
+# 200 [{"name":"refs/heads/main","commit":"...","createdAtMs":1700000000000}]
+curl 'http://localhost:8787/v1/repos/my-org/my-project/commits?ref=main&limit=50'
+# 200 [{"id":"...","createdAtMs":1700000000000}]
 curl http://localhost:8787/v1/repos/my-org/my-project/stargazers
 # 200 []
 curl -b cookies.txt -X POST http://localhost:8787/v1/repos/my-org/my-project/star \

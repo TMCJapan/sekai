@@ -4,9 +4,10 @@ The site for sekai: a landing page plus `/login`, `/account`, `/new`,
 `/organizations/new`, the public organization page at
 `/<organization-name>`, its follower page at
 `/organizations/<organization-name>/followers`, the public repository page
-at `/<organization-name>/<repository-name>`, its stargazers page at
-`/<organization-name>/<repository-name>/stargazers`, the public user page
-at `/users/<account-id>`, its following/follower lists at
+at `/<organization-name>/<repository-name>`, its commits page at
+`/<organization-name>/<repository-name>/commits/<revision>`, its stargazers
+page at `/<organization-name>/<repository-name>/stargazers`, the public user
+page at `/users/<account-id>`, its following/follower lists at
 `/users/<account-id>/following` and `/users/<account-id>/followers`, its
 followed-organization list at
 `/users/<account-id>/following/organizations`, and organization settings at
@@ -59,6 +60,17 @@ session and redirect anonymous visitors to `/login` before showing the form.
 The repository form's organization field is a selector populated from
 `GET /v1/organizations`, so only organizations the user belongs to are
 offered.
+
+`/<organization-name>/<repository-name>/commits/<revision>` is public and
+shows the commit named by `<revision>` and every ancestor, newest first.
+`<revision>` may be a full 64-digit commit hash, a branch name, a tag name, or
+a qualified ref (`heads/main`, `tags/v1`, `refs/heads/main`). The page first
+loads the repository's refs and normalizes the revision to one commit hash;
+a name that matches both a branch and a tag is shown as an ambiguity with
+links to the qualified refs instead of silently choosing one. The same
+parsing and resolution live in `src/revisions.ts`, so the future
+`/<organization-name>/<repository-name>/tree/<revision>/<path>` page can share
+them.
 
 `/<organization-name>` is public and needs no session. It loads the
 organization's repository list from `GET /v1/repos?organization=<name>`,
@@ -183,7 +195,7 @@ run with `bunx -b`.
 ## Layout
 
 - `src/main.ts` — creates the app and installs the router
-- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, its follower page, `/<organization-name>/<repository-name>`, its stargazers page, `/users/<account-id>`, its follow lists and followed organizations, and organization settings
+- `src/router.ts` — history-mode routes for the landing page, `/login`, `/account`, `/new`, `/organizations/new`, `/<organization-name>`, its follower page, `/<organization-name>/<repository-name>`, its commits and stargazers pages, `/users/<account-id>`, its follow lists and followed organizations, and organization settings
 - `src/routes/` — one directory per page; each route is `<path>/index.vue`, and
   components used only by that page live beside it
   - `home/index.vue` — `/` (the landing page and its sections)
@@ -194,6 +206,7 @@ run with `bunx -b`.
   - `organization/index.vue` — `/<organization-name>`
   - `organization-followers/index.vue` — `/organizations/<organization-name>/followers`
   - `repository/index.vue` — `/<organization-name>/<repository-name>`
+  - `repository-commits/index.vue` — `/<organization-name>/<repository-name>/commits/<revision>`
   - `repository-stargazers/index.vue` — `/<organization-name>/<repository-name>/stargazers`
   - `user/index.vue` — `/users/<account-id>`
   - `user-follows/index.vue` — `/users/<account-id>/following`, `/users/<account-id>/followers`, and `/users/<account-id>/following/organizations`
@@ -209,6 +222,9 @@ run with `bunx -b`.
   add/remove, and creation
 - `src/repos.ts` — repository listing, detail resolution, creation, star
   toggles and stargazer listing, and client-side address validation
+- `src/commits.ts` — ref and commit-history reads
+- `src/revisions.ts` — shared revision parsing and normalization to a commit
+  hash for the commits and tree pages
 - `src/users.ts` — public account profile reads, follow toggle, following/follower listings, and followed organizations
 - `src/initials.ts` — shared display-name initial helper for avatar fallbacks
 - `src/route-params.ts` — shared helper that coerces a route parameter to a string
