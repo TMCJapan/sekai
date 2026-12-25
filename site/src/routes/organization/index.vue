@@ -12,7 +12,7 @@ import {
   listOrganizationMembers,
   setOrganizationFollow,
 } from "../../organizations";
-import { listRepositories } from "../../repos";
+import { formatBytes, listRepositories } from "../../repos";
 import { routeParam } from "../../route-params";
 
 type PageState = "loading" | "ready" | "not-found" | "error";
@@ -235,6 +235,9 @@ watch(requestedName, () => void load(), { immediate: true });
                       {{ repo.description || t.organization.noDescription }}
                     </p>
                   </div>
+                  <span class="repo-size">
+                    {{ formatBytes(repo.sizeBytes ?? 0) }}
+                  </span>
                 </RouterLink>
               </li>
             </ul>
@@ -604,6 +607,18 @@ watch(requestedName, () => void load(), { immediate: true });
 
 .repo-description--empty {
   color: var(--ink-faint);
+}
+
+.repo-size {
+  flex: none;
+  align-self: center;
+  margin-inline-start: auto;
+  color: var(--ink-faint);
+  font-family: var(--font-data);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .member-avatar {

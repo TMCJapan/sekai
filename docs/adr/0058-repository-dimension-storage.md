@@ -108,3 +108,6 @@ dimension names.
   push's existing statement budget also bounds them.
 - Custom dimensions appear as numeric codes on the page until the remote
   stores canonical dimension names.
+- [ADR-0059](0059-repository-listing-capacity.md) extends `GET /v1/repos`
+  summaries with the active snapshot's total capacity derived from these
+  dimension sizes.
