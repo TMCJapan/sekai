@@ -16,6 +16,7 @@ export const REPO_DESCRIPTION_MAX_BYTES = 1024;
 
 const REPO_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const encoder = new TextEncoder();
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 
 export type RepoNameIssue = "empty" | "too-long" | "invalid" | "traversal";
 
@@ -41,6 +42,36 @@ export function repoNameIssue(value: string): RepoNameIssue | null {
 
 export function utf8Length(value: string): number {
   return encoder.encode(value).length;
+}
+
+function fractionDigits(unit: number, value: number): number {
+  if (unit === 0 || value >= 100) {
+    return 0;
+  }
+  if (value >= 10) {
+    return 1;
+  }
+  return 2;
+}
+
+/** Format stored payload bytes using binary units. */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  let unit = 0;
+  while (unit < BYTE_UNITS.length - 1 && bytes >= 1024 ** (unit + 1)) {
+    unit += 1;
+  }
+  let value = bytes / 1024 ** unit;
+  let digits = fractionDigits(unit, value);
+  // Rounding can reach the next unit (e.g. 1048575 B would print 1024 KB).
+  while (unit < BYTE_UNITS.length - 1 && Number(value.toFixed(digits)) >= 1024) {
+    unit += 1;
+    value = bytes / 1024 ** unit;
+    digits = fractionDigits(unit, value);
+  }
+  return `${value.toFixed(digits)} ${BYTE_UNITS[unit]}`;
 }
 
 /** List repositories, optionally narrowed to one organization. */
