@@ -88,10 +88,10 @@ jobs:
         include:
           - name: no_std (thumbv7m-none-eabi)
             target: thumbv7m-none-eabi
-            packages: -p sekai-util -p sekai-core -p sekai-anvil -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-app
+            packages: -p sekai-util -p sekai-core -p sekai-anvil -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-remote-client-wire -p sekai-app
           - name: wasm (wasm32-unknown-unknown)
             target: wasm32-unknown-unknown
-            packages: -p sekai-util -p sekai-core -p sekai-anvil -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-app -p sekai-remote-worker
+            packages: -p sekai-util -p sekai-core -p sekai-anvil -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-remote-client-wire -p sekai-app -p sekai-remote-client-browser -p sekai-remote-worker
 
     steps:
       - name: Checkout repository
@@ -122,6 +122,10 @@ jobs:
       - name: Build remote worker
         if: matrix.target == 'wasm32-unknown-unknown'
         run: cargo build -p sekai-remote-worker --target ${{ matrix.target }} --release
+
+      - name: Build browser remote client
+        if: matrix.target == 'wasm32-unknown-unknown'
+        run: cargo build -p sekai-remote-client-browser --target ${{ matrix.target }} --release
 
   # Split from `dist` below so the checks and the release build get a runner
   # each.

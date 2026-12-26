@@ -2,9 +2,9 @@
 //!
 //! Owns the async [`RemoteClient`] trait, the validated values it exchanges
 //! with concrete transports, and the shared remote error surface. Concrete
-//! implementations live in sibling crates (for example
-//! `sekai-remote-client-local`) and speak HTTP, an in-memory fake, or another
-//! transport without touching `sekai-app`.
+//! implementations live in sibling crates (`sekai-remote-client-local` for
+//! the native CLI and `sekai-remote-client-browser` for wasm) and speak HTTP,
+//! an in-memory fake, or another transport without touching `sekai-app`.
 //!
 //! The crate is `no_std` + `alloc` so `sekai-app` can orchestrate remote sync
 //! while staying portable and runtime-free.
@@ -111,6 +111,26 @@ pub struct RepoSummary {
     pub name: RepoName,
     /// Optional human description.
     pub description: Option<String>,
+}
+
+/// One branch or tag in a repository history listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryRef {
+    /// Normalized full ref name.
+    pub name: Ref,
+    /// Commit the ref names.
+    pub commit: CommitId,
+    /// Creation time as Unix millis.
+    pub created_at_ms: u64,
+}
+
+/// One commit in a repository history listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryCommit {
+    /// Content-addressed commit identifier.
+    pub id: CommitId,
+    /// Creation time as Unix millis.
+    pub created_at_ms: u64,
 }
 
 /// Failure from a remote client operation.
@@ -258,4 +278,22 @@ pub trait RemoteClient: Send + Sync {
         organization: Option<&RepoName>,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<RepoSummary>, RemoteError>> + Send;
+
+    /// List the repository's branches and tags in refname order.
+    fn list_repository_refs(
+        &self,
+    ) -> impl Future<Output = Result<Vec<RepositoryRef>, RemoteError>> + Send;
+
+    /// List a revision's commit history, the target commit and its ancestors,
+    /// newest first.
+    ///
+    /// `revision` follows the CLI revision grammar: a full commit ID, an
+    /// abbreviated commit ID, or a ref name (short or qualified), optionally
+    /// followed by one `~<n>` step. `limit` caps the returned commits; `0`
+    /// uses the server's default.
+    fn list_repository_commits(
+        &self,
+        revision: &str,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<RepositoryCommit>, RemoteError>> + Send;
 }
