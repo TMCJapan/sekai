@@ -6,7 +6,7 @@
 
 <!-- e.g. `core`, `storage`, `anvil`. -->
 
-- [ ] `util`, `core`, `anvil`, `world`, `storage`, and `remote-client` remain `no_std`
+- [ ] `util`, `core`, `anvil`, `world`, `storage`, `remote-client`, and `remote-client-wire` remain `no_std`
 - [ ] No storage schema change (or: `STORE_VERSION` bumped, see below)
 - [ ] JSON output unchanged (or: golden tests + `docs/json.md` updated together)
 
@@ -26,8 +26,8 @@
 typos
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-app --target thumbv7m-none-eabi -- -D warnings
-cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-app --target wasm32-unknown-unknown --no-default-features -- -D warnings
+cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-remote-client-wire -p sekai-app --target thumbv7m-none-eabi -- -D warnings
+cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-remote-client-wire -p sekai-app -p sekai-remote-client-browser --target wasm32-unknown-unknown --no-default-features -- -D warnings
 cargo hack --each-feature clippy --workspace --all-targets -- -D warnings
 cargo hack --each-feature nextest run --workspace --all-targets
 cargo deny check

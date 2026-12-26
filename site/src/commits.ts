@@ -1,14 +1,34 @@
-import { apiRequest } from "./api";
+import {
+  createRemoteClient,
+  RemoteClientError,
+} from "@sekai/remote-client-browser";
+import { apiBase, ApiError } from "./api";
 import type { RepositoryCommit, RepositoryRef } from "./api-types";
+
+async function withClient<T>(
+  organization: string,
+  name: string,
+  action: (
+    client: Awaited<ReturnType<typeof createRemoteClient>>,
+  ) => Promise<T>,
+): Promise<T> {
+  try {
+    const client = await createRemoteClient(apiBase, organization, name);
+    return await action(client);
+  } catch (error) {
+    if (error instanceof RemoteClientError) {
+      throw new ApiError(error.status ?? 0, error.code);
+    }
+    throw error;
+  }
+}
 
 /** List the repository's branches and tags in refname order. */
 export async function listRepositoryRefs(
   organization: string,
   name: string,
 ): Promise<RepositoryRef[]> {
-  return apiRequest<RepositoryRef[]>(
-    `/v1/repos/${encodeURIComponent(organization)}/${encodeURIComponent(name)}/refs`,
-  );
+  return withClient(organization, name, (client) => client.listRefs());
 }
 
 /**
@@ -23,11 +43,7 @@ export async function listRepositoryCommits(
   revision: string,
   limit?: number,
 ): Promise<RepositoryCommit[]> {
-  const params = new URLSearchParams({ ref: revision });
-  if (limit !== undefined) {
-    params.set("limit", String(limit));
-  }
-  return apiRequest<RepositoryCommit[]>(
-    `/v1/repos/${encodeURIComponent(organization)}/${encodeURIComponent(name)}/commits?${params}`,
+  return withClient(organization, name, (client) =>
+    client.listCommits(revision, limit),
   );
 }

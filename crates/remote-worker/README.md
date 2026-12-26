@@ -69,7 +69,9 @@ ref shadows it, otherwise it must name one commit or return
 (`heads/main`, `tags/v1`, `refs/heads/main`), and one `~<n>` step follows
 first parents. A name matching both a branch and a tag is `409 ambiguous_ref`
 instead of a silent branch-or-tag choice; an unknown ref or commit is `404`,
-and malformed revision syntax is `422`.
+and malformed revision syntax is `422`. The site's commit history page reads
+these two history endpoints through the wasm `sekai-remote-client-browser`
+package (ADR-0058).
 `GET /v1/users/:id` answers the account's display name, avatar, join date,
 follower/following counts, followed-organization count, the viewer's follow
 state, organization memberships, and starred repositories in one response

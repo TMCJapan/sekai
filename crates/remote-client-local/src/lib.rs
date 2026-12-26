@@ -6,8 +6,6 @@
 //! one client per remote operation and hands it to `sekai-app` through the
 //! trait.
 
-mod wire;
-
 use std::fmt;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,10 +15,15 @@ use sekai_credential_local::Credential;
 use sekai_remote_client::protocol::{MAX_LIST_HASHES, MAX_RESPONSE_LEN};
 use sekai_remote_client::{
     RemoteClient, RemoteError, RemoteObject, RemotePushCommand, RemoteRef, RepoRecord, RepoSummary,
+    RepositoryCommit, RepositoryRef,
 };
+use sekai_remote_client_wire::rest::{
+    parse_advertisement_json, parse_error_body, parse_repo_record_json, parse_repo_summaries_json,
+    parse_repository_commits_json, parse_repository_refs_json,
+};
+use sekai_remote_client_wire::{ObjectStreamDecoder, encode_push_body};
 use sekai_util::{CommitId, Remote, RepoAddress, RepoName};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// HTTP client for the remote API. reqwest's `rustls-no-provider`
 /// feature leaves the crypto provider to the binary (ADR-0042): install
@@ -291,11 +294,9 @@ impl RemoteClient for LocalRemoteClient {
                 detail: err.to_string(),
             })?;
         check_expired_optional(&response, expired_at_ms, &self.base)?;
-        let advertisement: wire::Advertisement = response_json(response, &operation).await?;
-        wire::parse_advertisement(advertisement).map_err(|message| RemoteError::Protocol {
-            operation: operation.clone(),
-            message: format!("got an invalid advertisement: {message}"),
-        })
+        let body = response_bytes(response, &operation).await?;
+        parse_advertisement_json(&body)
+            .map_err(|message| RemoteError::Protocol { operation, message })
     }
 
     async fn get_commits(
@@ -369,12 +370,11 @@ impl RemoteClient for LocalRemoteClient {
             serde_json::to_string(&request_body).map_err(|err| RemoteError::Local {
                 message: format!("failed to encode push commands: {err}"),
             })?;
-        let body = wire::encode_push_body(&commands_json, objects).map_err(|message| {
-            RemoteError::Protocol {
+        let body =
+            encode_push_body(&commands_json, objects).map_err(|message| RemoteError::Protocol {
                 operation: operation.clone(),
                 message,
-            }
-        })?;
+            })?;
         let request = self
             .http
             .post(push_url)
@@ -418,11 +418,9 @@ impl RemoteClient for LocalRemoteClient {
                 target: self.base_uri(),
                 detail: err.to_string(),
             })?;
-        let record: RepoRecordJson = response_json(response, &operation).await?;
-        repo_record_from_json(record).map_err(|message| RemoteError::Protocol {
-            operation: operation.clone(),
-            message: format!("got an invalid repository record: {message}"),
-        })
+        let body = response_bytes(response, &operation).await?;
+        parse_repo_record_json(&body)
+            .map_err(|message| RemoteError::Protocol { operation, message })
     }
 
     async fn list_repos(
@@ -448,19 +446,70 @@ impl RemoteClient for LocalRemoteClient {
                 detail: err.to_string(),
             })?;
         check_expired_optional(&response, expired_at_ms, &self.base)?;
-        let records: Vec<RepoSummaryJson> = response_json(response, &operation).await?;
-        let mut summaries: Vec<RepoSummary> = records
-            .into_iter()
-            .map(repo_summary_from_json)
-            .collect::<Result<_, String>>()
-            .map_err(|message| RemoteError::Protocol {
-                operation: operation.clone(),
-                message: format!("got an invalid repository summary: {message}"),
-            })?;
+        let body = response_bytes(response, &operation).await?;
+        let mut summaries = parse_repo_summaries_json(&body)
+            .map_err(|message| RemoteError::Protocol { operation, message })?;
         if limit > 0 {
             summaries.truncate(limit);
         }
         Ok(summaries)
+    }
+
+    async fn list_repository_refs(&self) -> Result<Vec<RepositoryRef>, RemoteError> {
+        let (repository_path, display_url) = self.repository_display()?;
+        let url = endpoint(&self.base, &format!("{repository_path}/refs"))?;
+        let operation = String::from("list repository refs");
+        let request = self
+            .http
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json");
+        let (request, expired_at_ms) = authorize_optional(request, self.credential.as_ref())?;
+        let response = request
+            .send()
+            .await
+            .map_err(|err| RemoteError::Unreachable {
+                operation: operation.clone(),
+                target: display_url,
+                detail: err.to_string(),
+            })?;
+        check_expired_optional(&response, expired_at_ms, &self.base)?;
+        let body = response_bytes(response, &operation).await?;
+        parse_repository_refs_json(&body)
+            .map_err(|message| RemoteError::Protocol { operation, message })
+    }
+
+    async fn list_repository_commits(
+        &self,
+        revision: &str,
+        limit: usize,
+    ) -> Result<Vec<RepositoryCommit>, RemoteError> {
+        let (repository_path, display_url) = self.repository_display()?;
+        let mut url = endpoint(&self.base, &format!("{repository_path}/commits"))?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("ref", revision);
+            if limit > 0 {
+                query.append_pair("limit", &limit.to_string());
+            }
+        }
+        let operation = String::from("list repository commits");
+        let request = self
+            .http
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json");
+        let (request, expired_at_ms) = authorize_optional(request, self.credential.as_ref())?;
+        let response = request
+            .send()
+            .await
+            .map_err(|err| RemoteError::Unreachable {
+                operation: operation.clone(),
+                target: display_url,
+                detail: err.to_string(),
+            })?;
+        check_expired_optional(&response, expired_at_ms, &self.base)?;
+        let body = response_bytes(response, &operation).await?;
+        parse_repository_commits_json(&body)
+            .map_err(|message| RemoteError::Protocol { operation, message })
     }
 }
 
@@ -502,19 +551,6 @@ async fn read_response_body(
         body.extend_from_slice(&chunk);
     }
     Ok(body)
-}
-
-/// Decode a successful response body, or turn the remote's error body
-/// into the client's error surface.
-async fn response_json<T: DeserializeOwned>(
-    response: reqwest::Response,
-    operation: &str,
-) -> Result<T, RemoteError> {
-    let body = response_bytes(response, operation).await?;
-    serde_json::from_slice(&body).map_err(|err| RemoteError::Protocol {
-        operation: operation.to_owned(),
-        message: format!("got an unreadable response: {err}"),
-    })
 }
 
 /// Largest error response body kept to build a user-facing error message.
@@ -586,7 +622,7 @@ async fn decode_fetch_response(
     {
         return Err(response_too_large(operation));
     }
-    let mut decoder = wire::ObjectStreamDecoder::new();
+    let mut decoder = ObjectStreamDecoder::new();
     let mut received = 0usize;
     while let Some(chunk) = response
         .chunk()
@@ -615,14 +651,14 @@ async fn decode_fetch_response(
 }
 
 fn http_error(operation: &str, status: u16, body: &str) -> RemoteError {
-    match serde_json::from_str::<RemoteErrorBody>(body) {
-        Ok(err) => RemoteError::Http {
+    match parse_error_body(body) {
+        Some((code, message)) => RemoteError::Http {
             operation: operation.to_owned(),
             status,
-            code: Some(err.code),
-            message: err.message,
+            code: Some(code),
+            message,
         },
-        Err(_) => RemoteError::Http {
+        None => RemoteError::Http {
             operation: operation.to_owned(),
             status,
             code: None,
@@ -662,60 +698,6 @@ struct PushCommandRequest {
     old: Option<String>,
     new: Option<String>,
     force: bool,
-}
-
-/// The repository record the remote reports.
-#[derive(Deserialize)]
-struct RepoRecordJson {
-    organization: String,
-    name: String,
-    #[serde(default)]
-    description: Option<String>,
-    created: bool,
-}
-
-/// One repository in the `GET /v1/repos` listing.
-#[derive(Deserialize)]
-struct RepoSummaryJson {
-    organization: String,
-    name: String,
-    #[serde(default)]
-    description: Option<String>,
-}
-
-fn repo_names_from_json(organization: &str, name: &str) -> Result<(RepoName, RepoName), String> {
-    let organization = RepoName::parse(organization)
-        .map_err(|err| format!("invalid organization {organization:?}: {err}"))?;
-    let name =
-        RepoName::parse(name).map_err(|err| format!("invalid repository name {name:?}: {err}"))?;
-    Ok((organization, name))
-}
-
-fn repo_record_from_json(record: RepoRecordJson) -> Result<RepoRecord, String> {
-    let (organization, name) = repo_names_from_json(&record.organization, &record.name)?;
-    Ok(RepoRecord {
-        organization,
-        name,
-        description: record.description,
-        created: record.created,
-    })
-}
-
-fn repo_summary_from_json(record: RepoSummaryJson) -> Result<RepoSummary, String> {
-    let (organization, name) = repo_names_from_json(&record.organization, &record.name)?;
-    Ok(RepoSummary {
-        organization,
-        name,
-        description: record.description,
-    })
-}
-
-/// The remote's error body: HTTP status plus one `{"code", "message"}`
-/// shape (ADR-0041).
-#[derive(Deserialize)]
-struct RemoteErrorBody {
-    code: String,
-    message: String,
 }
 
 #[cfg(test)]
@@ -775,6 +757,7 @@ mod tests {
     }
 
     struct MockRequest {
+        request_line: String,
         authorization: Option<String>,
     }
 
@@ -819,7 +802,10 @@ mod tests {
             .unwrap();
             stream.write_all(&body).unwrap();
             stream.flush().unwrap();
-            MockRequest { authorization }
+            MockRequest {
+                request_line,
+                authorization,
+            }
         });
         (url, handle)
     }
@@ -832,6 +818,68 @@ mod tests {
         assert_eq!(
             server.join().unwrap().authorization.as_deref(),
             Some("Bearer session-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_repository_refs_and_commits() {
+        let refs_body = r#"[{"name":"refs/heads/main","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","createdAtMs":7}]"#;
+        let (url, server) = mock_response(200, refs_body);
+        let client =
+            LocalRemoteClient::new(url, RepoAddress::parse("foo/bar").unwrap(), None).unwrap();
+        let refs = client.list_repository_refs().await.unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].name.full_name(), "refs/heads/main");
+        assert_eq!(refs[0].created_at_ms, 7);
+        assert!(
+            server
+                .join()
+                .unwrap()
+                .request_line
+                .starts_with("GET /v1/repos/foo/bar/refs ")
+        );
+
+        let commits_body = r#"[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","createdAtMs":8}]"#;
+        let (url, server) = mock_response(200, commits_body);
+        let client =
+            LocalRemoteClient::new(url, RepoAddress::parse("foo/bar").unwrap(), None).unwrap();
+        let commits = client.list_repository_commits("main", 5).await.unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].created_at_ms, 8);
+        let line = server.join().unwrap().request_line;
+        assert!(
+            line.starts_with("GET /v1/repos/foo/bar/commits?ref=main&limit=5 "),
+            "{line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn maps_history_errors_to_the_http_error_surface() {
+        let (url, server) = mock_response(
+            404,
+            r#"{"code":"unknown_ref","message":"revision does not name a ref"}"#,
+        );
+        let client =
+            LocalRemoteClient::new(url, RepoAddress::parse("foo/bar").unwrap(), None).unwrap();
+        let err = client
+            .list_repository_commits("missing", 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                RemoteError::Http {
+                    status: 404,
+                    code: Some(ref code),
+                    ..
+                } if code == "unknown_ref"
+            ),
+            "{err}"
+        );
+        let line = server.join().unwrap().request_line;
+        assert!(
+            line.starts_with("GET /v1/repos/foo/bar/commits?ref=missing "),
+            "{line}"
         );
     }
 

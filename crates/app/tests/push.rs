@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use sekai_app::{
     CommitId, CommitOptions, PushOptions, Ref, RefName, RemoteClient, RemoteError, RemoteName,
-    RemoteObject, RemotePushCommand, RemoteRef, RepoAddress, RepoRecord, RepoSummary, Scope,
+    RemoteObject, RemotePushCommand, RemoteRef, RepoAddress, RepoRecord, RepoSummary,
+    RepositoryCommit, RepositoryRef, Scope,
 };
 use sekai_util::RepoName;
 use sekai_world_local::HostWorldTree;
@@ -94,6 +95,20 @@ impl RemoteClient for FakeClient {
         _organization: Option<&RepoName>,
         _limit: usize,
     ) -> impl Future<Output = Result<Vec<RepoSummary>, RemoteError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    fn list_repository_refs(
+        &self,
+    ) -> impl Future<Output = Result<Vec<RepositoryRef>, RemoteError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    fn list_repository_commits(
+        &self,
+        _revision: &str,
+        _limit: usize,
+    ) -> impl Future<Output = Result<Vec<RepositoryCommit>, RemoteError>> + Send {
         std::future::ready(Ok(Vec::new()))
     }
 }
