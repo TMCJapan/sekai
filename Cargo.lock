@@ -2415,21 +2415,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "sekai-remote-client-browser"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "sekai-remote-client",
+ "sekai-remote-client-wire",
+ "sekai-util",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "sekai-remote-client-local"
 version = "0.1.0"
 dependencies = [
  "jiff",
- "postcard",
  "reqwest",
  "rustls",
- "sekai-anvil",
  "sekai-credential-local",
+ "sekai-remote-client",
+ "sekai-remote-client-wire",
+ "sekai-util",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "sekai-remote-client-wire"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "sekai-anvil",
  "sekai-remote-client",
  "sekai-storage",
  "sekai-util",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]

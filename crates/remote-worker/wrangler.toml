@@ -11,7 +11,7 @@ preview_urls = true
 [build]
 # Build the site first so `assets.directory` always exists; the worker build
 # itself is unchanged. This needs Bun, like the site's own tooling.
-command = "(cd ../../site && bun install --frozen-lockfile && bun run build) && cargo install -q --locked worker-build@0.9.0 && worker-build --release"
+command = "cargo install -q --locked wasm-bindgen-cli@0.2.130 && (cd ../../site && bun install --frozen-lockfile && bun run build) && cargo install -q --locked worker-build@0.9.0 && worker-build --release"
 
 # Serve the Vite build (`site/dist`). Only the API prefixes enter the Rust
 # router; every other path is served directly by the static-assets layer, so

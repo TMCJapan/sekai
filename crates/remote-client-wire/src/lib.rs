@@ -1,20 +1,32 @@
-//! Wire types for the remote sync protocol (ADR-0041): the ref
-//! advertisement and the typed binary object stream.
+//! Shared wire codec and object verification for the remote sync protocol
+//! (ADR-0041).
+//!
+//! Both HTTP transports (`sekai-remote-client-local` and
+//! `sekai-remote-client-browser`) decode fetch streams, encode push bodies,
+//! and parse REST responses through this crate, so verification and framing
+//! rules cannot drift between clients. The crate is `no_std` + `alloc`.
 
-use std::str::FromStr as _;
+#![no_std]
+
+extern crate alloc;
+
+pub mod rest;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Display;
 
 use postcard::{DecodeError, DeserializerError, UnexpectedEnd};
 use sekai_anvil::verify_chunk_hash;
-use sekai_remote_client::protocol::{
-    CommitRecord, HASH_ALGORITHM, MAX_OBJECT_LEN, MAX_RESPONSE_LEN, ObjectRecord, PROTOCOL_VERSION,
-};
-use sekai_remote_client::{RemoteObject, RemoteRef};
+use sekai_remote_client::RemoteObject;
+use sekai_remote_client::protocol::{CommitRecord, MAX_OBJECT_LEN, MAX_RESPONSE_LEN, ObjectRecord};
 use sekai_storage::{DimNode, RegionNode, RootNode, commit_hash};
-use sekai_util::{Commit, CommitId, DimHash, Ref, RefName, RegionHash, RootHash};
-use serde::Deserialize;
+use sekai_util::{Commit, DimHash, RegionHash, RootHash};
 
-/// Internal wire decoding failure; the caller attaches the operation.
-pub(crate) type WireError = String;
+/// Wire decoding or validation failure; callers attach the operation and map
+/// it onto their error surface.
+pub type WireError = String;
 
 /// Streaming decoder for one fetch object stream.
 ///
@@ -22,7 +34,7 @@ pub(crate) type WireError = String;
 /// verified immediately and only the unconsumed tail of a partial record is
 /// retained, so the decoder does not keep the whole response body in memory
 /// alongside the decoded objects.
-pub(crate) struct ObjectStreamDecoder {
+pub struct ObjectStreamDecoder {
     pending: Vec<u8>,
     objects: Vec<RemoteObject>,
     received: usize,
@@ -58,9 +70,15 @@ fn decode_available(
     }
 }
 
+impl Default for ObjectStreamDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ObjectStreamDecoder {
     /// Start decoding a response stream.
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             pending: Vec::new(),
             objects: Vec::new(),
@@ -70,7 +88,7 @@ impl ObjectStreamDecoder {
     }
 
     /// Accept the next chunk of response bytes.
-    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), WireError> {
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), WireError> {
         let total = self
             .received
             .checked_add(chunk.len())
@@ -135,7 +153,7 @@ impl ObjectStreamDecoder {
     }
 
     /// Finish decoding and return every verified object in stream order.
-    pub(crate) fn finish(mut self) -> Result<Vec<RemoteObject>, WireError> {
+    pub fn finish(mut self) -> Result<Vec<RemoteObject>, WireError> {
         if self.pending.is_empty() {
             return Ok(self.objects);
         }
@@ -152,12 +170,15 @@ impl ObjectStreamDecoder {
 /// Records are serialized sequentially with postcard. The commands record
 /// carries the JSON request payload; object records carry typed hashes and
 /// their canonical hash preimage payloads.
-pub(crate) fn encode_push_body(
+pub fn encode_push_body(
     commands_json: &str,
     objects: impl IntoIterator<Item = RemoteObject>,
 ) -> Result<Vec<u8>, WireError> {
     let mut out = Vec::new();
-    write_push_record(&mut out, &ObjectRecord::Commands(commands_json.to_owned()))?;
+    write_push_record(
+        &mut out,
+        &ObjectRecord::Commands(String::from(commands_json)),
+    )?;
     for object in objects {
         let record = match object {
             RemoteObject::Blob { hash, payload } => ObjectRecord::Blob { hash, payload },
@@ -231,117 +252,7 @@ fn write_push_record(out: &mut Vec<u8>, record: &ObjectRecord) -> Result<(), Wir
     Ok(())
 }
 
-/// Raw advertisement envelope.
-#[derive(Debug, Deserialize)]
-pub(crate) struct Advertisement {
-    #[serde(default)]
-    protocol: Option<u32>,
-    #[serde(default)]
-    hash: Option<String>,
-    #[serde(default)]
-    active: Option<String>,
-    #[serde(default)]
-    refs: Vec<RawRef>,
-}
-
-/// Raw advertised ref entry.
-#[derive(Debug, Deserialize)]
-struct RawRef {
-    name: String,
-    commit: String,
-    #[serde(default)]
-    active: bool,
-    #[serde(default)]
-    kind: Option<String>,
-}
-
-/// Validate and normalize an advertisement.
-pub(crate) fn parse_advertisement(
-    advertisement: Advertisement,
-) -> Result<Vec<RemoteRef>, WireError> {
-    let Advertisement {
-        protocol,
-        hash,
-        active,
-        refs: raw_refs,
-    } = advertisement;
-    if let Some(protocol) = protocol
-        && protocol != PROTOCOL_VERSION
-    {
-        return Err(format!(
-            "unsupported remote protocol {protocol}; this client speaks protocol {PROTOCOL_VERSION}"
-        ));
-    }
-    if let Some(hash) = hash.as_deref()
-        && hash != HASH_ALGORITHM
-    {
-        return Err(format!("unsupported remote hash algorithm {hash:?}"));
-    }
-    let advertised_active = active
-        .as_deref()
-        .map(|raw| {
-            normalize_ref_name(raw, None)
-                .map_err(|message| format!("invalid active ref name {raw:?}: {message}"))
-        })
-        .transpose()?;
-    let mut refs = Vec::with_capacity(raw_refs.len());
-    for raw in raw_refs {
-        let name = normalize_ref_name(&raw.name, raw.kind.as_deref())
-            .map_err(|message| format!("invalid advertised ref name {:?}: {message}", raw.name))?;
-        let commit = CommitId::from_str(&raw.commit).map_err(|err| {
-            format!(
-                "invalid commit id {:?} for advertised ref {name}: {err}",
-                raw.commit
-            )
-        })?;
-        refs.push(RemoteRef {
-            active: raw.active || advertised_active.as_ref() == Some(&name),
-            name,
-            commit,
-        });
-    }
-    Ok(refs)
-}
-
-fn normalize_ref_name(raw: &str, kind: Option<&str>) -> Result<Ref, WireError> {
-    match Ref::from_full(raw) {
-        Ok(full) => return Ok(full),
-        Err(err) if raw.starts_with("refs/") => {
-            return Err(format!("invalid full ref name {raw:?}: {err}"));
-        }
-        Err(_) => {}
-    }
-    if let Some(rest) = raw.strip_prefix("heads/") {
-        return RefName::parse(rest)
-            .map(Ref::branch)
-            .map_err(|err| err.to_string());
-    }
-    if let Some(rest) = raw.strip_prefix("tags/") {
-        return RefName::parse(rest)
-            .map(Ref::tag)
-            .map_err(|err| err.to_string());
-    }
-    if let Some(rest) = raw.strip_prefix("remotes/") {
-        return RefName::parse(rest)
-            .map(Ref::remote)
-            .map_err(|err| err.to_string());
-    }
-    let short = RefName::parse(raw).map_err(|err| err.to_string())?;
-    let kind = kind.map(str::to_ascii_lowercase);
-    let is_tag = matches!(kind.as_deref(), Some("tag" | "tags"));
-    // A short advertisement name defaults to a branch: the active ref in
-    // the ADR example is spelled `main`, and hosted refs that carry tags
-    // spell them fully (`refs/tags/v1`).
-    if is_tag {
-        Ok(Ref::tag(short))
-    } else if matches!(kind.as_deref(), Some("remote" | "remotes")) {
-        Ok(Ref::remote(short))
-    } else {
-        Ok(Ref::branch(short))
-    }
-}
-
-fn check_payload_len<T: std::fmt::Display>(hash: T, len: usize) -> Result<(), WireError> {
+fn check_payload_len<T: Display>(hash: T, len: usize) -> Result<(), WireError> {
     let len = u64::try_from(len).map_err(|_| String::from("object payload length overflow"))?;
     if len > MAX_OBJECT_LEN {
         return Err(format!(
@@ -431,7 +342,7 @@ fn decode_record(record: ObjectRecord) -> Result<RemoteObject, WireError> {
 
 /// Decode and verify one complete fetch object stream.
 #[cfg(test)]
-pub(crate) fn decode_stream(body: &[u8]) -> Result<Vec<RemoteObject>, WireError> {
+pub fn decode_stream(body: &[u8]) -> Result<Vec<RemoteObject>, WireError> {
     let mut decoder = ObjectStreamDecoder::new();
     decoder.push(body)?;
     decoder.finish()
@@ -440,7 +351,9 @@ pub(crate) fn decode_stream(body: &[u8]) -> Result<Vec<RemoteObject>, WireError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sekai_util::{ChunkHash, hash_bytes};
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use sekai_util::{ChunkHash, CommitId, hash_bytes};
 
     #[test]
     fn reads_postcard_records_and_rejects_truncation() {
@@ -528,63 +441,6 @@ mod tests {
 
         let err = decode_commit(record(vec![first, first])).unwrap_err();
         assert!(err.contains("ascending"), "{err}");
-    }
-
-    #[test]
-    fn honors_the_envelope_active_ref() {
-        let advertisement = Advertisement {
-            protocol: Some(PROTOCOL_VERSION),
-            hash: Some("blake3-256".to_owned()),
-            active: Some("main".to_owned()),
-            refs: vec![
-                RawRef {
-                    name: "main".to_owned(),
-                    commit: CommitId([1u8; 32]).to_string(),
-                    active: false,
-                    kind: None,
-                },
-                RawRef {
-                    name: "other".to_owned(),
-                    commit: CommitId([2u8; 32]).to_string(),
-                    active: false,
-                    kind: None,
-                },
-                RawRef {
-                    name: "dev".to_owned(),
-                    commit: CommitId([3u8; 32]).to_string(),
-                    active: true,
-                    kind: None,
-                },
-            ],
-        };
-        let refs = parse_advertisement(advertisement).unwrap();
-        assert_eq!(
-            refs.iter().map(|r| r.active).collect::<Vec<_>>(),
-            [true, false, true]
-        );
-        assert_eq!(refs[0].name, Ref::branch(RefName::parse("main").unwrap()));
-    }
-
-    #[test]
-    fn rejects_malformed_full_ref_names() {
-        for name in [
-            "refs/heads/HEAD",
-            "refs/tags/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        ] {
-            let advertisement = Advertisement {
-                protocol: Some(PROTOCOL_VERSION),
-                hash: None,
-                active: None,
-                refs: vec![RawRef {
-                    name: name.to_owned(),
-                    commit: CommitId([1u8; 32]).to_string(),
-                    active: false,
-                    kind: None,
-                }],
-            };
-            let err = parse_advertisement(advertisement).unwrap_err();
-            assert!(err.contains("invalid"), "{name}: {err}");
-        }
     }
 
     #[test]

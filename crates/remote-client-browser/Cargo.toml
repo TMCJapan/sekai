@@ -1,0 +1,37 @@
+[package]
+name = "sekai-remote-client-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Browser remote client for Sekai (wasm + fetch)"
+keywords = ["minecraft", "version-control", "remote", "wasm"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+sekai-remote-client.workspace = true
+sekai-util.workspace = true
+url.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.107"
+sekai-remote-client-wire.workspace = true
+serde.workspace = true
+serde-wasm-bindgen = "0.6.5"
+serde_json.workspace = true
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "0.3.107", features = [
+  "Headers",
+  "Request",
+  "RequestCredentials",
+  "RequestInit",
+  "RequestRedirect",
+  "Response",
+  "Window",
+] }

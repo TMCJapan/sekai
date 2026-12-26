@@ -15,7 +15,9 @@ This project is organized as a Cargo workspace under `crates/`:
     ├── world-local     # Host filesystem tree (std): HostWorldTree, layout detection,
     │                   # region handles, the world file lock, atomic swaps
     ├── remote-client  # Backend-neutral remote client trait + validated wire values (no_std + alloc)
+    ├── remote-client-wire # Shared ADR-0041 wire codec + validation for remote transports (no_std + alloc)
     ├── remote-client-local # Local HTTP remote client: reqwest + credential handling (std + tokio)
+    ├── remote-client-browser # Browser Fetch remote client + wasm-bindgen JS package (wasm32)
     ├── app             # Composition/orchestration library for third parties (no_std + alloc, executor-agnostic)
     └── cli             # Thin clap binary over sekai-app (package sekai-cli, binary sekai); owns the OsThread host runner and OsTime clock
 ```
@@ -29,7 +31,9 @@ sekai (bin) -> {app, world-local, storage-local, remote-client-local}
 app -> {core, anvil, world, storage, remote-client}
 app -> util (ThreadRunner/Clock boundaries; the host OsThread pool and OsTime clock live in the binary)
 remote-client -> util (owns the async RemoteClient trait, verified wire values, and remote error surface)
-remote-client-local -> {remote-client, storage, anvil, util}
+remote-client-wire -> {remote-client, storage, anvil, util}
+remote-client-local -> {remote-client, remote-client-wire, util}
+remote-client-browser -> {remote-client, remote-client-wire, util}
 world -> {anvil, core}
 world-local -> {world, anvil, core}
 core -> util (pure staging policy; no store access)
@@ -82,8 +86,8 @@ Rules:
 These hold for every change. The PR template asks for confirmation; explain
 any exception in the PR body.
 
-- **Pure-layer hygiene**: `util`, `anvil`, `core`, `world`, `storage`, and
-  `remote-client` stay `no_std` + `alloc`.
+- **Pure-layer hygiene**: `util`, `anvil`, `core`, `world`, `storage`,
+  `remote-client`, and `remote-client-wire` stay `no_std` + `alloc`.
   No `std::fs`, `Path`, `std::time`, `std::io::Error`, or `thiserror` there;
   hand-written `core::fmt::Display` error enums only. No `tokio`, no
   `async-trait` macro. Host threading lives in the binary (`OsThread`),
@@ -144,9 +148,9 @@ any exception in the PR body.
 ## Tech Stack & Tooling
 
 - **Rust Edition**: 2024 (toolchain pinned in `rust-toolchain.toml`)
-- **Pure crates**: `util`, `anvil`, `core`, `world`, `storage`, and
-  `remote-client` must remain `no_std` + `alloc` with no `std`-only or
-  async-runtime dependencies.
+- **Pure crates**: `util`, `anvil`, `core`, `world`, `storage`,
+  `remote-client`, and `remote-client-wire` must remain `no_std` + `alloc`
+  with no `std`-only or async-runtime dependencies.
 - **Pure-crate dependency allowlist** (keep this list minimal and
   `no_std`-gated):
     - `util`: `blake3` with `default-features = false` for the shared digest
@@ -161,6 +165,10 @@ any exception in the PR body.
     - `storage`: `sekai-util` (shared types).
     - `remote-client`: `sekai-util` (shared values and refs) and `serde`
       (derived wire-protocol records).
+    - `remote-client-wire`: `sekai-remote-client` (protocol records and
+      errors), `sekai-storage` (tree codecs), `sekai-anvil` (blob
+      verification), `sekai-util`, `postcard` (object stream), `serde` and
+      `serde_json` (REST JSON records).
     - `world`: `sekai-anvil` (types only) plus `sekai-core`.
 - **Async policy**: `async fn` in traits via RPITIT (return-position
   `impl Future`, no `async-trait` macro, no boxing). All trait futures are
@@ -173,10 +181,12 @@ any exception in the PR body.
   `world` and `world-local` are sync (blocking file I/O lives in
   `world-local`).
 - **Portability targets**: CI lints the pure crates and `app` on every push and pull request.
-- `no_std`: `util`, `anvil`, `core`, `world`, `storage`, `remote-client`, and
-  `app` must keep linting clean for `thumbv7m-none-eabi`.
+- `no_std`: `util`, `anvil`, `core`, `world`, `storage`, `remote-client`,
+  `remote-client-wire`, and `app` must keep linting clean for
+  `thumbv7m-none-eabi`.
 - `wasm`: `util`, `anvil`, `core`, `world`, the backend-neutral
-  `storage` and `remote-client` crates, and `app` must keep linting clean for
+  `storage`, `remote-client`, and `remote-client-wire` crates, `app`, and the
+  `remote-client-browser` browser transport must keep linting clean for
   `wasm32-unknown-unknown`.
   `world-local`, `storage-local`, and the binary own host file I/O, locks,
   and the databases (SQLite, sled) and are intentionally **not** wasm targets yet. The
@@ -209,7 +219,7 @@ any exception in the PR body.
 - **Comments**: Focus on rationale ("why", design trade-offs, `unsafe` safety specifications) rather than explaining obvious implementation details.
 - **Error Handling**:
 - For pure crates (`util`, `anvil`, `core`, `world`, `storage`,
-  `remote-client`), use hand-written error types
+  `remote-client`, `remote-client-wire`), use hand-written error types
   (`core::fmt::Display` without external dependencies).
 - For `std` library crates (`world-local`), use `thiserror`; `app` uses
   `thiserror` with `default-features = false` (`no_std`).
@@ -235,10 +245,13 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 
 # Ensure the pure crates and app remain no_std
-cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-app --target thumbv7m-none-eabi -- -D warnings
+cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-remote-client-wire -p sekai-app --target thumbv7m-none-eabi -- -D warnings
 
-# Ensure the pure crates, backend-neutral storage, and app stay lint-clean for wasm
-cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-app --target wasm32-unknown-unknown --no-default-features -- -D warnings
+# Ensure the pure crates, backend-neutral storage, app, and browser client stay lint-clean for wasm
+cargo clippy -p sekai-util -p sekai-anvil -p sekai-core -p sekai-world -p sekai-storage -p sekai-remote-client -p sekai-remote-client-wire -p sekai-app -p sekai-remote-client-browser --target wasm32-unknown-unknown --no-default-features -- -D warnings
+
+# Build the browser wasm package used by the site
+cargo build -p sekai-remote-client-browser --target wasm32-unknown-unknown --release
 
 # Run all unit and integration tests (default backend)
 cargo nextest run --workspace

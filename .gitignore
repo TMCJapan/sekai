@@ -4,3 +4,4 @@
 /.sekai
 /site/node_modules
 /site/dist
+/crates/remote-client-browser/js/generated

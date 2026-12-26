@@ -72,6 +72,9 @@ jobs:
           bun-version: 1.4.5
           no-cache: true
 
+      - name: Install wasm-bindgen-cli
+        run: cargo install -q --locked wasm-bindgen-cli@0.2.130
+
       - name: Build site
         working-directory: site
         run: |
