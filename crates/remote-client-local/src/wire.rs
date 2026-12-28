@@ -147,6 +147,90 @@ impl ObjectStreamDecoder {
     }
 }
 
+/// Encode a push body: one commands record followed by the object records.
+///
+/// Records are serialized sequentially with postcard. The commands record
+/// carries the JSON request payload; object records carry typed hashes and
+/// their canonical hash preimage payloads.
+pub(crate) fn encode_push_body(
+    commands_json: &str,
+    objects: impl IntoIterator<Item = RemoteObject>,
+) -> Result<Vec<u8>, WireError> {
+    let mut out = Vec::new();
+    write_push_record(&mut out, &ObjectRecord::Commands(commands_json.to_owned()))?;
+    for object in objects {
+        let record = match object {
+            RemoteObject::Blob { hash, payload } => ObjectRecord::Blob { hash, payload },
+            RemoteObject::Root { hash, payload } => ObjectRecord::Root { hash, payload },
+            RemoteObject::Dim { hash, payload } => ObjectRecord::Dim { hash, payload },
+            RemoteObject::Region { hash, payload } => ObjectRecord::Region { hash, payload },
+            RemoteObject::Commit(commit) => {
+                let mut parents = commit.parents;
+                parents.sort();
+                parents.dedup();
+                let derived = commit_hash(&parents, commit.created_at_ms, commit.root);
+                if derived != commit.id {
+                    return Err(format!(
+                        "commit {} does not match its content hash {derived}",
+                        commit.id
+                    ));
+                }
+                ObjectRecord::Commit(CommitRecord {
+                    id: commit.id,
+                    created_at_ms: commit.created_at_ms,
+                    parents,
+                    root: commit.root,
+                })
+            }
+        };
+        write_push_record(&mut out, &record)?;
+    }
+    Ok(out)
+}
+
+fn record_encoded_len(record: &ObjectRecord) -> Result<usize, WireError> {
+    if let Some(payload_len) = record.payload_len() {
+        let payload_u64 = u64::try_from(payload_len)
+            .map_err(|_| String::from("object payload length overflows u64"))?;
+        if payload_u64 > MAX_OBJECT_LEN {
+            return Err(format!(
+                "object payload of {payload_u64} bytes exceeds cap {MAX_OBJECT_LEN}"
+            ));
+        }
+        // Content record layout: variant tag, 32-byte hash, payload length
+        // varint, and payload bytes. Computing it from the length avoids
+        // walking a multi-megabyte payload once to size and again to encode.
+        return 1usize
+            .checked_add(32)
+            .and_then(|len| len.checked_add(postcard::varint::bytes_to_encode(payload_u64)))
+            .and_then(|len| len.checked_add(payload_len))
+            .ok_or_else(|| String::from("object record length overflow"));
+    }
+    postcard::serialized_size(record).map_err(|err| format!("encoding push record failed: {err}"))
+}
+
+fn write_push_record(out: &mut Vec<u8>, record: &ObjectRecord) -> Result<(), WireError> {
+    let record_len = record_encoded_len(record)?;
+    let total = out
+        .len()
+        .checked_add(record_len)
+        .ok_or_else(|| String::from("push body length overflow"))?;
+    if total > MAX_RESPONSE_LEN {
+        return Err(format!("push body exceeds the {MAX_RESPONSE_LEN} byte cap"));
+    }
+    if total > out.capacity() {
+        let capacity = out
+            .capacity()
+            .saturating_mul(2)
+            .max(total)
+            .min(MAX_RESPONSE_LEN);
+        out.reserve_exact(capacity - out.len());
+    }
+    postcard::to_extend(record, out)
+        .map_err(|err| format!("encoding push record failed: {err}"))?;
+    Ok(())
+}
+
 /// Raw advertisement envelope.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Advertisement {
@@ -551,6 +635,21 @@ mod tests {
             err.contains("size cap") || err.contains("exceeds cap"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn content_record_lengths_match_postcard_serialization() {
+        for len in [0usize, 1, 127, 128, 16_383, 16_384, 65_535, 65_536] {
+            let record = ObjectRecord::Blob {
+                hash: ChunkHash::new([1u8; 32]),
+                payload: vec![0u8; len],
+            };
+            assert_eq!(
+                record_encoded_len(&record).unwrap(),
+                postcard::serialized_size(&record).unwrap(),
+                "payload length {len}"
+            );
+        }
     }
 
     #[test]

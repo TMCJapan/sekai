@@ -141,6 +141,15 @@ pub enum AppError {
         #[source]
         source: Option<Box<dyn core::error::Error + Send + Sync>>,
     },
+    /// Push planning or object upload failed.
+    #[error("{message}")]
+    Push {
+        /// What failed.
+        message: String,
+        /// Underlying failure, when there is one.
+        #[source]
+        source: Option<Box<dyn core::error::Error + Send + Sync>>,
+    },
     /// Region image failed to parse or build.
     #[error(transparent)]
     Anvil(#[from] sekai_anvil::AnvilError),

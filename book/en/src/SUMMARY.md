@@ -16,5 +16,6 @@
 - [Cache](commands/cache.md)
 - [Clone](commands/clone.md)
 - [Fetch](commands/fetch.md)
+- [Push](commands/push.md)
 - [Automation](automation.md)
 - [Troubleshooting](troubleshooting.md)
