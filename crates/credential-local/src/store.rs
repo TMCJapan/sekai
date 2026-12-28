@@ -2,7 +2,9 @@
 //! fallback file when no platform store is available, and the `testing`
 //! module's in-memory map when a test installed it.
 
-use keyring::Error as KeyringError;
+use std::sync::Arc;
+
+use keyring_core::{CredentialStore, Entry, Error as KeyringError};
 
 use super::file;
 use super::{Backend, Credential, Error, Result, SERVICE, StoredCredential};
@@ -18,7 +20,7 @@ pub(crate) fn set(key: &str, credential: &Credential) -> Result<Backend> {
     }
 
     let json = serde_json::to_string(credential)?;
-    match keyring::Entry::new(SERVICE, key).and_then(|entry| entry.set_password(&json)) {
+    match entry(key).and_then(|entry| entry.set_password(&json)) {
         Ok(()) => Ok(Backend::Keyring),
         Err(keyring_error) if unavailable(&keyring_error) => file::set(&file::path()?, key, &json)
             .map(|()| Backend::File)
@@ -48,9 +50,7 @@ pub(crate) fn get(key: &str) -> Result<Option<StoredCredential>> {
         }
     }
 
-    let (json, backend) = match keyring::Entry::new(SERVICE, key)
-        .and_then(|entry| entry.get_password())
-    {
+    let (json, backend) = match entry(key).and_then(|entry| entry.get_password()) {
         Ok(secret) => (Some(secret), Backend::Keyring),
         Err(keyring_error) if unavailable(&keyring_error) => (fallback_get(key)?, Backend::File),
         Err(err) => return Err(err.into()),
@@ -75,7 +75,7 @@ pub(crate) fn delete(key: &str) -> Result<bool> {
         }
     }
 
-    let keyring = keyring::Entry::new(SERVICE, key).and_then(|entry| entry.delete_credential());
+    let keyring = entry(key).and_then(|entry| entry.delete_credential());
     let file = file::path().map_or(Ok(false), |path| file::delete(&path, key));
     match (keyring, file) {
         (Ok(()), Ok(_)) => Ok(true),
@@ -91,6 +91,29 @@ pub(crate) fn delete(key: &str) -> Result<bool> {
     }
 }
 
+fn entry(key: &str) -> std::result::Result<Entry, KeyringError> {
+    let store = platform_store()?;
+    Entry::new_in_store(&store, SERVICE, key)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_store() -> std::result::Result<Arc<CredentialStore>, KeyringError> {
+    apple_native_keyring_store::keychain::Store::new().map(|store| store as Arc<CredentialStore>)
+}
+
+#[cfg(target_os = "windows")]
+fn platform_store() -> std::result::Result<Arc<CredentialStore>, KeyringError> {
+    windows_native_keyring_store::Store::new().map(|store| store as Arc<CredentialStore>)
+}
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+fn platform_store() -> std::result::Result<Arc<CredentialStore>, KeyringError> {
+    zbus_secret_service_keyring_store::Store::new().map(|store| store as Arc<CredentialStore>)
+}
+
 fn fallback_get(key: &str) -> Result<Option<String>> {
     file::path().map_or_else(|_| Ok(None), |path| file::get(&path, key))
 }
@@ -102,6 +125,9 @@ fn fallback_get(key: &str) -> Result<Option<String>> {
 const fn unavailable(err: &KeyringError) -> bool {
     matches!(
         err,
-        KeyringError::NoEntry | KeyringError::PlatformFailure(_) | KeyringError::NoStorageAccess(_)
+        KeyringError::NoEntry
+            | KeyringError::PlatformFailure(_)
+            | KeyringError::NoStorageAccess(_)
+            | KeyringError::NoDefaultStore
     )
 }

@@ -145,6 +145,8 @@ export interface RepositorySummary {
   organization: string;
   name: string;
   description: string | null;
+  /** Active main snapshot payload bytes; present on repository listings. */
+  sizeBytes?: number;
 }
 
 /**

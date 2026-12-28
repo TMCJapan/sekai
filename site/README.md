@@ -64,7 +64,9 @@ offered.
 organization's repository list from `GET /v1/repos?organization=<name>`,
 its member list from `GET /v1/organizations/<name>/members`, and its
 detail (name, follower count, and viewer follow state) from
-`GET /v1/organizations/<name>`. An unknown name shows a not-found state
+`GET /v1/organizations/<name>`. Each repository row shows the active
+snapshot's stored capacity from the listing's `sizeBytes`, formatted with
+binary units. An unknown name shows a not-found state
 instead of the empty sections. The public page labels every member the
 same, links its follower count to `/organizations/<name>/followers`, and
 gives signed-in visitors a settings link; any visitor can toggle a follow
