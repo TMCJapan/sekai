@@ -2,6 +2,12 @@ import type { Dictionary } from "../content";
 
 const repo = "https://github.com/tmcjapan/sekai";
 
+const DIMENSION_NAMES: Record<string, string> = {
+  overworld: "Overworld",
+  nether: "Nether",
+  end: "End",
+};
+
 export const copy: Dictionary = {
   metaDescription:
     "Chunk-level backup and version control for Minecraft Java Edition.",
@@ -590,6 +596,10 @@ export const copy: Dictionary = {
       }. ${starred ? "Click to unstar." : "Click to star."}`,
     starError: "Could not update the star. Please try again.",
     stargazers: "Stargazers",
+    storage: "Storage",
+    noStorage:
+      "Nothing is stored yet. Push a commit to see each dimension's capacity.",
+    dimensionName: (dimension) => DIMENSION_NAMES[dimension] ?? dimension,
   },
   repositoryStargazers: {
     meta: (organization, name) => ({

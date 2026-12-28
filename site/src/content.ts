@@ -423,6 +423,9 @@ export interface Dictionary {
     starLabel: (starred: boolean, count: number) => string;
     starError: string;
     stargazers: string;
+    storage: string;
+    noStorage: string;
+    dimensionName: (dimension: string) => string;
   };
   repositoryStargazers: {
     meta: (

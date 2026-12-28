@@ -26,6 +26,7 @@ use worker::{
 
 use super::DB_BINDING;
 use super::auth;
+use super::dimension_sizes::{DimensionSize, repository_dimensions};
 use super::viewer_json;
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
@@ -193,6 +194,7 @@ struct RepoDetail {
     description: Option<String>,
     star_count: i64,
     starred: bool,
+    dimensions: Vec<DimensionSize>,
 }
 
 impl From<RepoDetailRow> for RepoDetail {
@@ -203,6 +205,7 @@ impl From<RepoDetailRow> for RepoDetail {
             description: row.description,
             star_count: row.star_count,
             starred: row.starred != 0,
+            dimensions: Vec::new(),
         }
     }
 }
@@ -291,7 +294,17 @@ pub async fn detail(request: Request, ctx: RouteContext<AllowedOrigin>) -> Resul
     let user_id = auth::current_user_id(&request, &ctx.env, &db).await?;
     console_log!("GET /v1/repos/{organization}/{name}: user={user_id:?}");
     match find_repository(&db, &organization, &name, user_id.as_ref()).await {
-        Ok(Some(repository)) => viewer_json(&RepoDetail::from(repository)),
+        Ok(Some(repository)) => {
+            let dimensions = match repository_dimensions(&db, &organization, &name).await {
+                Ok(dimensions) => dimensions,
+                Err(err) => return err.respond(500),
+            };
+            let detail = RepoDetail {
+                dimensions,
+                ..RepoDetail::from(repository)
+            };
+            viewer_json(&detail)
+        }
         Ok(None) => repository_not_found(&organization, &name).respond(404),
         Err(err) => err.respond(500),
     }
@@ -798,10 +811,14 @@ mod tests {
             description: None,
             star_count: 3,
             starred: true,
+            dimensions: vec![DimensionSize {
+                dimension: "overworld".to_owned(),
+                bytes: 1024,
+            }],
         };
         assert_eq!(
             serde_json::to_string(&detail).unwrap(),
-            r#"{"organization":"my-org","name":"my-project","description":null,"starCount":3,"starred":true}"#
+            r#"{"organization":"my-org","name":"my-project","description":null,"starCount":3,"starred":true,"dimensions":[{"dimension":"overworld","bytes":1024}]}"#
         );
 
         let state = StarState {
