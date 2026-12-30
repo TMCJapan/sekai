@@ -273,4 +273,5 @@ export const HISTORY_ERROR = {
   unknownRevision: "unknown_revision",
 } as const;
 
-export type HistoryErrorCode = (typeof HISTORY_ERROR)[keyof typeof HISTORY_ERROR];
+export type HistoryErrorCode =
+  (typeof HISTORY_ERROR)[keyof typeof HISTORY_ERROR];
