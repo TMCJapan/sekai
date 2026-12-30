@@ -2,7 +2,12 @@
 import { computed, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
-import type { RepositoryCommit, RepositoryRef } from "../../api-types";
+import {
+  HISTORY_ERROR,
+  REPO_ERROR,
+  type RepositoryCommit,
+  type RepositoryRef,
+} from "../../api-types";
 import { listRepositoryCommits } from "../../commits";
 import { useI18n } from "../../i18n";
 import {
@@ -57,9 +62,18 @@ const revisionLabel = computed(() => {
   if (!revision.value) {
     return rawRevision.value;
   }
-  return revision.value.ref
-    ? refDisplayName(revision.value.ref.name)
-    : shortCommit(revision.value.commit);
+  if (revision.value.ref) {
+    const base = refDisplayName(revision.value.ref.name);
+    return revision.value.ancestor > 0
+      ? `${base}~${revision.value.ancestor}`
+      : base;
+  }
+  return shortCommit(revision.value.commit);
+});
+
+const revisionSuffix = computed(() => {
+  const tilde = rawRevision.value.indexOf("~");
+  return tilde === -1 ? "" : rawRevision.value.slice(tilde);
 });
 
 const revisionKind = computed(() =>
@@ -81,12 +95,6 @@ function refLabel(record: RepositoryRef): string {
 }
 
 function qualifiedRefName(record: RepositoryRef): string {
-  if (record.name.startsWith("refs/heads/")) {
-    return `heads/${record.name.slice("refs/heads/".length)}`;
-  }
-  if (record.name.startsWith("refs/tags/")) {
-    return `tags/${record.name.slice("refs/tags/".length)}`;
-  }
   return record.name;
 }
 
@@ -104,10 +112,6 @@ async function load(): Promise<void> {
 
   if (!requestedOrg || !requestedRepo) {
     state.value = "repository-not-found";
-    return;
-  }
-  if (!requested) {
-    state.value = "invalid";
     return;
   }
 
@@ -154,21 +158,31 @@ async function load(): Promise<void> {
         commit: target.id.toLowerCase(),
         ref: null,
         kind: "commit",
+        ancestor: 0,
       };
       commits.value = history;
       state.value = "ready";
       return;
     }
 
-    revision.value = resolution.revision;
+    const resolved = resolution.revision;
+    revision.value = resolved;
+    const commitQuery =
+      resolved.ancestor > 0
+        ? `${resolved.commit}~${resolved.ancestor}`
+        : resolved.commit;
     const history = await listRepositoryCommits(
       requestedOrg,
       requestedRepo,
-      resolution.revision.commit,
+      commitQuery,
       COMMIT_PAGE_LIMIT,
     );
     if (current !== generation) {
       return;
+    }
+    const target = history[0];
+    if (target && resolved.ancestor > 0) {
+      revision.value = { ...resolved, commit: target.id.toLowerCase() };
     }
     commits.value = history;
     state.value = "ready";
@@ -177,11 +191,11 @@ async function load(): Promise<void> {
       return;
     }
     if (error instanceof ApiError) {
-      if (error.code === "repository_not_found") {
+      if (error.code === REPO_ERROR.repositoryNotFound) {
         state.value = "repository-not-found";
         return;
       }
-      if (error.code === "ambiguous_commit") {
+      if (error.code === HISTORY_ERROR.ambiguousCommit) {
         state.value = "ambiguous-commit";
         return;
       }
@@ -242,11 +256,8 @@ watch(
       <div v-else-if="state === 'invalid'" class="commits-state auth-card">
         <p class="auth-card-label">{{ t.repositoryCommits.invalidLabel }}</p>
         <h1 class="auth-card-title">{{ t.repositoryCommits.invalidTitle }}</h1>
-        <p v-if="rawRevision" class="auth-card-text">
+        <p class="auth-card-text">
           {{ t.repositoryCommits.invalidBody(rawRevision) }}
-        </p>
-        <p v-else class="auth-card-text">
-          {{ t.repositoryCommits.missingRevisionBody }}
         </p>
         <RouterLink
           class="btn btn--solid auth-action"
@@ -277,7 +288,7 @@ watch(
                 params: {
                   org: organization,
                   repo: name,
-                  revision: qualifiedRefName(matchedRef),
+                  revision: `${qualifiedRefName(matchedRef)}${revisionSuffix}`,
                 },
               }"
             >

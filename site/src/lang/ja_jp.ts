@@ -609,11 +609,10 @@ export const copy: Dictionary = {
     invalidTitle: "リビジョンが不正です",
     invalidBody: (revision) =>
       `「${revision}」はコミットハッシュ、ブランチ名、タグ名のいずれでもありません。`,
-    missingRevisionBody: "リビジョンを指定してください。",
     ambiguousLabel: "409 / 曖昧なリビジョン",
     ambiguousTitle: "名前が曖昧です",
     ambiguousBody: (revision) =>
-      `「${revision}」はブランチとタグの両方に存在します。開きたい ref を選んでください。`,
+      `「${revision}」は複数の ref に一致します。開きたい ref を選んでください。`,
     ambiguousCommitBody: (organization, name, revision) =>
       `省略コミット ID「${revision}」は「${organization}/${name}」の複数のコミットに一致します。より長いプレフィックスを指定してください。`,
     ambiguousHint: "明示的な ref を開く:",
@@ -626,11 +625,11 @@ export const copy: Dictionary = {
     heading: "コミット履歴",
     summary: (count, capped) =>
       capped
-        ? `最新 ${count.toLocaleString("ja-JP")} コミットを表示`
-        : `${count.toLocaleString("ja-JP")} コミット`,
-    listCountCapped: (count) => `最新 ${count.toLocaleString("ja-JP")}`,
+        ? `最新 ${count.toLocaleString("en-US")} コミットまで表示`
+        : `${count.toLocaleString("en-US")} コミット`,
+    listCountCapped: (count) => `最大 ${count.toLocaleString("en-US")}`,
     cappedNotice: (limit) =>
-      `最新 ${limit.toLocaleString("ja-JP")} コミットまでを表示しています。`,
+      `履歴が ${limit.toLocaleString("en-US")} コミットを超える場合は、最新 ${limit.toLocaleString("en-US")} コミットまでを表示します。`,
     listTitle: "コミット",
     target: "対象",
     kinds: {

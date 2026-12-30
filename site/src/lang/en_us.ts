@@ -620,11 +620,10 @@ export const copy: Dictionary = {
     invalidTitle: "Invalid revision",
     invalidBody: (revision) =>
       `"${revision}" is not a commit hash, branch name, or tag name.`,
-    missingRevisionBody: "A revision is required.",
     ambiguousLabel: "409 / ambiguous revision",
     ambiguousTitle: "This name is ambiguous",
     ambiguousBody: (revision) =>
-      `"${revision}" is both a branch and a tag. Choose the ref you meant.`,
+      `"${revision}" matches more than one ref. Choose the ref you meant.`,
     ambiguousCommitBody: (organization, name, revision) =>
       `The abbreviated commit ID "${revision}" matches more than one commit in "${organization}/${name}". Enter a longer prefix.`,
     ambiguousHint: "Open one explicitly:",
@@ -637,11 +636,11 @@ export const copy: Dictionary = {
     heading: "Commit history",
     summary: (count, capped) =>
       capped
-        ? `Showing the latest ${count.toLocaleString("en-US")} commits`
+        ? `Showing up to ${count.toLocaleString("en-US")} commits`
         : `${count.toLocaleString("en-US")} ${count === 1 ? "commit" : "commits"}`,
-    listCountCapped: (count) => `first ${count.toLocaleString("en-US")}`,
+    listCountCapped: (count) => `up to ${count.toLocaleString("en-US")}`,
     cappedNotice: (limit) =>
-      `Only the latest ${limit.toLocaleString("en-US")} commits are shown.`,
+      `If this history has more than ${limit.toLocaleString("en-US")} commits, only the latest ${limit.toLocaleString("en-US")} are shown.`,
     listTitle: "Commits",
     target: "target",
     kinds: {

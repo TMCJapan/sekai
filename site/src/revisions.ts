@@ -7,6 +7,7 @@ const COMMIT_HASH_PATTERN = /^[0-9a-fA-F]{64}$/;
 const SHORT_COMMIT_PATTERN = /^[0-9a-fA-F]{4,63}$/;
 const REF_NAME_PATTERN = /^[A-Za-z0-9._/-]+$/;
 const REF_NAME_MAX_BYTES = 255;
+const MAX_ANCESTOR_STEPS = 4_294_967_295;
 
 type RevisionNameIssue = "empty" | "too-long" | "invalid" | "traversal";
 type RevisionRefIssue = "leading-dash" | "reserved";
@@ -14,9 +15,14 @@ type RevisionRefIssue = "leading-dash" | "reserved";
 export type RevisionParseError = RevisionNameIssue | RevisionRefIssue;
 
 export type ParsedRevision =
-  | { kind: "commit"; raw: string; hash: string }
-  | { kind: "short-commit"; raw: string; prefix: string }
-  | { kind: "ref"; raw: string; name: string }
+  | { kind: "commit"; raw: string; hash: string; ancestor: number }
+  | {
+      kind: "short-commit";
+      raw: string;
+      prefix: string;
+      ancestor: number;
+    }
+  | { kind: "ref"; raw: string; name: string; ancestor: number }
   | { kind: "invalid"; raw: string; reason: RevisionParseError };
 
 export type RevisionRefKind = "commit" | "branch" | "tag" | "ref";
@@ -24,11 +30,13 @@ export type RevisionRefKind = "commit" | "branch" | "tag" | "ref";
 export interface ResolvedRevision {
   /** The revision as it appeared in the URL. */
   raw: string;
-  /** Normalized 64-digit lowercase commit hash. */
+  /** Normalized 64-digit lowercase commit hash of the target. */
   commit: string;
   /** The ref that named the commit, or null for a commit hash. */
   ref: RepositoryRef | null;
   kind: RevisionRefKind;
+  /** First-parent steps from the base commit; 0 when absent. */
+  ancestor: number;
 }
 
 export type RevisionResolution =
@@ -46,17 +54,39 @@ export type RevisionResolution =
  * abbreviated commit ID unless a ref shadows it at resolution time.
  */
 export function parseRevision(raw: string): ParsedRevision {
-  if (COMMIT_HASH_PATTERN.test(raw)) {
-    return { kind: "commit", raw, hash: raw.toLowerCase() };
+  const tilde = raw.indexOf("~");
+  const base = tilde === -1 ? raw : raw.slice(0, tilde);
+  const ancestor = parseAncestor(tilde === -1 ? null : raw.slice(tilde + 1));
+  if (ancestor === null) {
+    return { kind: "invalid", raw, reason: "invalid" };
   }
-  if (SHORT_COMMIT_PATTERN.test(raw)) {
-    return { kind: "short-commit", raw, prefix: raw };
+  if (COMMIT_HASH_PATTERN.test(base)) {
+    return { kind: "commit", raw, hash: base.toLowerCase(), ancestor };
   }
-  const reason = refNameIssue(raw);
+  if (SHORT_COMMIT_PATTERN.test(base)) {
+    return { kind: "short-commit", raw, prefix: base, ancestor };
+  }
+  const reason = refNameIssue(base);
   if (reason) {
     return { kind: "invalid", raw, reason };
   }
-  return { kind: "ref", raw, name: raw };
+  return { kind: "ref", raw, name: base, ancestor };
+}
+
+function parseAncestor(digits: string | null): number | null {
+  if (digits === null) {
+    return 0;
+  }
+  if (digits === "") {
+    return 1;
+  }
+  if (!/^\d+$/.test(digits)) {
+    return null;
+  }
+  const steps = Number(digits);
+  return Number.isSafeInteger(steps) && steps <= MAX_ANCESTOR_STEPS
+    ? steps
+    : null;
 }
 
 /**
@@ -81,6 +111,7 @@ export function resolveRevisionAgainstRefs(
         commit: parsed.hash,
         ref: null,
         kind: "commit",
+        ancestor: parsed.ancestor,
       },
     };
   }
@@ -105,6 +136,7 @@ export function resolveRevisionAgainstRefs(
       commit: ref.commit.toLowerCase(),
       ref,
       kind: refKind(ref.name),
+      ancestor: parsed.ancestor,
     },
   };
 }
@@ -124,9 +156,9 @@ export async function resolveRepositoryRevision(
 }
 
 /**
- * The full ref names a short or qualified name may mean, in the same order
- * as `ref_candidates` in `crates/storage/src/graph.rs`. More than one match
- * is an ambiguity error rather than a silent branch-or-tag choice.
+ * The full ref names a short or qualified name may mean, sorted to match
+ * `ref_candidates` in `crates/remote-worker/src/routes/history.rs`. More than
+ * one match is an ambiguity error rather than a silent branch-or-tag choice.
  */
 export function refCandidates(name: string): string[] {
   const candidates = new Set<string>();

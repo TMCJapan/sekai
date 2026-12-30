@@ -448,7 +448,6 @@ export interface Dictionary {
     invalidLabel: string;
     invalidTitle: string;
     invalidBody: (revision: string) => string;
-    missingRevisionBody: string;
     ambiguousLabel: string;
     ambiguousTitle: string;
     ambiguousBody: (revision: string) => string;

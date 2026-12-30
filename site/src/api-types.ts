@@ -262,3 +262,15 @@ export const REPO_ERROR = {
 } as const;
 
 export type RepoErrorCode = (typeof REPO_ERROR)[keyof typeof REPO_ERROR];
+
+export const HISTORY_ERROR = {
+  invalidRevision: "invalid_revision",
+  invalidLimit: "invalid_limit",
+  unknownRef: "unknown_ref",
+  ambiguousRef: "ambiguous_ref",
+  unknownCommit: "unknown_commit",
+  ambiguousCommit: "ambiguous_commit",
+  unknownRevision: "unknown_revision",
+} as const;
+
+export type HistoryErrorCode = (typeof HISTORY_ERROR)[keyof typeof HISTORY_ERROR];

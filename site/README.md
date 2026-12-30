@@ -65,13 +65,14 @@ offered.
 shows the commit named by `<revision>` and every ancestor, newest first.
 `<revision>` may be a full 64-digit commit hash, an abbreviated 4-63 digit
 commit hash (shadowed by a ref of the same spelling), a branch name, a tag
-name, or a qualified ref (`heads/main`, `tags/v1`, `refs/heads/main`). The
+name, or a qualified ref (`heads/main`, `tags/v1`, `refs/heads/main`),
+optionally followed by one `~<n>` first-parent step. The
 page first loads the repository's refs and normalizes the revision to one
 commit hash; a name that matches both a branch and a tag is shown as an
-ambiguity with links to the qualified refs instead of silently choosing one,
+ambiguity with links to the full refnames instead of silently choosing one,
 and an unshadowed abbreviated hash is resolved against the history by the
-server. The list requests at most the 500 most recent commits and marks the
-summary and panel as capped when it reaches that limit. The same parsing and
+server. The list requests at most the 500 most recent commits and uses
+neutral "up to 500" wording at that display limit. The same parsing and
 resolution live in `src/revisions.ts`, so the future
 `/<organization-name>/<repository-name>/tree/<revision>/<path>` page can share
 them.

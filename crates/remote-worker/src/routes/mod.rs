@@ -38,6 +38,11 @@ pub(crate) use auth::reclaim_expired;
 /// (ADR-0044) and the account state behind `/api/auth` share one database.
 pub(crate) const DB_BINDING: &str = "DB";
 
+/// Largest number of commits one closure walk may visit, bounding D1 work and
+/// worker memory per request. Shared by the sync closure and the public
+/// history reachability reads.
+pub(crate) const MAX_CLOSURE_COMMITS: usize = 100_000;
+
 /// The methods the API surface serves, kept next to the registrations
 /// below. A preflight may only request one of these; the browser matches
 /// the actual request against the route map, which reports 404/405 per

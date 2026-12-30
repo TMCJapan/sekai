@@ -20,7 +20,7 @@ use worker::{
     D1Database, D1Type, Request, Response, Result, RouteContext, console_error, console_log,
 };
 
-use super::DB_BINDING;
+use super::{DB_BINDING, MAX_CLOSURE_COMMITS};
 use crate::error::ApiError;
 use crate::origin::AllowedOrigin;
 
@@ -28,6 +28,12 @@ use crate::origin::AllowedOrigin;
 /// page. The cap keeps one history response well below D1's row limits.
 const DEFAULT_COMMIT_LIMIT: i32 = 100;
 const MAX_COMMIT_LIMIT: i32 = 500;
+/// Largest accepted `~<n>` ancestor step. Matches [`MAX_CLOSURE_COMMITS`] so
+/// a single history read cannot walk an unbounded first-parent chain.
+const MAX_ANCESTOR_STEPS: u32 = 100_000;
+/// Longest ambiguous commit-prefix candidate list returned in one error. The
+/// query fetches one extra row to detect truncation.
+const MAX_AMBIGUOUS_COMMIT_CANDIDATES: usize = 16;
 
 const SELECT_REPOSITORY: &str = "\
 SELECT r.id, r.history_id
@@ -46,20 +52,44 @@ SELECT lower(hex(commit_hash)) AS commit_hex
 FROM commits
 WHERE history_id = ?1 AND commit_hash = ?2";
 
+/// Reachable commits whose hex spelling starts with a prefix, in one query.
 /// Hex prefixes are matched as a byte range so the `(history_id,
 /// commit_hash)` primary key serves the lookup instead of scanning every
-/// commit through `lower(hex(commit_hash)) LIKE ?`.
-const SELECT_COMMITS_BY_PREFIX: &str = "\
-SELECT lower(hex(commit_hash)) AS commit_hex
-FROM commits
-WHERE history_id = ?1 AND commit_hash >= ?2 AND commit_hash < ?3
-ORDER BY commit_hash";
+/// commit through `lower(hex(commit_hash)) LIKE ?`. `?5` caps the returned
+/// candidates and `?6` bounds the reachability closure like the sync path.
+const SELECT_REACHABLE_BY_PREFIX: &str = "\
+WITH RECURSIVE reachable(commit_hash) AS (
+    SELECT commit_hash FROM refs WHERE repository_id = ?1
+    UNION
+    SELECT p.parent_hash
+    FROM reachable r
+    CROSS JOIN commit_parents p
+    WHERE p.history_id = ?2 AND p.commit_hash = r.commit_hash
+    LIMIT ?6
+)
+SELECT lower(hex(c.commit_hash)) AS commit_hex
+FROM commits c
+JOIN reachable r ON r.commit_hash = c.commit_hash
+WHERE c.history_id = ?2 AND c.commit_hash >= ?3 AND c.commit_hash < ?4
+ORDER BY c.commit_hash
+LIMIT ?5";
 
-const SELECT_COMMITS_BY_PREFIX_FROM: &str = "\
-SELECT lower(hex(commit_hash)) AS commit_hex
-FROM commits
-WHERE history_id = ?1 AND commit_hash >= ?2
-ORDER BY commit_hash";
+const SELECT_REACHABLE_BY_PREFIX_FROM: &str = "\
+WITH RECURSIVE reachable(commit_hash) AS (
+    SELECT commit_hash FROM refs WHERE repository_id = ?1
+    UNION
+    SELECT p.parent_hash
+    FROM reachable r
+    CROSS JOIN commit_parents p
+    WHERE p.history_id = ?2 AND p.commit_hash = r.commit_hash
+    LIMIT ?5
+)
+SELECT lower(hex(c.commit_hash)) AS commit_hex
+FROM commits c
+JOIN reachable r ON r.commit_hash = c.commit_hash
+WHERE c.history_id = ?2 AND c.commit_hash >= ?3
+ORDER BY c.commit_hash
+LIMIT ?4";
 
 const SELECT_REF_TARGET: &str = "\
 SELECT lower(hex(commit_hash)) AS commit_hex
@@ -70,7 +100,9 @@ LIMIT 1";
 /// Whether `?3` is reachable by following parents from any of the
 /// repository's own refs. The `CROSS JOIN` pins `reachable` as the outer loop
 /// so each step seeks parents through the primary key, and `LIMIT 1` lets
-/// SQLite stop the recursive walk as soon as the target is found.
+/// SQLite stop the recursive walk as soon as the target is found. The inner
+/// `LIMIT ?4` bounds the walk to the same commit cap as the sync closure; a
+/// target past the cap is treated as unreachable (fail closed).
 const SELECT_REACHABLE: &str = "\
 WITH RECURSIVE reachable(commit_hash) AS (
     SELECT commit_hash FROM refs WHERE repository_id = ?1
@@ -79,6 +111,7 @@ WITH RECURSIVE reachable(commit_hash) AS (
     FROM reachable r
     CROSS JOIN commit_parents p
     WHERE p.history_id = ?2 AND p.commit_hash = r.commit_hash
+    LIMIT ?4
 )
 SELECT lower(hex(commit_hash)) AS commit_hex
 FROM reachable
@@ -181,8 +214,10 @@ enum ResolveFailure {
     AmbiguousCommit {
         prefix: String,
         candidates: Vec<String>,
+        truncated: bool,
     },
     UnknownAncestor,
+    AncestorTooFar,
     UnsupportedRevision,
     Storage(ApiError),
 }
@@ -215,11 +250,16 @@ impl ResolveFailure {
                 ),
             }
             .respond(404),
-            Self::AmbiguousCommit { prefix, candidates } => ApiError {
+            Self::AmbiguousCommit {
+                prefix,
+                candidates,
+                truncated,
+            } => ApiError {
                 code: "ambiguous_commit",
                 message: format!(
-                    "revision {raw:?} is ambiguous: commit prefix {prefix} matches {}",
-                    candidates.join(", ")
+                    "revision {raw:?} is ambiguous: commit prefix {prefix} matches {}{}",
+                    candidates.join(", "),
+                    if truncated { ", …" } else { "" }
                 ),
             }
             .respond(409),
@@ -228,6 +268,10 @@ impl ResolveFailure {
                 message: format!("revision {raw:?} walks past a root commit"),
             }
             .respond(404),
+            Self::AncestorTooFar => invalid_revision(format!(
+                "revision {raw:?} exceeds the {MAX_ANCESTOR_STEPS}-step ancestor limit"
+            ))
+            .respond(422),
             Self::UnsupportedRevision => invalid_revision(format!(
                 "revision {raw:?} cannot be resolved on a hosted repository"
             ))
@@ -254,10 +298,11 @@ trait HistoryStore {
         commit: CommitId,
     ) -> std::result::Result<bool, ApiError>;
 
-    async fn commits_with_prefix(
+    async fn reachable_commits_with_prefix(
         &self,
-        history_id: &Uuid,
+        repository: &RepositoryRow,
         prefix: &str,
+        limit: usize,
     ) -> std::result::Result<Vec<CommitId>, ApiError>;
 
     async fn ancestor(
@@ -328,21 +373,27 @@ impl HistoryStore for D1HistoryStore<'_> {
         Ok(row.is_some())
     }
 
-    async fn commits_with_prefix(
+    async fn reachable_commits_with_prefix(
         &self,
-        history_id: &Uuid,
+        repository: &RepositoryRow,
         prefix: &str,
+        limit: usize,
     ) -> std::result::Result<Vec<CommitId>, ApiError> {
         let Some((low, high)) = prefix_range(prefix) else {
             return Err(storage_error(format!("invalid commit prefix {prefix:?}")));
         };
+        let limit = i32::try_from(limit).map_err(storage_error)?;
+        let closure_limit = i32::try_from(MAX_CLOSURE_COMMITS).map_err(storage_error)?;
         let rows: Vec<CommitHashRow> = if let Some(high) = high {
             self.db
-                .prepare(SELECT_COMMITS_BY_PREFIX)
+                .prepare(SELECT_REACHABLE_BY_PREFIX)
                 .bind_refs(&[
-                    D1Type::Blob(history_id.as_bytes()),
+                    D1Type::Blob(repository.id.as_bytes()),
+                    D1Type::Blob(repository.history_id.as_bytes()),
                     D1Type::Blob(&low),
                     D1Type::Blob(&high),
+                    D1Type::Integer(limit),
+                    D1Type::Integer(closure_limit),
                 ])
                 .map_err(storage_error)?
                 .all()
@@ -352,8 +403,14 @@ impl HistoryStore for D1HistoryStore<'_> {
                 .map_err(storage_error)?
         } else {
             self.db
-                .prepare(SELECT_COMMITS_BY_PREFIX_FROM)
-                .bind_refs(&[D1Type::Blob(history_id.as_bytes()), D1Type::Blob(&low)])
+                .prepare(SELECT_REACHABLE_BY_PREFIX_FROM)
+                .bind_refs(&[
+                    D1Type::Blob(repository.id.as_bytes()),
+                    D1Type::Blob(repository.history_id.as_bytes()),
+                    D1Type::Blob(&low),
+                    D1Type::Integer(limit),
+                    D1Type::Integer(closure_limit),
+                ])
                 .map_err(storage_error)?
                 .all()
                 .await
@@ -374,6 +431,9 @@ impl HistoryStore for D1HistoryStore<'_> {
     ) -> std::result::Result<Option<CommitId>, ApiError> {
         if steps == 0 {
             return Ok(Some(commit));
+        }
+        if steps > MAX_ANCESTOR_STEPS {
+            return Ok(None);
         }
         let Ok(steps) = i32::try_from(steps) else {
             return Ok(None);
@@ -412,6 +472,7 @@ impl HistoryStore for D1HistoryStore<'_> {
         if tip.is_some() {
             return Ok(true);
         }
+        let closure_limit = i32::try_from(MAX_CLOSURE_COMMITS).map_err(storage_error)?;
         let reachable: Option<CommitHashRow> = self
             .db
             .prepare(SELECT_REACHABLE)
@@ -419,6 +480,7 @@ impl HistoryStore for D1HistoryStore<'_> {
                 D1Type::Blob(repository.id.as_bytes()),
                 D1Type::Blob(repository.history_id.as_bytes()),
                 D1Type::Blob(&commit.0),
+                D1Type::Integer(closure_limit),
             ])
             .map_err(storage_error)?
             .first(None)
@@ -568,6 +630,10 @@ async fn resolve_revision<S: HistoryStore>(
     repository: &RepositoryRow,
     revision: &Revision,
 ) -> std::result::Result<CommitId, ResolveFailure> {
+    let steps = revision.ancestor();
+    if steps > MAX_ANCESTOR_STEPS {
+        return Err(ResolveFailure::AncestorTooFar);
+    }
     let mut commit = match revision.base() {
         RevisionBase::Commit(id) => {
             let stored = store
@@ -593,7 +659,6 @@ async fn resolve_revision<S: HistoryStore>(
         RevisionBase::Head => return Err(ResolveFailure::UnsupportedRevision),
     };
 
-    let steps = revision.ancestor();
     if steps > 0 {
         commit = store
             .ancestor(&repository.history_id, commit, steps)
@@ -620,26 +685,19 @@ async fn resolve_short_commit<S: HistoryStore>(
         }
     }
     let prefix = prefix.to_ascii_lowercase();
-    let candidates = store
-        .commits_with_prefix(&repository.history_id, &prefix)
+    let mut candidates = store
+        .reachable_commits_with_prefix(repository, &prefix, MAX_AMBIGUOUS_COMMIT_CANDIDATES + 1)
         .await
         .map_err(ResolveFailure::Storage)?;
-    let mut reachable = Vec::new();
-    for candidate in candidates {
-        if store
-            .is_reachable(repository, candidate)
-            .await
-            .map_err(ResolveFailure::Storage)?
-        {
-            reachable.push(candidate);
-        }
-    }
-    match reachable.as_slice() {
+    let truncated = candidates.len() > MAX_AMBIGUOUS_COMMIT_CANDIDATES;
+    candidates.truncate(MAX_AMBIGUOUS_COMMIT_CANDIDATES);
+    match candidates.as_slice() {
         [] => Err(ResolveFailure::UnknownCommitPrefix(prefix)),
         [commit] => Ok(*commit),
         commits => Err(ResolveFailure::AmbiguousCommit {
             prefix,
             candidates: commits.iter().map(|commit| commit.hex_string()).collect(),
+            truncated,
         }),
     }
 }
@@ -937,23 +995,32 @@ mod tests {
                 .is_some())
         }
 
-        async fn commits_with_prefix(
+        async fn reachable_commits_with_prefix(
             &self,
-            history_id: &Uuid,
+            repository: &RepositoryRow,
             prefix: &str,
+            limit: usize,
         ) -> std::result::Result<Vec<CommitId>, ApiError> {
             let (low, high) = prefix_range(prefix).unwrap();
+            let limit = i64::try_from(limit).unwrap();
+            let closure_limit = i64::try_from(MAX_CLOSURE_COMMITS).unwrap();
             let rows = match high {
-                Some(high) => sqlx::query(SELECT_COMMITS_BY_PREFIX)
-                    .bind(history_id.as_bytes().to_vec())
+                Some(high) => sqlx::query(SELECT_REACHABLE_BY_PREFIX)
+                    .bind(repository.id.as_bytes().to_vec())
+                    .bind(repository.history_id.as_bytes().to_vec())
                     .bind(low.to_vec())
                     .bind(high.to_vec())
+                    .bind(limit)
+                    .bind(closure_limit)
                     .fetch_all(self.pool)
                     .await
                     .unwrap(),
-                None => sqlx::query(SELECT_COMMITS_BY_PREFIX_FROM)
-                    .bind(history_id.as_bytes().to_vec())
+                None => sqlx::query(SELECT_REACHABLE_BY_PREFIX_FROM)
+                    .bind(repository.id.as_bytes().to_vec())
+                    .bind(repository.history_id.as_bytes().to_vec())
                     .bind(low.to_vec())
+                    .bind(limit)
+                    .bind(closure_limit)
                     .fetch_all(self.pool)
                     .await
                     .unwrap(),
@@ -975,6 +1042,9 @@ mod tests {
         ) -> std::result::Result<Option<CommitId>, ApiError> {
             if steps == 0 {
                 return Ok(Some(commit));
+            }
+            if steps > MAX_ANCESTOR_STEPS {
+                return Ok(None);
             }
             let row = sqlx::query(SELECT_ANCESTOR)
                 .bind(commit.0.to_vec())
@@ -1003,10 +1073,12 @@ mod tests {
             if tip.is_some() {
                 return Ok(true);
             }
+            let closure_limit = i64::try_from(MAX_CLOSURE_COMMITS).unwrap();
             Ok(sqlx::query(SELECT_REACHABLE)
                 .bind(repository.id.as_bytes().to_vec())
                 .bind(repository.history_id.as_bytes().to_vec())
                 .bind(commit.0.to_vec())
+                .bind(closure_limit)
                 .fetch_optional(self.pool)
                 .await
                 .unwrap()
@@ -1398,6 +1470,11 @@ mod tests {
             resolve_revision(&store, &repository, &revision("main~3")).await,
             Err(ResolveFailure::UnknownAncestor)
         ));
+        let too_far = format!("main~{}", MAX_ANCESTOR_STEPS + 1);
+        assert!(matches!(
+            resolve_revision(&store, &repository, &revision(&too_far)).await,
+            Err(ResolveFailure::AncestorTooFar)
+        ));
         assert!(matches!(
             resolve_revision(&store, &repository, &revision("missing")).await,
             Err(ResolveFailure::UnknownRef(_))
@@ -1559,8 +1636,13 @@ mod tests {
             .await
             .unwrap_err()
         {
-            ResolveFailure::AmbiguousCommit { prefix, candidates } => {
+            ResolveFailure::AmbiguousCommit {
+                prefix,
+                candidates,
+                truncated,
+            } => {
                 assert_eq!(prefix, "1234");
+                assert!(!truncated);
                 let mut expected = vec![hex_commit(&first), hex_commit(&third)];
                 expected.sort();
                 let mut candidates = candidates;
@@ -1574,27 +1656,73 @@ mod tests {
     #[tokio::test]
     async fn prefix_lookups_use_the_commit_range_index() {
         let pool = test_support::pool().await;
-        let (_, history, _) = seed_network(&pool, "my-project").await;
+        let (_, history, repository_id) = seed_network(&pool, "my-project").await;
         seed_commit(&pool, &history, &hash(0xaa), 1).await;
         seed_commit(&pool, &history, &hash(0xab), 2).await;
         seed_commit(&pool, &history, &hash(0xba), 3).await;
+        seed_commit(&pool, &history, &hash(0xff), 4).await;
+        seed_ref(
+            &pool,
+            &repository_id,
+            &history,
+            "refs/heads/aa",
+            &hash(0xaa),
+        )
+        .await;
+        seed_ref(
+            &pool,
+            &repository_id,
+            &history,
+            "refs/heads/ab",
+            &hash(0xab),
+        )
+        .await;
+        seed_ref(
+            &pool,
+            &repository_id,
+            &history,
+            "refs/heads/ba",
+            &hash(0xba),
+        )
+        .await;
 
         let store = SqlStore { pool: &pool };
-        let matches = store.commits_with_prefix(&history, "aaaa").await.unwrap();
+        let repository = store
+            .repository("org-my-project", "my-project")
+            .await
+            .unwrap()
+            .unwrap();
+        let matches = store
+            .reachable_commits_with_prefix(&repository, "aaaa", 10)
+            .await
+            .unwrap();
         assert_eq!(matches, vec![CommitId([0xaa; 32])]);
-        let matches = store.commits_with_prefix(&history, "aba").await.unwrap();
+        let matches = store
+            .reachable_commits_with_prefix(&repository, "aba", 10)
+            .await
+            .unwrap();
         assert_eq!(matches, vec![CommitId([0xab; 32])]);
-        let matches = store.commits_with_prefix(&history, "a").await.unwrap();
+        let matches = store
+            .reachable_commits_with_prefix(&repository, "a", 10)
+            .await
+            .unwrap();
         assert_eq!(matches.len(), 2);
+        // Only reachable commits are candidates, even in a shared history.
+        let unreachable = store
+            .reachable_commits_with_prefix(&repository, "ffff", 10)
+            .await
+            .unwrap();
+        assert!(matches!(unreachable.as_slice(), []));
 
-        let rows = sqlx::query(
-            "EXPLAIN QUERY PLAN
-             SELECT lower(hex(commit_hash)) FROM commits
-             WHERE history_id = ? AND commit_hash >= ? AND commit_hash < ?",
-        )
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {SELECT_REACHABLE_BY_PREFIX}"
+        )))
+        .bind(repository_id.as_bytes().to_vec())
         .bind(history.as_bytes().to_vec())
         .bind(hash(0xaa))
         .bind(hash(0xab))
+        .bind(10_i64)
+        .bind(i64::try_from(MAX_CLOSURE_COMMITS).unwrap())
         .fetch_all(&pool)
         .await
         .unwrap();
@@ -1603,10 +1731,54 @@ mod tests {
             .map(|row| row.get::<String, _>("detail"))
             .collect();
         assert!(
-            plan.iter().any(|step| step.contains("USING")
+            plan.iter().any(|step| step.contains("SEARCH c USING")
                 && (step.contains("INDEX") || step.contains("COVERING INDEX"))),
             "prefix lookup must use the commit index, got {plan:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn ambiguous_prefix_candidates_are_capped() {
+        let pool = test_support::pool().await;
+        let (_, history, repository_id) = seed_network(&pool, "my-project").await;
+        let total = u8::try_from(MAX_AMBIGUOUS_COMMIT_CANDIDATES + 4).unwrap();
+        for tail in 1..=total {
+            seed_commit(&pool, &history, &prefixed_hash(tail), i64::from(tail)).await;
+        }
+        for tail in 2..=total {
+            let child = prefixed_hash(tail);
+            let parent = prefixed_hash(tail - 1);
+            seed_parent(&pool, &history, &child, &parent).await;
+        }
+        seed_ref(
+            &pool,
+            &repository_id,
+            &history,
+            "refs/heads/main",
+            &prefixed_hash(total),
+        )
+        .await;
+
+        let store = SqlStore { pool: &pool };
+        let repository = store
+            .repository("org-my-project", "my-project")
+            .await
+            .unwrap()
+            .unwrap();
+        match resolve_revision(&store, &repository, &revision("1234"))
+            .await
+            .unwrap_err()
+        {
+            ResolveFailure::AmbiguousCommit {
+                candidates,
+                truncated,
+                ..
+            } => {
+                assert!(truncated);
+                assert_eq!(candidates.len(), MAX_AMBIGUOUS_COMMIT_CANDIDATES);
+            }
+            other => panic!("expected ambiguous commit, got {other:?}"),
+        }
     }
 
     fn prefixed_hash(tail: u8) -> Vec<u8> {
