@@ -590,6 +590,57 @@ export const copy: Dictionary = {
       "まだデータがありません。コミットを push するとディメンションごとの容量が表示されます。",
     dimensionName: (dimension) => DIMENSION_NAMES[dimension] ?? dimension,
   },
+  repositoryCommits: {
+    meta: (organization, name, revision) => ({
+      title: `${organization}/${name} の ${revision} までのコミット — sekai`,
+      description: `${organization}/${name} の ${revision} までのコミット履歴。`,
+    }),
+    eyebrow: "commits",
+    loading: "コミットを読み込み中…",
+    notFoundLabel: "404 / commits",
+    notFoundTitle: "リビジョンが見つかりません",
+    notFoundBody: (organization, name, revision) =>
+      `「${organization}/${name}」に「${revision}」というリビジョンは存在しません。`,
+    repositoryNotFoundTitle: "リポジトリが見つかりません",
+    repositoryNotFoundBody: (organization, name) =>
+      `「${organization}/${name}」というリポジトリは、このホストに存在しません。`,
+    backHome: "ホームに戻る",
+    invalidLabel: "commits",
+    invalidTitle: "リビジョンが不正です",
+    invalidBody: (revision) =>
+      `「${revision}」はコミットハッシュ、ブランチ名、タグ名のいずれでもありません。`,
+    ambiguousLabel: "409 / 曖昧なリビジョン",
+    ambiguousTitle: "名前が曖昧です",
+    ambiguousBody: (revision) =>
+      `「${revision}」は複数の ref に一致します。開きたい ref を選んでください。`,
+    ambiguousCommitBody: (organization, name, revision) =>
+      `省略コミット ID「${revision}」は「${organization}/${name}」の複数のコミットに一致します。より長いプレフィックスを指定してください。`,
+    ambiguousHint: "明示的な ref を開く:",
+    errorLabel: "commits",
+    errorTitle: "コミット履歴を読み込めませんでした",
+    errorBody:
+      "コミット履歴を取得できませんでした。時間をおいて、もう一度お試しください。",
+    retry: "再読み込み",
+    breadcrumb: "パンくずリスト",
+    heading: "コミット履歴",
+    summary: (count, capped) =>
+      capped
+        ? `最新 ${count.toLocaleString("en-US")} コミットまで表示`
+        : `${count.toLocaleString("en-US")} コミット`,
+    listCountCapped: (count) => `最大 ${count.toLocaleString("en-US")}`,
+    cappedNotice: (limit) =>
+      `履歴が ${limit.toLocaleString("en-US")} コミットを超える場合は、最新 ${limit.toLocaleString("en-US")} コミットまでを表示します。`,
+    listTitle: "コミット",
+    target: "対象",
+    kinds: {
+      commit: "コミット",
+      branch: "ブランチ",
+      tag: "タグ",
+      ref: "ref",
+    },
+    empty: "このリビジョンにはコミットがありません。",
+    viewRepository: "リポジトリを開く",
+  },
   repositoryStargazers: {
     meta: (organization, name) => ({
       title: `${organization}/${name} のスター — sekai`,

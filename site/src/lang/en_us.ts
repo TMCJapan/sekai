@@ -601,6 +601,57 @@ export const copy: Dictionary = {
       "Nothing is stored yet. Push a commit to see each dimension's capacity.",
     dimensionName: (dimension) => DIMENSION_NAMES[dimension] ?? dimension,
   },
+  repositoryCommits: {
+    meta: (organization, name, revision) => ({
+      title: `Commits for ${organization}/${name} at ${revision} — sekai`,
+      description: `Commit history up to ${revision} in ${organization}/${name} on sekai.`,
+    }),
+    eyebrow: "commits",
+    loading: "Loading commits…",
+    notFoundLabel: "404 / commits",
+    notFoundTitle: "Revision not found",
+    notFoundBody: (organization, name, revision) =>
+      `No revision named "${revision}" exists in "${organization}/${name}" on this host.`,
+    repositoryNotFoundTitle: "Repository not found",
+    repositoryNotFoundBody: (organization, name) =>
+      `No repository named "${organization}/${name}" exists on this host.`,
+    backHome: "Back to home",
+    invalidLabel: "commits",
+    invalidTitle: "Invalid revision",
+    invalidBody: (revision) =>
+      `"${revision}" is not a commit hash, branch name, or tag name.`,
+    ambiguousLabel: "409 / ambiguous revision",
+    ambiguousTitle: "This name is ambiguous",
+    ambiguousBody: (revision) =>
+      `"${revision}" matches more than one ref. Choose the ref you meant.`,
+    ambiguousCommitBody: (organization, name, revision) =>
+      `The abbreviated commit ID "${revision}" matches more than one commit in "${organization}/${name}". Enter a longer prefix.`,
+    ambiguousHint: "Open one explicitly:",
+    errorLabel: "commits",
+    errorTitle: "Could not load the commit history",
+    errorBody:
+      "The server did not return the commit history. Please try again later.",
+    retry: "Try again",
+    breadcrumb: "Breadcrumb",
+    heading: "Commit history",
+    summary: (count, capped) =>
+      capped
+        ? `Showing up to ${count.toLocaleString("en-US")} commits`
+        : `${count.toLocaleString("en-US")} ${count === 1 ? "commit" : "commits"}`,
+    listCountCapped: (count) => `up to ${count.toLocaleString("en-US")}`,
+    cappedNotice: (limit) =>
+      `If this history has more than ${limit.toLocaleString("en-US")} commits, only the latest ${limit.toLocaleString("en-US")} are shown.`,
+    listTitle: "Commits",
+    target: "target",
+    kinds: {
+      commit: "commit",
+      branch: "branch",
+      tag: "tag",
+      ref: "ref",
+    },
+    empty: "This revision has no commits.",
+    viewRepository: "Open repository",
+  },
   repositoryStargazers: {
     meta: (organization, name) => ({
       title: `Stargazers of ${organization}/${name} — sekai`,

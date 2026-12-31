@@ -4,7 +4,8 @@
 //! repository of a fork network: a fork copies refs, not commit rows, while
 //! unrelated networks stay isolated so a cross-repository hash collision can
 //! never conflate them. These tests exercise the deployed migrations against
-//! native SQLite (D1's engine) ahead of the sync handlers (ADR-0041).
+//! native SQLite (D1's engine) ahead of the write/sync handlers (ADR-0041);
+//! the read handlers live in `history.rs`.
 
 use sqlx::Row;
 use sqlx::sqlite::SqlitePool;

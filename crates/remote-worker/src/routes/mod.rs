@@ -3,13 +3,14 @@
 //! One module per resource: a handler lives next to its wire types, and
 //! new endpoints register here. `auth` serves the static site's account
 //! pages, `organizations` owns the namespace and membership, `repos` owns
-//! the repository registry, detail, and stars, `sync` owns the sync
-//! endpoints (`info/refs`, `fetch`, and `push`), and `users` owns the public
-//! profile pages and follows.
+//! the repository registry, detail, and stars, `history` owns refs and
+//! commit-history reads, `sync` owns the sync endpoints (`info/refs`, `fetch`,
+//! and `push`), and `users` owns the public profile pages and follows.
 
 mod auth;
 mod dimension_sizes;
 mod health;
+mod history;
 mod organizations;
 mod repos;
 mod sync;
@@ -36,6 +37,11 @@ pub(crate) use auth::reclaim_expired;
 /// The D1 binding declared in `wrangler.toml`: the repository registry
 /// (ADR-0044) and the account state behind `/api/auth` share one database.
 pub(crate) const DB_BINDING: &str = "DB";
+
+/// Largest number of commits one closure walk may visit, bounding D1 work and
+/// worker memory per request. Shared by the sync closure and the public
+/// history reachability reads.
+pub(crate) const MAX_CLOSURE_COMMITS: usize = 100_000;
 
 /// The methods the API surface serves, kept next to the registrations
 /// below. A preflight may only request one of these; the browser matches
@@ -115,6 +121,8 @@ pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
         .get_async("/v1/repos", repos::list)
         .post_async("/v1/repos", repos::create)
         .get_async("/v1/repos/:organization/:name", repos::detail)
+        .get_async("/v1/repos/:organization/:name/refs", history::refs)
+        .get_async("/v1/repos/:organization/:name/commits", history::commits)
         .get_async("/v1/repos/:organization/:name/info/refs", sync::info_refs)
         .post_async("/v1/repos/:organization/:name/fetch", sync::fetch)
         .post_async("/v1/repos/:organization/:name/push", sync::push)

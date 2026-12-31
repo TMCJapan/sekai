@@ -427,6 +427,56 @@ export interface Dictionary {
     noStorage: string;
     dimensionName: (dimension: string) => string;
   };
+  repositoryCommits: {
+    meta: (
+      organization: string,
+      name: string,
+      revision: string,
+    ) => { title: string; description: string };
+    eyebrow: string;
+    loading: string;
+    notFoundLabel: string;
+    notFoundTitle: string;
+    notFoundBody: (
+      organization: string,
+      name: string,
+      revision: string,
+    ) => string;
+    repositoryNotFoundTitle: string;
+    repositoryNotFoundBody: (organization: string, name: string) => string;
+    backHome: string;
+    invalidLabel: string;
+    invalidTitle: string;
+    invalidBody: (revision: string) => string;
+    ambiguousLabel: string;
+    ambiguousTitle: string;
+    ambiguousBody: (revision: string) => string;
+    ambiguousCommitBody: (
+      organization: string,
+      name: string,
+      revision: string,
+    ) => string;
+    ambiguousHint: string;
+    errorLabel: string;
+    errorTitle: string;
+    errorBody: string;
+    retry: string;
+    breadcrumb: string;
+    heading: string;
+    summary: (count: number, capped: boolean) => string;
+    listCountCapped: (count: number) => string;
+    cappedNotice: (limit: number) => string;
+    listTitle: string;
+    target: string;
+    kinds: {
+      commit: string;
+      branch: string;
+      tag: string;
+      ref: string;
+    };
+    empty: string;
+    viewRepository: string;
+  };
   repositoryStargazers: {
     meta: (
       organization: string,

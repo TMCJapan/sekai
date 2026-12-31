@@ -31,9 +31,9 @@ use worker::{
     wasm_bindgen::JsValue,
 };
 
-use super::DB_BINDING;
 use super::auth;
 use super::dimension_sizes::{dim_region_hashes, region_blob_hashes};
+use super::{DB_BINDING, MAX_CLOSURE_COMMITS};
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
 
@@ -44,10 +44,6 @@ const ACTIVE_FULL_REF: &str = "refs/heads/main";
 
 /// Largest accepted fetch request body.
 const MAX_FETCH_BODY_BYTES: usize = 256 * 1024;
-/// Largest number of commits one closure walk may visit, bounding D1 work and
-/// worker memory per request. Chunked hash reads are issued as D1 batches so
-/// reaching this cap does not take thousands of sequential round trips.
-const MAX_CLOSURE_COMMITS: usize = 100_000;
 /// Bound on bound parameters per D1 statement (D1 limits bound parameters).
 const QUERY_BATCH: usize = 64;
 /// Bound on statements per D1 batch call: chunked hash reads collapse into a
