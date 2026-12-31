@@ -8,6 +8,14 @@ on:
       - "crates/remote-client/**"
       - "crates/remote-client-browser/**"
       - "crates/remote-client-wire/**"
+      - "crates/remote-client/**"
+      - "crates/util/**"
+      - "crates/anvil/**"
+      - "crates/storage/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/actions/setup-rust/**"
       - ".github/workflows/site.yaml"
   pull_request:
     branches: [ main ]
