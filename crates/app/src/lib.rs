@@ -71,6 +71,7 @@ pub use refs::{ListedBranch, RenamedBranch};
 pub use restore::RestoreOptions;
 pub use sekai_remote_client::{
     RemoteClient, RemoteError, RemoteObject, RemotePushCommand, RemoteRef, RepoRecord, RepoSummary,
+    RepositoryCommit, RepositoryRef,
 };
 pub use sekai_storage::{
     CommitStats, DimNode, RegionNode, RootNode, SekaiStore, SekaiStoreOpener, StorageError,

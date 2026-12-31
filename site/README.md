@@ -20,6 +20,11 @@ single-page app with [Vue Router](https://router.vuejs.org) and compiled by
 
 - [Bun](https://bun.com) 1.4+ is used for development and the lockfile. The Vize
   plugin itself declares Node.js 22 or newer.
+- The Rust toolchain pinned in `rust-toolchain.toml` with the
+  `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130
+  (`cargo install --locked wasm-bindgen-cli --version 0.2.130`) for the
+  `@sekai/remote-client-browser` package. `bun run dev` and `bun run build`
+  run `../crates/remote-client-browser/build-wasm.sh` first.
 
 ## Development
 
@@ -75,7 +80,10 @@ server. The list requests at most the 500 most recent commits and uses
 neutral "up to 500" wording at that display limit. The same parsing and
 resolution live in `src/revisions.ts`, so the future
 `/<organization-name>/<repository-name>/tree/<revision>/<path>` page can share
-them.
+them. The refs and history reads go through the
+`@sekai/remote-client-browser` JavaScript package, a wasm build of
+`crates/remote-client-browser` implementing the shared `RemoteClient` trait
+(ADR-0060).
 
 `/<organization-name>` is public and needs no session. It loads the
 organization's repository list from `GET /v1/repos?organization=<name>`,
@@ -233,7 +241,8 @@ run with `bunx -b`.
 - `src/repos.ts` — repository listing, detail resolution, creation, star
   toggles and stargazer listing, byte-size formatting, and client-side
   address validation
-- `src/commits.ts` — ref and commit-history reads
+- `src/commits.ts` — ref and commit-history reads through the
+  `@sekai/remote-client-browser` wasm package (`../crates/remote-client-browser/js`)
 - `src/revisions.ts` — shared revision parsing and normalization to a commit
   hash for the commits and tree pages
 - `src/users.ts` — public account profile reads, follow toggle, following/follower listings, and followed organizations
