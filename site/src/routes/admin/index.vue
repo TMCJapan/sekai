@@ -81,7 +81,10 @@ async function loadMore(): Promise<void> {
   loadingMore.value = true;
   loadMoreFailed.value = false;
   try {
-    const page = await listAdminUsers(users.value.length, ADMIN_USERS_PAGE_SIZE);
+    const page = await listAdminUsers(
+      users.value.length,
+      ADMIN_USERS_PAGE_SIZE,
+    );
     if (current !== generation) {
       return;
     }
