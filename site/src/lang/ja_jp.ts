@@ -278,7 +278,6 @@ export const copy: Dictionary = {
     errorBody:
       "アカウント一覧を取得できませんでした。時間をおいて、もう一度お試しください。",
     retry: "再読み込み",
-    backHome: "ホームに戻る",
     backToAccount: "アカウントに戻る",
     accountsTitle: "アカウント",
     count: (count) => `${count.toLocaleString("en-US")} アカウント`,
@@ -286,6 +285,10 @@ export const copy: Dictionary = {
     memberSince: (date) => `${date} から利用`,
     rolesLabel: "ロール",
     noRoles: "ロールなし",
+    loadMore: "さらに読み込む",
+    loadingMore: "読み込み中…",
+    loadMoreError:
+      "追加のアカウントを読み込めませんでした。もう一度お試しください。",
   },
   newRepo: {
     meta: {

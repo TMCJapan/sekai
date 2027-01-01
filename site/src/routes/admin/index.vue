@@ -3,33 +3,31 @@ import { computed, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { ApiError } from "../../api";
 import type { AdminUser } from "../../api-types";
-import { listAdminUsers } from "../../admin";
+import { ADMIN_USERS_PAGE_SIZE, listAdminUsers } from "../../admin";
 import { useAuth } from "../../auth";
+import { formatDate } from "../../date";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
 
 type PageState = "loading" | "ready" | "forbidden" | "error";
 
 const { t, locale } = useI18n();
-const { user, ready } = useAuth();
+const { user, ready, refresh } = useAuth();
 const router = useRouter();
 
 const users = ref<AdminUser[]>([]);
+const total = ref(0);
 const state = ref<PageState>("loading");
+const loadingMore = ref(false);
+const loadMoreFailed = ref(false);
 
 let generation = 0;
 let redirecting = false;
 
-const dateFormat = computed(
-  () =>
-    new Intl.DateTimeFormat(locale.value === "ja" ? "ja-JP" : "en-US", {
-      dateStyle: "medium",
-    }),
+const hasMore = computed(() => users.value.length < total.value);
+const loadedCount = computed(() =>
+  hasMore.value ? `${users.value.length} / ${total.value}` : `${total.value}`,
 );
-
-function formatDate(value: string): string {
-  return dateFormat.value.format(new Date(value));
-}
 
 function redirectToLogin(): void {
   if (redirecting) {
@@ -39,22 +37,62 @@ function redirectToLogin(): void {
   void router.replace({ name: "login" });
 }
 
+async function handleError(error: unknown): Promise<void> {
+  if (error instanceof ApiError && error.status === 401) {
+    await refresh();
+    redirectToLogin();
+    return;
+  }
+  if (error instanceof ApiError && error.status === 403) {
+    state.value = "forbidden";
+    return;
+  }
+  state.value = "error";
+}
+
 async function load(): Promise<void> {
   const current = ++generation;
   users.value = [];
+  total.value = 0;
+  loadingMore.value = false;
+  loadMoreFailed.value = false;
   state.value = "loading";
   try {
-    const loaded = await listAdminUsers();
+    const page = await listAdminUsers(0, ADMIN_USERS_PAGE_SIZE);
     if (current !== generation) {
       return;
     }
-    users.value = loaded;
+    users.value = page.users;
+    total.value = page.total;
     state.value = "ready";
   } catch (error) {
     if (current !== generation) {
       return;
     }
+    await handleError(error);
+  }
+}
+
+async function loadMore(): Promise<void> {
+  if (loadingMore.value || !hasMore.value) {
+    return;
+  }
+  const current = generation;
+  loadingMore.value = true;
+  loadMoreFailed.value = false;
+  try {
+    const page = await listAdminUsers(users.value.length, ADMIN_USERS_PAGE_SIZE);
+    if (current !== generation) {
+      return;
+    }
+    users.value = [...users.value, ...page.users];
+    total.value = page.total;
+  } catch (error) {
+    if (current !== generation) {
+      return;
+    }
     if (error instanceof ApiError && error.status === 401) {
+      await refresh();
       redirectToLogin();
       return;
     }
@@ -62,7 +100,11 @@ async function load(): Promise<void> {
       state.value = "forbidden";
       return;
     }
-    state.value = "error";
+    loadMoreFailed.value = true;
+  } finally {
+    if (current === generation) {
+      loadingMore.value = false;
+    }
   }
 }
 
@@ -119,7 +161,7 @@ watch(
             <h1 class="admin-heading">{{ t.admin.heading }}</h1>
             <p class="admin-lead">{{ t.admin.lead }}</p>
           </div>
-          <span class="admin-count">{{ t.admin.count(users.length) }}</span>
+          <span class="admin-count">{{ t.admin.count(total) }}</span>
         </header>
 
         <section class="admin-panel" aria-labelledby="admin-accounts-title">
@@ -127,7 +169,7 @@ watch(
             <h2 id="admin-accounts-title" class="admin-panel-title">
               {{ t.admin.accountsTitle }}
             </h2>
-            <span class="admin-count">{{ users.length }}</span>
+            <span class="admin-count">{{ loadedCount }}</span>
           </div>
 
           <p v-if="users.length === 0" class="admin-empty">
@@ -163,13 +205,17 @@ watch(
                   </RouterLink>
                 </p>
                 <p class="admin-meta">
-                  {{ t.admin.memberSince(formatDate(account.createdAt)) }}
+                  {{ t.admin.memberSince(formatDate(account.createdAt, locale)) }}
                   <span aria-hidden="true">/</span>
                   <code>{{ account.id }}</code>
                 </p>
               </div>
 
-              <div class="admin-roles" :aria-label="t.admin.rolesLabel">
+              <div
+                class="admin-roles"
+                role="group"
+                :aria-label="t.admin.rolesLabel"
+              >
                 <span
                   v-for="role in account.roles"
                   :key="role"
@@ -186,6 +232,20 @@ watch(
               </div>
             </li>
           </ul>
+
+          <div v-if="hasMore" class="admin-more">
+            <p v-if="loadMoreFailed" class="auth-alert" role="alert">
+              {{ t.admin.loadMoreError }}
+            </p>
+            <button
+              class="btn btn--ghost admin-more-button"
+              type="button"
+              :disabled="loadingMore"
+              @click="loadMore"
+            >
+              {{ loadingMore ? t.admin.loadingMore : t.admin.loadMore }}
+            </button>
+          </div>
         </section>
       </template>
     </div>
@@ -367,6 +427,26 @@ watch(
   color: var(--ink-faint);
   font-size: 0.78rem;
   line-height: 1.8;
+}
+
+.admin-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.9rem 1.35rem;
+  border-block-start: 1px solid var(--line-strong);
+}
+
+.admin-more .auth-alert {
+  width: 100%;
+  margin-block-end: 0;
+}
+
+.admin-more-button {
+  min-height: 36px;
+  padding: 0.4rem 0.9rem;
+  font-size: 0.72rem;
 }
 
 @media (max-width: 640px) {

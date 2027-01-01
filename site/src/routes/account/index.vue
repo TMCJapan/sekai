@@ -3,7 +3,9 @@ import { computed, onMounted, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import type { AuthErrorCode, AuthSessionSummary } from "../../api-types";
 import { ApiError, AUTH_PROVIDERS, authStartUrl } from "../../api";
+import { ADMIN_ROLE } from "../../admin";
 import { useAuth } from "../../auth";
+import { formatDate, formatDateTime } from "../../date";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
 import DiscordMark from "../../components/DiscordMark.vue";
@@ -50,23 +52,8 @@ onMounted(() => {
   }
 });
 
-const dateFormat = computed(
-  () =>
-    new Intl.DateTimeFormat(locale.value === "ja" ? "ja-JP" : "en-US", {
-      dateStyle: "medium",
-    }),
-);
-
-const dateTimeFormat = computed(
-  () =>
-    new Intl.DateTimeFormat(locale.value === "ja" ? "ja-JP" : "en-US", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }),
-);
-
 const primaryIdentity = computed(() => identities.value[0] ?? null);
-const isAdmin = computed(() => roles.value.includes("admin"));
+const isAdmin = computed(() => roles.value.includes(ADMIN_ROLE));
 
 const unlinkedProviders = computed(() =>
   AUTH_PROVIDERS.filter(
@@ -76,14 +63,6 @@ const unlinkedProviders = computed(() =>
 );
 
 const initial = computed(() => initialOf(user.value?.displayName ?? ""));
-
-function formatDate(value: string): string {
-  return dateFormat.value.format(new Date(value));
-}
-
-function formatDateTime(value: string): string {
-  return dateTimeFormat.value.format(new Date(value));
-}
 
 function deviceLabel(session: AuthSessionSummary): string {
   const parts = [session.browser, session.os].filter((part): part is string =>
@@ -224,7 +203,7 @@ async function signOut(): Promise<void> {
             <dl class="auth-meta">
               <div>
                 <dt>{{ t.account.memberSince }}</dt>
-                <dd>{{ formatDate(user.createdAt) }}</dd>
+                <dd>{{ formatDate(user.createdAt, locale) }}</dd>
               </div>
               <div>
                 <dt>{{ t.account.accountId }}</dt>
@@ -283,7 +262,7 @@ async function signOut(): Promise<void> {
                 </span>
                 <span class="identity-date">
                   {{ t.account.identityLinked }}
-                  {{ formatDate(identity.linkedAt) }}
+                  {{ formatDate(identity.linkedAt, locale) }}
                 </span>
               </li>
             </ul>
@@ -338,10 +317,10 @@ async function signOut(): Promise<void> {
                   </p>
                   <p class="session-meta">
                     {{ t.account.sessionCreated }}
-                    {{ formatDateTime(session.createdAt) }}
+                    {{ formatDateTime(session.createdAt, locale) }}
                     <span aria-hidden="true">/</span>
                     {{ t.account.sessionLastSeen }}
-                    {{ formatDateTime(session.lastSeenAt) }}
+                    {{ formatDateTime(session.lastSeenAt, locale) }}
                   </p>
                 </div>
                 <button

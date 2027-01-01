@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from "vue-router";
 import { ApiError } from "../../api";
 import type { UserProfile } from "../../api-types";
 import { useAuth } from "../../auth";
+import { formatDate } from "../../date";
 import { useFollowToggle } from "../../follow-toggle";
 import { useI18n } from "../../i18n";
 import { initialOf } from "../../initials";
@@ -28,19 +29,10 @@ const {
 
 let generation = 0;
 
-const dateFormat = computed(
-  () =>
-    new Intl.DateTimeFormat(locale.value === "ja" ? "ja-JP" : "en-US", {
-      dateStyle: "medium",
-    }),
-);
-
 const initial = computed(() => initialOf(profile.value?.displayName ?? ""));
 
 const joined = computed(() =>
-  profile.value
-    ? dateFormat.value.format(new Date(profile.value.createdAt))
-    : "",
+  profile.value ? formatDate(profile.value.createdAt, locale.value) : "",
 );
 
 const isSelf = computed(

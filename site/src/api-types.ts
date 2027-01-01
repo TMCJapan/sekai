@@ -85,6 +85,14 @@ export interface AdminUser {
   roles: string[];
 }
 
+/** One bounded page of accounts; `total` counts every account. */
+export interface AdminUsersResponse {
+  users: AdminUser[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface AuthSessionsResponse {
   sessions: AuthSessionSummary[];
 }

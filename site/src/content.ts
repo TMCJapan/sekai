@@ -196,7 +196,6 @@ export interface Dictionary {
     errorTitle: string;
     errorBody: string;
     retry: string;
-    backHome: string;
     backToAccount: string;
     accountsTitle: string;
     count: (count: number) => string;
@@ -204,6 +203,9 @@ export interface Dictionary {
     memberSince: (date: string) => string;
     rolesLabel: string;
     noRoles: string;
+    loadMore: string;
+    loadingMore: string;
+    loadMoreError: string;
   };
   newRepo: {
     meta: { title: string; description: string };

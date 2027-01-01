@@ -130,7 +130,7 @@ anonymous:
 | GET    | `/v1/repos/:organization/:name/info/refs` | Advertise the repository's refs (sync entry point) |
 | POST   | `/v1/repos/:organization/:name/fetch` | Stream the wanted object closure minus what the client has |
 | POST   | `/v1/repos/:organization/:name/push` | Verify objects and apply compare-and-swap ref commands (signed in, organization member) |
-| GET    | `/v1/admin/users`     | Every account and its roles (admin only)            |
+| GET    | `/v1/admin/users`     | Accounts and their roles (admin only, `?limit=&offset=`, default 50 / max 200) |
 | GET    | `/v1/users/:id`       | Public profile, follow counts, viewer state, organizations, and starred repositories |
 | GET    | `/v1/users/:id/following` | Public accounts the user follows              |
 | GET    | `/v1/users/:id/following/organizations` | Public organizations the user follows |
@@ -459,8 +459,9 @@ One-time setup:
   blob tables, `0013_dimension_sizes.sql` caches per-region and
   per-dimension payload sizes for the repository page (ADR-0058), and
   `0014_user_roles.sql` adds account roles (`user_roles`). The admin page
-  at `/admin` reads `GET /v1/admin/users` and is available only to accounts
-  whose `user_roles` row has `role = 'admin'` (ADR-0060). A
+  at `/admin` reads the paginated `GET /v1/admin/users` listing and is
+  available only to accounts whose `user_roles` row has `role = 'admin'`
+  (ADR-0060). A
   repository is born into a `histories` namespace; a fork shares
   its source's history so the network stores each commit once, while
   unrelated repositories stay isolated (ADR-0050). The schema is

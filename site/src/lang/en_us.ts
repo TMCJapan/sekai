@@ -280,7 +280,6 @@ export const copy: Dictionary = {
     errorBody:
       "The server did not return the account list. Please try again later.",
     retry: "Try again",
-    backHome: "Back to home",
     backToAccount: "Back to account",
     accountsTitle: "Accounts",
     count: (count) =>
@@ -289,6 +288,9 @@ export const copy: Dictionary = {
     memberSince: (date) => `Member since ${date}`,
     rolesLabel: "Roles",
     noRoles: "No roles",
+    loadMore: "Load more",
+    loadingMore: "Loading more…",
+    loadMoreError: "Could not load more accounts. Please try again.",
   },
   newRepo: {
     meta: {

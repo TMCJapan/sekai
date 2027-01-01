@@ -9,6 +9,7 @@ import {
   type RepositoryRef,
 } from "../../api-types";
 import { listRepositoryCommits } from "../../commits";
+import { formatDateTime } from "../../date";
 import { useI18n } from "../../i18n";
 import {
   refDisplayName,
@@ -50,14 +51,6 @@ let generation = 0;
 
 const capped = computed(() => commits.value.length >= COMMIT_PAGE_LIMIT);
 
-const dateFormat = computed(
-  () =>
-    new Intl.DateTimeFormat(locale.value === "ja" ? "ja-JP" : "en-US", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }),
-);
-
 const revisionLabel = computed(() => {
   if (!revision.value) {
     return rawRevision.value;
@@ -81,8 +74,9 @@ const revisionKind = computed(() =>
 );
 
 function commitDate(millis: number): string {
-  const date = new Date(millis);
-  return Number.isNaN(date.getTime()) ? "—" : dateFormat.value.format(date);
+  return Number.isNaN(new Date(millis).getTime())
+    ? "—"
+    : formatDateTime(millis, locale.value);
 }
 
 function commitIso(millis: number): string | undefined {

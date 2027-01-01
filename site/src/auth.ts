@@ -35,7 +35,7 @@ export function createAuth(): AuthStore {
       const data = await apiRequest<AuthSessionResponse>("/api/auth/session");
       user.value = data.user;
       identities.value = data.identities;
-      roles.value = data.roles;
+      roles.value = data.roles ?? [];
       unavailable.value = false;
     } catch {
       user.value = null;
