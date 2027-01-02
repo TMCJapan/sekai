@@ -36,10 +36,7 @@ function redirectToLogin(): void {
     return;
   }
   redirecting = true;
-  void router.replace({
-    name: "login",
-    query: { next: route.fullPath },
-  });
+  void router.replace({ name: "login", query: { next: route.fullPath } });
 }
 
 async function handleAuthError(error: unknown): Promise<boolean> {
@@ -95,10 +92,7 @@ async function loadMore(): Promise<void> {
   loadingMore.value = true;
   loadMoreFailed.value = false;
   try {
-    const page = await listAdminUsers(
-      nextOffset.value,
-      ADMIN_USERS_PAGE_SIZE,
-    );
+    const page = await listAdminUsers(nextOffset.value, ADMIN_USERS_PAGE_SIZE);
     if (current !== generation) {
       return;
     }
