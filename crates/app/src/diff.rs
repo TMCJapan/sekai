@@ -9,7 +9,7 @@ use core::time::Duration;
 use sekai_anvil::{Chunk, ChunkHashError, ChunkPayloadDiff};
 use sekai_platform::thread::{JobSet as _, ThreadRunner};
 use sekai_platform::time::{Clock, Timer as _};
-use sekai_storage::{BlobStore as _, MetaStore, RegionNode, SekaiStore};
+use sekai_storage::{BlobStore as _, RegionNode, Repository, SekaiStore};
 use sekai_util::{ChunkHash, CommitId, RegionKey, RegionKind, chunk_coord::ChunkCoord};
 use sekai_world::{Region, RegionFile, WorldTree, lock::WorldLockMode};
 

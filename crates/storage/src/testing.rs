@@ -17,7 +17,7 @@ use sekai_util::{
     worktree::Head,
 };
 
-use crate::meta::{MetaStore, commit_hash};
+use crate::meta::{MetaStore, Repository, commit_hash};
 use crate::tree::{DimNode, RegionNode, RootNode, TreeError, TreeNodes};
 
 /// Fake backend failure.
@@ -272,43 +272,8 @@ impl MemMeta {
     }
 }
 
-impl MetaStore for MemMeta {
+impl Repository for MemMeta {
     type Error = MemError;
-
-    fn create_commit(
-        &mut self,
-        created_at_ms: u64,
-        parents: &[CommitId],
-    ) -> impl Future<Output = Result<CommitId, MemError>> + Send {
-        // Mirrors the backend: a parent must exist and a parent listed
-        // twice is recorded once, in canonical hash order.
-        let mut unique: BTreeSet<CommitId> = BTreeSet::new();
-        for parent in parents {
-            if !self.commits.iter().any(|commit| commit.id == *parent) {
-                return core::future::ready(Err(MemError::UnknownParent { id: *parent }));
-            }
-            unique.insert(*parent);
-        }
-        let canonical: Vec<CommitId> = unique.into_iter().collect();
-        // No snapshot changes: continue the lowest-hash parent's tree, or
-        // start with the canonical empty root.
-        let (root, nodes) = canonical
-            .first()
-            .map_or_else(crate::tree::empty_tree, |parent| {
-                self.commits
-                    .iter()
-                    .find(|commit| commit.id == *parent)
-                    .map_or_else(crate::tree::empty_tree, |commit| {
-                        (commit.root, TreeNodes::default())
-                    })
-            });
-        let id = commit_hash(&canonical, created_at_ms, root);
-        if let Err(err) = self.insert_nodes(&nodes) {
-            return core::future::ready(Err(err));
-        }
-        self.insert_commit(id, created_at_ms, canonical, root);
-        core::future::ready(Ok(id))
-    }
 
     fn commit_parents(
         &self,
@@ -393,49 +358,11 @@ impl MetaStore for MemMeta {
         core::future::ready(Ok(()))
     }
 
-    fn apply_commit_incremental(
-        &mut self,
-        created_at_ms: u64,
-        parents: &[CommitId],
-        entries: &[CommitEntry],
-    ) -> impl Future<Output = Result<ApplyOutcome, MemError>> + Send {
-        crate::tree::apply_entries(self, created_at_ms, parents, entries)
-    }
-
     fn lookup_commit(
         &self,
         id: CommitId,
     ) -> impl Future<Output = Result<Option<Commit>, MemError>> + Send {
         core::future::ready(Ok(self.commits.iter().find(|c| c.id == id).cloned()))
-    }
-
-    fn latest_commit(&self) -> impl Future<Output = Result<Option<Commit>, MemError>> + Send {
-        debug_assert!(
-            self.commits
-                .iter()
-                .all(|commit| self.seqs.contains_key(&commit.id)),
-            "every recorded commit has a local sequence"
-        );
-        let latest = self
-            .commits
-            .iter()
-            .max_by_key(|commit| self.seq_of(commit.id))
-            .cloned();
-        core::future::ready(Ok(latest))
-    }
-
-    fn visit_commits<F>(&self, mut visit: F) -> impl Future<Output = Result<(), MemError>> + Send
-    where
-        F: FnMut(&Commit) -> bool + Send,
-    {
-        let mut ordered: Vec<&Commit> = self.commits.iter().collect();
-        ordered.sort_by_key(|commit| self.seq_of(commit.id));
-        for commit in ordered {
-            if !visit(commit) {
-                break;
-            }
-        }
-        core::future::ready(Ok(()))
     }
 
     fn read_root_node(
@@ -504,6 +431,100 @@ impl MetaStore for MemMeta {
             })
             .collect();
         core::future::ready(nodes)
+    }
+
+    fn lookup_ref(
+        &self,
+        name: &Ref,
+    ) -> impl Future<Output = Result<Option<CommitRef>, MemError>> + Send {
+        core::future::ready(Ok(self.refs.get(name).cloned()))
+    }
+
+    fn visit_refs<F>(&self, mut visit: F) -> impl Future<Output = Result<(), MemError>> + Send
+    where
+        F: FnMut(&CommitRef) -> bool + Send,
+    {
+        for record in self.refs.values() {
+            if !visit(record) {
+                break;
+            }
+        }
+        core::future::ready(Ok(()))
+    }
+}
+
+impl MetaStore for MemMeta {
+    fn create_commit(
+        &mut self,
+        created_at_ms: u64,
+        parents: &[CommitId],
+    ) -> impl Future<Output = Result<CommitId, MemError>> + Send {
+        // Mirrors the backend: a parent must exist and a parent listed
+        // twice is recorded once, in canonical hash order.
+        let mut unique: BTreeSet<CommitId> = BTreeSet::new();
+        for parent in parents {
+            if !self.commits.iter().any(|commit| commit.id == *parent) {
+                return core::future::ready(Err(MemError::UnknownParent { id: *parent }));
+            }
+            unique.insert(*parent);
+        }
+        let canonical: Vec<CommitId> = unique.into_iter().collect();
+        // No snapshot changes: continue the lowest-hash parent's tree, or
+        // start with the canonical empty root.
+        let (root, nodes) = canonical
+            .first()
+            .map_or_else(crate::tree::empty_tree, |parent| {
+                self.commits
+                    .iter()
+                    .find(|commit| commit.id == *parent)
+                    .map_or_else(crate::tree::empty_tree, |commit| {
+                        (commit.root, TreeNodes::default())
+                    })
+            });
+        let id = commit_hash(&canonical, created_at_ms, root);
+        if let Err(err) = self.insert_nodes(&nodes) {
+            return core::future::ready(Err(err));
+        }
+        self.insert_commit(id, created_at_ms, canonical, root);
+        core::future::ready(Ok(id))
+    }
+
+    fn apply_commit_incremental(
+        &mut self,
+        created_at_ms: u64,
+        parents: &[CommitId],
+        entries: &[CommitEntry],
+    ) -> impl Future<Output = Result<ApplyOutcome, MemError>> + Send {
+        crate::tree::apply_entries(self, created_at_ms, parents, entries)
+    }
+
+    fn latest_commit(&self) -> impl Future<Output = Result<Option<Commit>, MemError>> + Send {
+        debug_assert!(
+            self.commits
+                .iter()
+                .all(|commit| self.seqs.contains_key(&commit.id)),
+            "every recorded commit has a local sequence"
+        );
+        let latest = self
+            .commits
+            .iter()
+            .max_by_key(|commit| self.seq_of(commit.id))
+            .cloned();
+        core::future::ready(Ok(latest))
+    }
+
+    fn visit_commits<F>(&self, mut visit: F) -> impl Future<Output = Result<(), MemError>> + Send
+    where
+        F: FnMut(&Commit) -> bool + Send,
+    {
+        let mut ordered: Vec<&Commit> = self.commits.iter().collect();
+        ordered.sort_by_key(|commit| self.seq_of(commit.id));
+        for commit in ordered {
+            if !visit(commit) {
+                break;
+            }
+        }
+        core::future::ready(Ok(()))
     }
 
     fn commit_tree(
@@ -628,27 +649,8 @@ impl MetaStore for MemMeta {
         core::future::ready(self.rename(old, new, force))
     }
 
-    fn lookup_ref(
-        &self,
-        name: &Ref,
-    ) -> impl Future<Output = Result<Option<CommitRef>, MemError>> + Send {
-        core::future::ready(Ok(self.refs.get(name).cloned()))
-    }
-
     fn checked_out(&self, name: &Ref) -> impl Future<Output = Result<bool, MemError>> + Send {
         core::future::ready(Ok(self.is_checked_out(name)))
-    }
-
-    fn visit_refs<F>(&self, mut visit: F) -> impl Future<Output = Result<(), MemError>> + Send
-    where
-        F: FnMut(&CommitRef) -> bool + Send,
-    {
-        for record in self.refs.values() {
-            if !visit(record) {
-                break;
-            }
-        }
-        core::future::ready(Ok(()))
     }
 
     fn delete_ref(&mut self, name: &Ref) -> impl Future<Output = Result<bool, MemError>> + Send {

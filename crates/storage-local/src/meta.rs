@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sekai_storage::{
-    DimNode, MetaStore, RegionNode, RootNode, StorageError, TreeNodes, commit_hash, io_error,
+    DimNode, MetaStore, RegionNode, Repository, RootNode, StorageError, TreeNodes, commit_hash,
+    io_error,
 };
 use sekai_util::{
     ApplyOutcome, Commit, CommitEntry, CommitId, CommitRef, DimHash, Dimension, McaHash,
@@ -706,39 +707,8 @@ impl SqliteMeta {
         Ok(nodes)
     }
 }
-impl sekai_storage::MetaStore for SqliteMeta {
+impl sekai_storage::Repository for SqliteMeta {
     type Error = StorageError;
-
-    async fn create_commit(
-        &mut self,
-        created_at_ms: u64,
-        parents: &[CommitId],
-    ) -> Result<CommitId, StorageError> {
-        // No snapshot changes: continue the lowest-hash parent's tree, or
-        // start with the canonical empty root.
-        let mut canonical_parents = parents.to_vec();
-        canonical_parents.sort();
-        canonical_parents.dedup();
-        let parent_root = match canonical_parents.first() {
-            Some(parent) => sqlx::query_scalar("SELECT root_hash FROM commits WHERE id = ?")
-                .bind(commit_param(*parent))
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(db_err)?
-                .map(root_hash_from_blob)
-                .transpose()?,
-            None => None,
-        };
-        let (root, nodes) = parent_root.map_or_else(sekai_storage::tree::empty_tree, |root| {
-            (root, TreeNodes::default())
-        });
-        let id = commit_hash(parents, created_at_ms, root);
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        insert_tree_nodes(&mut tx, &nodes).await?;
-        insert_commit(&mut tx, id, created_at_ms, parents, root).await?;
-        tx.commit().await.map_err(db_err)?;
-        Ok(id)
-    }
 
     async fn commit_parents(&self, commit: CommitId) -> Result<Vec<CommitId>, StorageError> {
         let rows = sqlx::query(
@@ -853,50 +823,6 @@ impl sekai_storage::MetaStore for SqliteMeta {
         Ok(Some(decode_commit(&row, &parents)?))
     }
 
-    async fn latest_commit(&self) -> Result<Option<Commit>, StorageError> {
-        let row = sqlx::query(
-            "SELECT id, created_at_ms, root_hash FROM commits ORDER BY seq DESC LIMIT 1",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_err)?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let id = commit_id_from_blob(row.try_get("id").map_err(db_err)?)?;
-        let parents = self.commit_parents(id).await?;
-        Ok(Some(decode_commit(&row, &parents)?))
-    }
-
-    async fn visit_commits<F>(&self, mut visit: F) -> Result<(), StorageError>
-    where
-        F: FnMut(&Commit) -> bool + Send,
-    {
-        let rows = sqlx::query("SELECT id, created_at_ms, root_hash FROM commits ORDER BY seq")
-            .fetch_all(&self.pool)
-            .await
-            .map_err(db_err)?;
-        let parents = self.parent_map().await?;
-        let mut ids: Vec<CommitId> = Vec::with_capacity(rows.len());
-        for row in &rows {
-            ids.push(commit_id_from_blob(row.try_get("id").map_err(db_err)?)?);
-        }
-        // The map holds every edge, so a commit without an entry is a
-        // root; an edge naming a commit that is gone is corruption.
-        let known: BTreeSet<CommitId> = ids.iter().copied().collect();
-        debug_assert!(
-            parents.keys().all(|id| known.contains(id)),
-            "parent map names a commit that does not exist"
-        );
-        for (row, id) in rows.iter().zip(ids) {
-            let commit = decode_commit(row, parents.get(&id).map_or(&[], Vec::as_slice))?;
-            if !visit(&commit) {
-                break;
-            }
-        }
-        Ok(())
-    }
-
     async fn receive_objects(
         &mut self,
         commits: &[Commit],
@@ -947,6 +873,108 @@ impl sekai_storage::MetaStore for SqliteMeta {
             .await?;
         }
         tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn lookup_ref(&self, name: &Ref) -> Result<Option<CommitRef>, StorageError> {
+        let row = sqlx::query("SELECT name, commit_id FROM refs WHERE name = ?")
+            .bind(name.full_name())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?;
+        row.map(|row| decode_ref(&row)).transpose()
+    }
+
+    async fn visit_refs<F>(&self, mut visit: F) -> Result<(), StorageError>
+    where
+        F: FnMut(&CommitRef) -> bool + Send,
+    {
+        let rows = sqlx::query("SELECT name, commit_id FROM refs ORDER BY name COLLATE BINARY")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+        for row in &rows {
+            if !visit(&decode_ref(row)?) {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl sekai_storage::MetaStore for SqliteMeta {
+    async fn create_commit(
+        &mut self,
+        created_at_ms: u64,
+        parents: &[CommitId],
+    ) -> Result<CommitId, StorageError> {
+        // No snapshot changes: continue the lowest-hash parent's tree, or
+        // start with the canonical empty root.
+        let mut canonical_parents = parents.to_vec();
+        canonical_parents.sort();
+        canonical_parents.dedup();
+        let parent_root = match canonical_parents.first() {
+            Some(parent) => sqlx::query_scalar("SELECT root_hash FROM commits WHERE id = ?")
+                .bind(commit_param(*parent))
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?
+                .map(root_hash_from_blob)
+                .transpose()?,
+            None => None,
+        };
+        let (root, nodes) = parent_root.map_or_else(sekai_storage::tree::empty_tree, |root| {
+            (root, TreeNodes::default())
+        });
+        let id = commit_hash(parents, created_at_ms, root);
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        insert_tree_nodes(&mut tx, &nodes).await?;
+        insert_commit(&mut tx, id, created_at_ms, parents, root).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(id)
+    }
+
+    async fn latest_commit(&self) -> Result<Option<Commit>, StorageError> {
+        let row = sqlx::query(
+            "SELECT id, created_at_ms, root_hash FROM commits ORDER BY seq DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id = commit_id_from_blob(row.try_get("id").map_err(db_err)?)?;
+        let parents = self.commit_parents(id).await?;
+        Ok(Some(decode_commit(&row, &parents)?))
+    }
+
+    async fn visit_commits<F>(&self, mut visit: F) -> Result<(), StorageError>
+    where
+        F: FnMut(&Commit) -> bool + Send,
+    {
+        let rows = sqlx::query("SELECT id, created_at_ms, root_hash FROM commits ORDER BY seq")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+        let parents = self.parent_map().await?;
+        let mut ids: Vec<CommitId> = Vec::with_capacity(rows.len());
+        for row in &rows {
+            ids.push(commit_id_from_blob(row.try_get("id").map_err(db_err)?)?);
+        }
+        // The map holds every edge, so a commit without an entry is a
+        // root; an edge naming a commit that is gone is corruption.
+        let known: BTreeSet<CommitId> = ids.iter().copied().collect();
+        debug_assert!(
+            parents.keys().all(|id| known.contains(id)),
+            "parent map names a commit that does not exist"
+        );
+        for (row, id) in rows.iter().zip(ids) {
+            let commit = decode_commit(row, parents.get(&id).map_or(&[], Vec::as_slice))?;
+            if !visit(&commit) {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -1127,33 +1155,8 @@ impl sekai_storage::MetaStore for SqliteMeta {
         Ok(commit)
     }
 
-    async fn lookup_ref(&self, name: &Ref) -> Result<Option<CommitRef>, StorageError> {
-        let row = sqlx::query("SELECT name, commit_id FROM refs WHERE name = ?")
-            .bind(name.full_name())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(db_err)?;
-        row.map(|row| decode_ref(&row)).transpose()
-    }
-
     async fn checked_out(&self, name: &Ref) -> Result<bool, StorageError> {
         is_checked_out(&self.pool, name).await
-    }
-
-    async fn visit_refs<F>(&self, mut visit: F) -> Result<(), StorageError>
-    where
-        F: FnMut(&CommitRef) -> bool + Send,
-    {
-        let rows = sqlx::query("SELECT name, commit_id FROM refs ORDER BY name COLLATE BINARY")
-            .fetch_all(&self.pool)
-            .await
-            .map_err(db_err)?;
-        for row in &rows {
-            if !visit(&decode_ref(row)?) {
-                break;
-            }
-        }
-        Ok(())
     }
 
     async fn delete_ref(&mut self, name: &Ref) -> Result<bool, StorageError> {
@@ -2556,7 +2559,7 @@ mod tests {
 
     #[tokio::test]
     async fn stored_tree_corruption_fails_loudly() {
-        use sekai_storage::MetaStore as _;
+        use sekai_storage::Repository as _;
         let meta = memory_meta().await;
         let hash = RootHash::new([9; 32]);
         sqlx::query("INSERT INTO root_tree (hash, node) VALUES (?, ?)")
@@ -2577,7 +2580,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_commit_spanning_node_insert_batches_records_every_region() {
-        use sekai_storage::MetaStore as _;
+        use sekai_storage::Repository as _;
         use sekai_util::{ChunkHash, RegionKind};
         let mut meta = memory_meta().await;
         // One chunk per region, so the region table alone spans three batches.

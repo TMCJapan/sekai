@@ -465,6 +465,10 @@ One-time setup:
 - The daily cron (`[triggers]`) reclaims expired sessions and flows. Test
   it locally with `wrangler dev --test-scheduled` and
   `curl http://localhost:8787/cdn-cgi/handler/scheduled`.
+- Hosted repository object storage lives behind `RemoteRepository` in
+  `src/repository.rs`, implementing the shared `sekai_storage::Repository`
+  and `BlobStore` boundaries over D1 (the local-only worktree, scope,
+  remote, and region-image-cache operations stay in `MetaStore`).
 - The auth store's SQL is exercised against native SQLite (D1's engine) in
   `src/routes/auth/store.rs` tests, covering the sign-in batch, the
   owner-guarded link, single-use/provider-bound flow consumption,

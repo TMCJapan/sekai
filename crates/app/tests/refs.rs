@@ -10,7 +10,7 @@ use sekai_app::{
     AppError, CommitId, CommitRef, DEFAULT_REF_NAME, Head, HeadState, ListedBranch, Lookup,
     NameKind, Ref, RefName, RefOperation, RenamedBranch, Revision, RevisionError, RevisionRange,
 };
-use sekai_storage::{MetaStore as _, ResolveError, SekaiStore as _, StorageError};
+use sekai_storage::{MetaStore as _, Repository as _, ResolveError, SekaiStore as _, StorageError};
 use sekai_world_local::HostWorldTree;
 use std::path::{Path, PathBuf};
 

@@ -16,7 +16,7 @@ use sekai_app::{
     Area, CacheUpdateOptions, CommitId, CommitOptions, Dimension, Rect, RegionHash, RegionKey,
     RegionKind, Scope, SekaiStore, StatusOptions,
 };
-use sekai_storage::{MetaStore as _, RegionEntry, RegionNode};
+use sekai_storage::{MetaStore as _, RegionEntry, RegionNode, Repository as _};
 use sekai_world_local::HostWorldTree;
 use std::path::Path;
 

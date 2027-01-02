@@ -19,7 +19,7 @@ use sekai_app::{
     RegionKey, RegionKind, Scope, ScopeName, SekaiInstance, SekaiStore, StatusOptions,
 };
 use sekai_platform::thread::ThreadRunner as _;
-use sekai_storage::MetaStore as _;
+use sekai_storage::Repository as _;
 use sekai_storage_local::LocalStore;
 use sekai_world::lock::{WorldLockMode, WorldLockState};
 use sekai_world::{RegionFile, WorldTree};

@@ -173,6 +173,13 @@ pub enum StorageError {
         /// Underlying backend failure.
         source: Box<dyn core::error::Error + Send + Sync>,
     },
+    /// A write batch exceeds the backend's per-invocation statement cap.
+    BatchTooLarge {
+        /// Number of statements the operation would issue.
+        statements: usize,
+        /// Backend's statement cap.
+        limit: usize,
+    },
 }
 
 impl fmt::Display for StorageError {
@@ -232,6 +239,12 @@ impl fmt::Display for StorageError {
                 "unsupported schema version: {found}, this binary supports {supported} (recreate the store; pre-release stores are not migrated)"
             ),
             Self::Backend { backend, source } => write!(f, "{backend} failed: {source}"),
+            Self::BatchTooLarge { statements, limit } => {
+                write!(
+                    f,
+                    "operation requires {statements} statements, exceeding cap {limit}"
+                )
+            }
         }
     }
 }
@@ -352,6 +365,19 @@ mod tests {
         assert_eq!(
             err.source().map(ToString::to_string).as_deref(),
             Some("corrupt tree")
+        );
+    }
+
+    #[test]
+    fn batch_too_large_reports_counts() {
+        let err = StorageError::BatchTooLarge {
+            statements: 1200,
+            limit: 1000,
+        };
+
+        assert_eq!(
+            err.to_string(),
+            "operation requires 1200 statements, exceeding cap 1000"
         );
     }
 }

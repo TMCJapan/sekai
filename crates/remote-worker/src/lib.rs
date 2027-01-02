@@ -26,6 +26,7 @@
 
 mod error;
 mod origin;
+mod repository;
 mod routes;
 
 use worker::{

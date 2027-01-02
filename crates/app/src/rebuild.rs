@@ -585,6 +585,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sekai_storage::Repository as _;
     use sekai_storage::testing::{MemMeta, block_on};
     use sekai_util::{CommitEntry, Dimension, RefName, RegionKind, worktree::Head};
 

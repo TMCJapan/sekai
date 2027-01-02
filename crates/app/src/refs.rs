@@ -20,7 +20,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sekai_platform::{thread::ThreadRunner, time::Clock};
-use sekai_storage::{MetaStore as _, ResolveError, SekaiStore, StorageError};
+use sekai_storage::{MetaStore as _, Repository as _, ResolveError, SekaiStore, StorageError};
 use sekai_util::{
     CommitId, CommitRef, Ref, RefKind, RefName, Revision,
     worktree::{Head, HeadState},

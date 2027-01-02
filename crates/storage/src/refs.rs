@@ -13,11 +13,11 @@ use sekai_util::{
 };
 
 use crate::graph::CommitError;
-use crate::meta::MetaStore;
+use crate::meta::{MetaStore, Repository};
 
 /// List the refs of `kind` in full refname order (byte-wise, the order
 /// `Ref` compares by).
-pub async fn list_refs_of<M: MetaStore>(
+pub async fn list_refs_of<M: Repository>(
     meta: &M,
     kind: RefKind,
 ) -> Result<Vec<CommitRef>, CommitError<M::Error>> {
@@ -41,7 +41,7 @@ pub async fn head_state<M: MetaStore>(meta: &M) -> Result<HeadState, M::Error> {
 
 /// `head`, any worktree's, resolved against the refs: a branch without a
 /// ref is unborn, as in a fresh store.
-pub async fn resolve_head<M: MetaStore>(meta: &M, head: Head) -> Result<HeadState, M::Error> {
+pub async fn resolve_head<M: Repository>(meta: &M, head: Head) -> Result<HeadState, M::Error> {
     match head {
         Head::Branch(branch) => {
             let record = meta.lookup_ref(&Ref::branch(branch.clone())).await?;
