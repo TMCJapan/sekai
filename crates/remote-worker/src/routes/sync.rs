@@ -23,19 +23,19 @@ use sekai_storage::{DimNode, RegionNode, RootNode, STORE_VERSION, commit_hash};
 use sekai_util::{
     ChunkHash, Commit, CommitId, DimHash, Ref, RefKind, RefName, RegionHash, RootHash,
 };
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use worker::{
-    D1Database, D1PreparedStatement, D1Type, Request, Response, Result, RouteContext, console_log,
-    wasm_bindgen::JsValue,
-};
+use worker::{D1Database, D1Type, Request, Response, Result, RouteContext, console_log};
 
 use super::auth;
 use super::dimension_sizes::{dim_region_hashes, region_blob_hashes};
 use super::{DB_BINDING, MAX_CLOSURE_COMMITS};
 use crate::error::ApiError;
 use crate::origin::{self, AllowedOrigin};
+use crate::repository::{
+    ClosureError, CommitRow, Hash, MAX_PUSH_STATEMENTS, PushApplyError, PushCommandWrite,
+    PushWrites, QUERY_BATCH, RefEntry, RemoteRepository, STATEMENT_BATCH, TreeTable,
+};
 
 /// The repository's default active branch, advertised as its short name.
 const ACTIVE_SHORT_REF: &str = "main";
@@ -44,16 +44,8 @@ const ACTIVE_FULL_REF: &str = "refs/heads/main";
 
 /// Largest accepted fetch request body.
 const MAX_FETCH_BODY_BYTES: usize = 256 * 1024;
-/// Bound on bound parameters per D1 statement (D1 limits bound parameters).
-const QUERY_BATCH: usize = 64;
-/// Bound on statements per D1 batch call: chunked hash reads collapse into a
-/// handful of round trips while keeping each request modest.
-const STATEMENT_BATCH: usize = 32;
 /// Largest hash set one D1 batch call can cover in a single round trip.
 const MAX_QUERY_HASHES: usize = QUERY_BATCH * STATEMENT_BATCH;
-/// Bound on seed roots per recursive closure CTE query (one parameter is the
-/// history id).
-const CLOSURE_BATCH: usize = QUERY_BATCH - 1;
 /// Bound on total blob payload bytes loaded in one batch, keeping payload
 /// memory bounded while letting many small chunks share a query.
 const BLOB_BATCH_BYTES: usize = 8 * 1024 * 1024;
@@ -65,66 +57,14 @@ const TREE_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// `have` is only a subtraction hint: ignoring additional trees past this
 /// cap can only re-send objects, never omit needed ones.
 const HAVE_TREE_BYTES: usize = 4 * 1024 * 1024;
-/// Bound on SQL statements in the single atomic D1 batch one push applies.
-/// A push is all-or-nothing, so it cannot be split across batch calls; this
-/// keeps the write inside the D1 per-invocation query budget instead of
-/// failing as an opaque storage error.
-const MAX_PUSH_STATEMENTS: usize = 1000;
 /// Largest commit timestamp D1 can store as an exact JavaScript number.
 const MAX_SAFE_TIMESTAMP_MS: u64 = (1 << 53) - 1;
-
-const SELECT_REPOSITORY: &str = "\
-SELECT r.id, r.history_id
-FROM repositories r
-JOIN organizations o ON o.id = r.organization
-WHERE o.name = ?1 AND r.name = ?2";
-
-const SELECT_REFS: &str = "\
-SELECT name, commit_hash, created_at_ms
-FROM refs
-WHERE repository_id = ?1
-ORDER BY name COLLATE BINARY";
-
-type Hash = [u8; 32];
 
 /// A repository resolved by its wire address.
 #[derive(Debug, Clone)]
 struct Repository {
     id: Uuid,
     history_id: Uuid,
-}
-
-/// One row of the repository's refs table.
-#[derive(Debug, Clone)]
-struct RefEntry {
-    name: String,
-    commit: Hash,
-    created_at_ms: i64,
-}
-
-/// One stored commit's metadata needed to rebuild its wire payload.
-#[derive(Debug, Clone)]
-struct CommitRow {
-    created_at_ms: u64,
-    root: Hash,
-}
-
-/// Snapshot-tree table selector.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TreeTable {
-    Root,
-    Dim,
-    Region,
-}
-
-impl TreeTable {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Root => "root_tree",
-            Self::Dim => "dim_tree",
-            Self::Region => "region_tree",
-        }
-    }
 }
 
 /// Storage operations the fetch endpoints need, kept behind a small boundary
@@ -141,46 +81,46 @@ trait FetchStore {
 
     async fn commits(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, CommitRow>, Failure>;
 
     async fn parents(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, Vec<Hash>>, Failure>;
 
     async fn closure(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         roots: &BTreeSet<Hash>,
         limit_failure: fn() -> Failure,
     ) -> std::result::Result<BTreeSet<Hash>, Failure>;
 
     async fn tree_node_sizes(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         table: TreeTable,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, usize>, Failure>;
 
     async fn tree_nodes(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         table: TreeTable,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, Vec<u8>>, Failure>;
 
     async fn blob_sizes(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, usize>, Failure>;
 
     async fn blobs(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, Vec<u8>>, Failure>;
 }
@@ -307,161 +247,15 @@ fn hex_hash(hash: Hash) -> String {
     CommitId(hash).to_string()
 }
 
-fn hash_from_vec(bytes: Vec<u8>) -> std::result::Result<Hash, Failure> {
-    bytes
-        .try_into()
-        .map_err(|_| storage_failure("stored hash column is not 32 bytes"))
-}
-
-fn placeholders(count: usize) -> String {
-    let mut sql = String::with_capacity(count.saturating_mul(2));
-    for index in 0..count {
-        if index > 0 {
-            sql.push(',');
-        }
-        sql.push('?');
-    }
-    sql
-}
-
-async fn query_rows<T: DeserializeOwned>(
-    db: &D1Database,
-    sql: &str,
-    binds: &[D1Type<'_>],
-) -> std::result::Result<Vec<T>, Failure> {
-    db.prepare(sql)
-        .bind_refs(binds)
-        .map_err(storage_failure)?
-        .all()
-        .await
-        .map_err(storage_failure)?
-        .results::<T>()
-        .map_err(storage_failure)
-}
-
-/// One SQL statement with its bound parameters, ready for a D1 batch call.
-type BoundStatement<'a> = (String, Vec<D1Type<'a>>);
-
-async fn query_rows_batched<T: DeserializeOwned>(
-    db: &D1Database,
-    statements: &[BoundStatement<'_>],
-) -> std::result::Result<Vec<T>, Failure> {
-    let mut rows = Vec::new();
-    for group in statements.chunks(STATEMENT_BATCH) {
-        let prepared = group
-            .iter()
-            .map(|(sql, binds)| {
-                db.prepare(sql.as_str())
-                    .bind_refs(binds.as_slice())
-                    .map_err(storage_failure)
-            })
-            .collect::<std::result::Result<Vec<_>, Failure>>()?;
-        let results = db.batch(prepared).await.map_err(storage_failure)?;
-        for result in results {
-            rows.extend(result.results::<T>().map_err(storage_failure)?);
-        }
-    }
-    Ok(rows)
-}
-
-/// Build one history-scoped `IN (...)` statement per query batch.
-fn hash_statements<'a>(
-    history_id: &'a Uuid,
-    hashes: &'a [Hash],
-    sql: impl Fn(usize) -> String,
-) -> Vec<BoundStatement<'a>> {
-    hashes
-        .chunks(QUERY_BATCH)
-        .map(|chunk| {
-            let mut binds = Vec::with_capacity(chunk.len() + 1);
-            binds.push(D1Type::Blob(history_id.as_bytes()));
-            for hash in chunk {
-                binds.push(D1Type::Blob(&hash[..]));
-            }
-            (sql(chunk.len()), binds)
-        })
-        .collect()
-}
-
-/// SQL for a recursive closure over `commit_parents` seeded with `seed_count`
-/// roots. Binds are the seeds in order, then the history id.
-///
-/// `CROSS JOIN` pins `closure` as the outer loop so SQLite seeks parents
-/// through the primary key instead of scanning every edge in the history on
-/// each recursion step.
-fn closure_sql(seed_count: usize) -> String {
-    let mut sql = String::from(
-        "WITH RECURSIVE closure(commit_hash) AS (\
-         SELECT ?",
-    );
-    for _ in 1..seed_count {
-        sql.push_str(" UNION SELECT ?");
-    }
-    sql.push_str(
-        " UNION SELECT parent_hash FROM closure \
-          CROSS JOIN commit_parents \
-          WHERE commit_parents.history_id = ? \
-            AND commit_parents.commit_hash = closure.commit_hash) \
-          SELECT commit_hash FROM closure LIMIT ",
-    );
-    sql.push_str(&(MAX_CLOSURE_COMMITS + 1).to_string());
-    sql
-}
-
-/// D1-backed [`FetchStore`].
+/// D1-backed hosted repository adapter.
 struct D1FetchStore<'a> {
     db: &'a D1Database,
 }
 
-#[derive(Deserialize)]
-struct RepositoryRow {
-    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
-    id: Uuid,
-    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
-    history_id: Uuid,
-}
-
-#[derive(Deserialize)]
-struct RefRow {
-    name: String,
-    commit_hash: Vec<u8>,
-    created_at_ms: i64,
-}
-
-#[derive(Deserialize)]
-struct CommitDbRow {
-    commit_hash: Vec<u8>,
-    created_at_ms: i64,
-    root_hash: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct ParentDbRow {
-    commit_hash: Vec<u8>,
-    parent_hash: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct ClosureDbRow {
-    commit_hash: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct NodeDbRow {
-    hash: Vec<u8>,
-    node: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct BlobDbRow {
-    hash: Vec<u8>,
-    payload: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct HashSizeDbRow {
-    hash: Vec<u8>,
-    size: i64,
+impl D1FetchStore<'_> {
+    const fn for_repository(&self, repository: &Repository) -> RemoteRepository<'_> {
+        RemoteRepository::new(self.db, repository.id, repository.history_id)
+    }
 }
 
 impl FetchStore for D1FetchStore<'_> {
@@ -470,217 +264,151 @@ impl FetchStore for D1FetchStore<'_> {
         organization: &str,
         name: &str,
     ) -> std::result::Result<Option<Repository>, Failure> {
-        let row: Option<RepositoryRow> = self
-            .db
-            .prepare(SELECT_REPOSITORY)
-            .bind_refs(&[D1Type::Text(organization), D1Type::Text(name)])
-            .map_err(storage_failure)?
-            .first(None)
+        let Some(repository) = RemoteRepository::open(self.db, organization, name)
             .await
-            .map_err(storage_failure)?;
-        Ok(row.map(|row| Repository {
-            id: row.id,
-            history_id: row.history_id,
+            .map_err(storage_failure)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Repository {
+            id: repository.repository_id().map_err(storage_failure)?,
+            history_id: repository.history_id(),
         }))
     }
 
     async fn refs(&self, repository: &Repository) -> std::result::Result<Vec<RefEntry>, Failure> {
-        let rows: Vec<RefRow> = query_rows(
-            self.db,
-            SELECT_REFS,
-            &[D1Type::Blob(repository.id.as_bytes())],
-        )
-        .await?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(RefEntry {
-                    name: row.name,
-                    commit: hash_from_vec(row.commit_hash)?,
-                    created_at_ms: row.created_at_ms,
-                })
-            })
-            .collect()
+        self.for_repository(repository)
+            .refs()
+            .await
+            .map_err(storage_failure)
     }
 
     async fn commits(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, CommitRow>, Failure> {
-        let mut out = BTreeMap::new();
-        let all: Vec<Hash> = hashes.iter().copied().collect();
-        let statements = hash_statements(history_id, &all, |count| {
-            format!(
-                "SELECT commit_hash, created_at_ms, root_hash FROM commits \
-                 WHERE history_id = ? AND commit_hash IN ({})",
-                placeholders(count)
-            )
-        });
-        let rows: Vec<CommitDbRow> = query_rows_batched(self.db, &statements).await?;
-        for row in rows {
-            let hash = hash_from_vec(row.commit_hash)?;
-            let root = hash_from_vec(row.root_hash)?;
-            let created_at_ms = u64::try_from(row.created_at_ms)
-                .map_err(|_| storage_failure("stored commit timestamp is negative"))?;
-            out.insert(
-                hash,
-                CommitRow {
-                    created_at_ms,
-                    root,
-                },
-            );
-        }
-        Ok(out)
+        self.for_repository(repository)
+            .commits(hashes)
+            .await
+            .map_err(storage_failure)
     }
 
     async fn parents(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, Vec<Hash>>, Failure> {
-        let mut out: BTreeMap<Hash, Vec<Hash>> = BTreeMap::new();
-        let all: Vec<Hash> = hashes.iter().copied().collect();
-        let statements = hash_statements(history_id, &all, |count| {
-            format!(
-                "SELECT commit_hash, parent_hash FROM commit_parents \
-                 WHERE history_id = ? AND commit_hash IN ({}) \
-                 ORDER BY commit_hash, parent_hash",
-                placeholders(count)
-            )
-        });
-        let rows: Vec<ParentDbRow> = query_rows_batched(self.db, &statements).await?;
-        for row in rows {
-            let child = hash_from_vec(row.commit_hash)?;
-            let parent = hash_from_vec(row.parent_hash)?;
-            out.entry(child).or_default().push(parent);
-        }
-        Ok(out)
+        self.for_repository(repository)
+            .parents(hashes)
+            .await
+            .map_err(storage_failure)
     }
 
     async fn closure(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         roots: &BTreeSet<Hash>,
         limit_failure: fn() -> Failure,
     ) -> std::result::Result<BTreeSet<Hash>, Failure> {
-        let mut out = BTreeSet::new();
-        if roots.is_empty() {
-            return Ok(out);
+        match self.for_repository(repository).closure(roots).await {
+            Ok(closure) => Ok(closure),
+            Err(ClosureError::TooLarge) => Err(limit_failure()),
+            Err(ClosureError::Storage(error)) => Err(storage_failure(error)),
         }
-        let all: Vec<Hash> = roots.iter().copied().collect();
-        for chunk in all.chunks(CLOSURE_BATCH) {
-            let sql = closure_sql(chunk.len());
-            let mut binds = Vec::with_capacity(chunk.len() + 1);
-            for hash in chunk {
-                binds.push(D1Type::Blob(&hash[..]));
-            }
-            binds.push(D1Type::Blob(history_id.as_bytes()));
-            let rows: Vec<ClosureDbRow> = query_rows(self.db, &sql, &binds).await?;
-            if rows.len() > MAX_CLOSURE_COMMITS {
-                return Err(limit_failure());
-            }
-            for row in rows {
-                out.insert(hash_from_vec(row.commit_hash)?);
-                if out.len() > MAX_CLOSURE_COMMITS {
-                    return Err(limit_failure());
-                }
-            }
-        }
-        Ok(out)
     }
 
     async fn tree_node_sizes(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         table: TreeTable,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, usize>, Failure> {
-        let mut out = BTreeMap::new();
-        let all: Vec<Hash> = hashes.iter().copied().collect();
-        let statements = hash_statements(history_id, &all, |count| {
-            format!(
-                "SELECT hash, length(node) AS size FROM {} \
-                 WHERE history_id = ? AND hash IN ({})",
-                table.name(),
-                placeholders(count)
-            )
-        });
-        let rows: Vec<HashSizeDbRow> = query_rows_batched(self.db, &statements).await?;
-        for row in rows {
-            let hash = hash_from_vec(row.hash)?;
-            let size = usize::try_from(row.size)
-                .map_err(|_| storage_failure("stored tree node size is negative"))?;
-            out.insert(hash, size);
-        }
-        Ok(out)
+        self.for_repository(repository)
+            .tree_node_sizes(table, hashes)
+            .await
+            .map_err(storage_failure)
     }
 
     async fn tree_nodes(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         table: TreeTable,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, Vec<u8>>, Failure> {
-        let mut out = BTreeMap::new();
-        let all: Vec<Hash> = hashes.iter().copied().collect();
-        let statements = hash_statements(history_id, &all, |count| {
-            format!(
-                "SELECT hash, node FROM {} \
-                 WHERE history_id = ? AND hash IN ({})",
-                table.name(),
-                placeholders(count)
-            )
-        });
-        let rows: Vec<NodeDbRow> = query_rows_batched(self.db, &statements).await?;
-        for row in rows {
-            out.insert(hash_from_vec(row.hash)?, row.node);
-        }
-        Ok(out)
+        self.for_repository(repository)
+            .tree_nodes(table, hashes)
+            .await
+            .map_err(storage_failure)
     }
 
     async fn blob_sizes(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, usize>, Failure> {
-        let mut out = BTreeMap::new();
-        let all: Vec<Hash> = hashes.iter().copied().collect();
-        let statements = hash_statements(history_id, &all, |count| {
-            format!(
-                "SELECT hash, length(payload) AS size FROM blobs \
-                 WHERE history_id = ? AND hash IN ({})",
-                placeholders(count)
-            )
-        });
-        let rows: Vec<HashSizeDbRow> = query_rows_batched(self.db, &statements).await?;
-        for row in rows {
-            let hash = hash_from_vec(row.hash)?;
-            let size = usize::try_from(row.size)
-                .map_err(|_| storage_failure("stored blob size is negative"))?;
-            out.insert(hash, size);
-        }
-        Ok(out)
+        self.for_repository(repository)
+            .blob_sizes(hashes)
+            .await
+            .map_err(storage_failure)
     }
 
     async fn blobs(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, Vec<u8>>, Failure> {
-        let mut out = BTreeMap::new();
-        let all: Vec<Hash> = hashes.iter().copied().collect();
-        let statements = hash_statements(history_id, &all, |count| {
-            format!(
-                "SELECT hash, payload FROM blobs \
-                 WHERE history_id = ? AND hash IN ({})",
-                placeholders(count)
-            )
-        });
-        let rows: Vec<BlobDbRow> = query_rows_batched(self.db, &statements).await?;
-        for row in rows {
-            out.insert(hash_from_vec(row.hash)?, row.payload);
+        self.for_repository(repository)
+            .blobs(hashes)
+            .await
+            .map_err(storage_failure)
+    }
+}
+
+impl PushStore for D1FetchStore<'_> {
+    async fn blobs_exist(
+        &self,
+        repository: &Repository,
+        hashes: &BTreeSet<Hash>,
+    ) -> std::result::Result<BTreeSet<Hash>, Failure> {
+        self.for_repository(repository)
+            .blobs_exist(hashes)
+            .await
+            .map_err(storage_failure)
+    }
+
+    async fn region_sizes(
+        &self,
+        repository: &Repository,
+        hashes: &BTreeSet<Hash>,
+    ) -> std::result::Result<BTreeMap<Hash, u64>, Failure> {
+        self.for_repository(repository)
+            .region_sizes(hashes)
+            .await
+            .map_err(storage_failure)
+    }
+
+    async fn apply_push(
+        &mut self,
+        repository: &Repository,
+        writes: &PushWrites,
+    ) -> std::result::Result<(), Failure> {
+        let repo = self.for_repository(repository);
+        let now = super::auth::now_millis();
+        match repo.apply_push(writes, now).await {
+            Ok(()) => Ok(()),
+            Err(PushApplyError::RefChanged) => Err(conflict_failure(
+                "ref_changed",
+                String::from("a ref changed while the push was being applied"),
+            )),
+            Err(PushApplyError::TooManyStatements(statements)) => Err(validation_failure(
+                "payload_too_large",
+                format!(
+                    "push requires {statements} statements, exceeding cap {MAX_PUSH_STATEMENTS}"
+                ),
+            )),
+            Err(PushApplyError::Storage(error)) => Err(storage_failure(error)),
         }
-        Ok(out)
     }
 }
 
@@ -878,7 +606,7 @@ struct HaveTrees {
 
 async fn collect_have_trees<S: FetchStore>(
     store: &S,
-    history_id: &Uuid,
+    repository: &Repository,
     root_hashes: BTreeSet<Hash>,
 ) -> std::result::Result<HaveTrees, Failure> {
     let mut have = HaveTrees {
@@ -892,7 +620,7 @@ async fn collect_have_trees<S: FetchStore>(
     let mut remaining = HAVE_TREE_BYTES;
     let mut dims = BTreeSet::new();
     let root_sizes = store
-        .tree_node_sizes(history_id, TreeTable::Root, &have.roots)
+        .tree_node_sizes(repository, TreeTable::Root, &have.roots)
         .await?;
     for batch in node_batches(&root_sizes)? {
         let bytes = batch_bytes(&batch, &root_sizes);
@@ -901,7 +629,7 @@ async fn collect_have_trees<S: FetchStore>(
         }
         remaining -= bytes;
         let root_nodes = store
-            .tree_nodes(history_id, TreeTable::Root, &batch)
+            .tree_nodes(repository, TreeTable::Root, &batch)
             .await?;
         for (hash, node) in root_nodes {
             dims.extend(root_children(hash, &node)?);
@@ -915,7 +643,7 @@ async fn collect_have_trees<S: FetchStore>(
     let mut regions = BTreeSet::new();
     let mut region_coords: BTreeMap<RegionCoord, BTreeSet<Hash>> = BTreeMap::new();
     let dim_sizes = store
-        .tree_node_sizes(history_id, TreeTable::Dim, &have.dims)
+        .tree_node_sizes(repository, TreeTable::Dim, &have.dims)
         .await?;
     for batch in node_batches(&dim_sizes)? {
         let bytes = batch_bytes(&batch, &dim_sizes);
@@ -923,7 +651,7 @@ async fn collect_have_trees<S: FetchStore>(
             break;
         }
         remaining -= bytes;
-        let dim_nodes = store.tree_nodes(history_id, TreeTable::Dim, &batch).await?;
+        let dim_nodes = store.tree_nodes(repository, TreeTable::Dim, &batch).await?;
         for (hash, node) in dim_nodes {
             for (coord, region) in dim_entries(hash, &node)? {
                 regions.insert(region);
@@ -1002,14 +730,14 @@ fn node_batches(
 
 async fn append_blobs<S: FetchStore>(
     store: &S,
-    history_id: &Uuid,
+    repository: &Repository,
     hashes: &BTreeSet<Hash>,
     out: &mut Vec<u8>,
 ) -> std::result::Result<(), Failure> {
-    let sizes = store.blob_sizes(history_id, hashes).await?;
+    let sizes = store.blob_sizes(repository, hashes).await?;
     require_loaded(hashes, &sizes, "blob")?;
     for batch in blob_batches(&sizes)? {
-        let blobs = store.blobs(history_id, &batch).await?;
+        let blobs = store.blobs(repository, &batch).await?;
         require_loaded(&batch, &blobs, "blob")?;
         for (hash, payload) in blobs {
             write_record(
@@ -1030,7 +758,7 @@ async fn append_blobs<S: FetchStore>(
 /// response is not resident twice.
 async fn append_want_objects<S: FetchStore>(
     store: &S,
-    history_id: &Uuid,
+    repository: &Repository,
     root_hashes: &BTreeSet<Hash>,
     have: &HaveTrees,
     out: &mut Vec<u8>,
@@ -1039,12 +767,12 @@ async fn append_want_objects<S: FetchStore>(
     let mut dims_requested = BTreeSet::new();
     if !roots_requested.is_empty() {
         let sizes = store
-            .tree_node_sizes(history_id, TreeTable::Root, &roots_requested)
+            .tree_node_sizes(repository, TreeTable::Root, &roots_requested)
             .await?;
         require_loaded(&roots_requested, &sizes, "root tree node")?;
         for batch in node_batches(&sizes)? {
             let roots = store
-                .tree_nodes(history_id, TreeTable::Root, &batch)
+                .tree_nodes(repository, TreeTable::Root, &batch)
                 .await?;
             require_loaded(&batch, &roots, "root tree node")?;
             for (hash, node) in roots {
@@ -1068,11 +796,11 @@ async fn append_want_objects<S: FetchStore>(
     let mut candidate_have_regions = BTreeSet::new();
     if !dims_requested.is_empty() {
         let sizes = store
-            .tree_node_sizes(history_id, TreeTable::Dim, &dims_requested)
+            .tree_node_sizes(repository, TreeTable::Dim, &dims_requested)
             .await?;
         require_loaded(&dims_requested, &sizes, "dim tree node")?;
         for batch in node_batches(&sizes)? {
-            let dims = store.tree_nodes(history_id, TreeTable::Dim, &batch).await?;
+            let dims = store.tree_nodes(repository, TreeTable::Dim, &batch).await?;
             require_loaded(&batch, &dims, "dim tree node")?;
             for (hash, node) in dims {
                 for (coord, child) in dim_entries(hash, &node)? {
@@ -1102,7 +830,7 @@ async fn append_want_objects<S: FetchStore>(
     let mut remaining = have.remaining_bytes;
     if !candidate_have_regions.is_empty() && remaining > 0 {
         let sizes = store
-            .tree_node_sizes(history_id, TreeTable::Region, &candidate_have_regions)
+            .tree_node_sizes(repository, TreeTable::Region, &candidate_have_regions)
             .await?;
         for batch in node_batches(&sizes)? {
             let bytes = batch_bytes(&batch, &sizes);
@@ -1111,7 +839,7 @@ async fn append_want_objects<S: FetchStore>(
             }
             remaining -= bytes;
             let regions = store
-                .tree_nodes(history_id, TreeTable::Region, &batch)
+                .tree_nodes(repository, TreeTable::Region, &batch)
                 .await?;
             for (hash, node) in regions {
                 have_blobs.extend(region_children(hash, &node)?);
@@ -1122,12 +850,12 @@ async fn append_want_objects<S: FetchStore>(
     let mut blobs_requested = BTreeSet::new();
     if !regions_requested.is_empty() {
         let sizes = store
-            .tree_node_sizes(history_id, TreeTable::Region, &regions_requested)
+            .tree_node_sizes(repository, TreeTable::Region, &regions_requested)
             .await?;
         require_loaded(&regions_requested, &sizes, "region tree node")?;
         for batch in node_batches(&sizes)? {
             let regions = store
-                .tree_nodes(history_id, TreeTable::Region, &batch)
+                .tree_nodes(repository, TreeTable::Region, &batch)
                 .await?;
             require_loaded(&batch, &regions, "region tree node")?;
             for (hash, node) in regions {
@@ -1147,7 +875,7 @@ async fn append_want_objects<S: FetchStore>(
         }
     }
 
-    append_blobs(store, history_id, &blobs_requested, out).await
+    append_blobs(store, repository, &blobs_requested, out).await
 }
 
 fn record_encoded_len(record: &ObjectRecord) -> std::result::Result<usize, Failure> {
@@ -1223,7 +951,7 @@ async fn fetch_stream<S: FetchStore>(
         None
     } else {
         let closure = store
-            .closure(&repository.history_id, &ref_tips, closure_too_large)
+            .closure(&repository, &ref_tips, closure_too_large)
             .await?;
         if let Some(&want) = parsed.want.iter().find(|hash| !closure.contains(*hash)) {
             return Err(commit_not_found(want, organization, name));
@@ -1247,7 +975,7 @@ async fn fetch_stream<S: FetchStore>(
             (None, parsed.have.intersection(allowed).copied().collect())
         } else {
             let closure = store
-                .closure(&repository.history_id, &parsed.want, closure_too_large)
+                .closure(&repository, &parsed.want, closure_too_large)
                 .await?;
             let mut known: BTreeSet<Hash> = closure.union(&ref_tips).copied().collect();
             let unknown: BTreeSet<Hash> = parsed.have.difference(&known).copied().collect();
@@ -1257,11 +985,11 @@ async fn fetch_stream<S: FetchStore>(
                 // full ref closure when the client offered a stored commit
                 // outside the wanted closure, so stale or synthetic hashes
                 // still avoid the walk.
-                let existing = store.commits(&repository.history_id, &unknown).await?;
+                let existing = store.commits(&repository, &unknown).await?;
                 if !existing.is_empty() {
                     known.extend(
                         store
-                            .closure(&repository.history_id, &ref_tips, closure_too_large)
+                            .closure(&repository, &ref_tips, closure_too_large)
                             .await?,
                     );
                 }
@@ -1273,7 +1001,7 @@ async fn fetch_stream<S: FetchStore>(
         };
 
     let have_closure = store
-        .closure(&repository.history_id, &have_reachable, closure_too_large)
+        .closure(&repository, &have_reachable, closure_too_large)
         .await?;
     if parsed.want.is_subset(&have_closure) {
         return Ok(Vec::new());
@@ -1282,7 +1010,7 @@ async fn fetch_stream<S: FetchStore>(
         Some(closure) => closure,
         None => {
             store
-                .closure(&repository.history_id, &parsed.want, closure_too_large)
+                .closure(&repository, &parsed.want, closure_too_large)
                 .await?
         }
     };
@@ -1294,20 +1022,14 @@ async fn fetch_stream<S: FetchStore>(
     // Only the have seed commits (ref targets and graph tips) anchor tree
     // subtraction; walking every commit in the have closure would make an
     // incremental fetch pay for the entire history on every request.
-    let have_seeds = store
-        .commits(&repository.history_id, &have_reachable)
-        .await?;
+    let have_seeds = store.commits(&repository, &have_reachable).await?;
     require_loaded(&have_reachable, &have_seeds, "commit")?;
     let have_tree_roots: BTreeSet<Hash> = have_seeds.values().map(|row| row.root).collect();
-    let have_trees = collect_have_trees(store, &repository.history_id, have_tree_roots).await?;
+    let have_trees = collect_have_trees(store, &repository, have_tree_roots).await?;
 
-    let commit_rows = store
-        .commits(&repository.history_id, &serve_commits)
-        .await?;
+    let commit_rows = store.commits(&repository, &serve_commits).await?;
     require_loaded(&serve_commits, &commit_rows, "commit")?;
-    let mut parents = store
-        .parents(&repository.history_id, &serve_commits)
-        .await?;
+    let mut parents = store.parents(&repository, &serve_commits).await?;
     for list in parents.values_mut() {
         list.sort_unstable();
         list.dedup();
@@ -1328,14 +1050,7 @@ async fn fetch_stream<S: FetchStore>(
         });
         write_record(&mut out, &record)?;
     }
-    append_want_objects(
-        store,
-        &repository.history_id,
-        &tree_roots,
-        &have_trees,
-        &mut out,
-    )
-    .await?;
+    append_want_objects(store, &repository, &tree_roots, &have_trees, &mut out).await?;
     Ok(out)
 }
 
@@ -1422,13 +1137,13 @@ pub async fn fetch(mut req: Request, ctx: RouteContext<AllowedOrigin>) -> Result
 trait PushStore: FetchStore {
     async fn blobs_exist(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeSet<Hash>, Failure>;
 
     async fn region_sizes(
         &self,
-        history_id: &Uuid,
+        repository: &Repository,
         hashes: &BTreeSet<Hash>,
     ) -> std::result::Result<BTreeMap<Hash, u64>, Failure>;
 
@@ -1457,19 +1172,6 @@ struct ParsedPush {
     dims: BTreeMap<Hash, Vec<u8>>,
     regions: BTreeMap<Hash, Vec<u8>>,
     blobs: BTreeMap<Hash, Vec<u8>>,
-}
-
-/// All writes one accepted push applies in one transaction.
-#[derive(Debug, Default)]
-struct PushWrites {
-    blobs: Vec<(Hash, Vec<u8>)>,
-    roots: Vec<(Hash, Vec<u8>)>,
-    dims: Vec<(Hash, Vec<u8>)>,
-    regions: Vec<(Hash, Vec<u8>)>,
-    region_sizes: Vec<(Hash, u64)>,
-    dim_sizes: Vec<(Hash, u64)>,
-    commits: Vec<(Hash, Commit, Vec<Hash>)>,
-    commands: Vec<PushCommandWrite>,
 }
 
 /// Project how many statements [`PushStore::apply_push`] will send in its
@@ -1504,14 +1206,6 @@ fn check_push_statement_budget(writes: &PushWrites) -> std::result::Result<(), F
         ));
     }
     Ok(())
-}
-
-/// One ref move written by [`PushStore::apply_push`].
-#[derive(Debug, Clone)]
-struct PushCommandWrite {
-    name: Ref,
-    old: Option<Hash>,
-    new: Option<Hash>,
 }
 
 /// One ref result in a successful push report.
@@ -1847,7 +1541,7 @@ fn parse_push_body(body: &[u8]) -> std::result::Result<ParsedPush, Failure> {
 
 async fn require_stored_commits<S: PushStore>(
     store: &S,
-    history_id: &Uuid,
+    repository: &Repository,
     needed: &BTreeSet<Hash>,
     incoming: &BTreeMap<Hash, Commit>,
 ) -> std::result::Result<(), Failure> {
@@ -1859,7 +1553,7 @@ async fn require_stored_commits<S: PushStore>(
     if missing.is_empty() {
         return Ok(());
     }
-    let stored = store.commits(history_id, &missing).await?;
+    let stored = store.commits(repository, &missing).await?;
     if let Some(hash) = missing.iter().find(|hash| !stored.contains_key(*hash)) {
         return Err(validation_failure(
             "missing_object",
@@ -1874,7 +1568,7 @@ async fn require_stored_commits<S: PushStore>(
 
 async fn validate_push_objects<S: PushStore>(
     store: &S,
-    history_id: &Uuid,
+    repository: &Repository,
     parsed: &ParsedPush,
 ) -> std::result::Result<(), Failure> {
     let mut all_parents = BTreeSet::new();
@@ -1888,10 +1582,10 @@ async fn validate_push_objects<S: PushStore>(
             needed_roots.insert(root);
         }
     }
-    require_stored_commits(store, history_id, &all_parents, &parsed.commits).await?;
+    require_stored_commits(store, repository, &all_parents, &parsed.commits).await?;
     if !needed_roots.is_empty() {
         let stored = store
-            .tree_node_sizes(history_id, TreeTable::Root, &needed_roots)
+            .tree_node_sizes(repository, TreeTable::Root, &needed_roots)
             .await?;
         if let Some(hash) = needed_roots.iter().find(|hash| !stored.contains_key(*hash)) {
             return Err(validation_failure(
@@ -1918,7 +1612,7 @@ async fn validate_push_objects<S: PushStore>(
     }
     if !needed_dims.is_empty() {
         let stored = store
-            .tree_node_sizes(history_id, TreeTable::Dim, &needed_dims)
+            .tree_node_sizes(repository, TreeTable::Dim, &needed_dims)
             .await?;
         if let Some(hash) = needed_dims.iter().find(|hash| !stored.contains_key(*hash)) {
             return Err(validation_failure(
@@ -1945,7 +1639,7 @@ async fn validate_push_objects<S: PushStore>(
     }
     if !needed_regions.is_empty() {
         let stored = store
-            .tree_node_sizes(history_id, TreeTable::Region, &needed_regions)
+            .tree_node_sizes(repository, TreeTable::Region, &needed_regions)
             .await?;
         if let Some(hash) = needed_regions
             .iter()
@@ -1977,7 +1671,7 @@ async fn validate_push_objects<S: PushStore>(
         }
     }
     if !needed_blobs.is_empty() {
-        let stored = store.blobs_exist(history_id, &needed_blobs).await?;
+        let stored = store.blobs_exist(repository, &needed_blobs).await?;
         if let Some(hash) = needed_blobs.iter().find(|hash| !stored.contains(*hash)) {
             return Err(validation_failure(
                 "missing_object",
@@ -1993,13 +1687,13 @@ async fn validate_push_objects<S: PushStore>(
             target_commits.insert(new);
         }
     }
-    require_stored_commits(store, history_id, &target_commits, &parsed.commits).await?;
+    require_stored_commits(store, repository, &target_commits, &parsed.commits).await?;
     Ok(())
 }
 
 async fn is_ancestor_server<S: PushStore>(
     store: &S,
-    history_id: &Uuid,
+    repository: &Repository,
     incoming: &BTreeMap<Hash, Commit>,
     ancestor: Hash,
     descendant: Hash,
@@ -2027,7 +1721,7 @@ async fn is_ancestor_server<S: PushStore>(
         return Ok(false);
     }
     let closure = store
-        .closure(history_id, &stored_roots, push_closure_too_large)
+        .closure(repository, &stored_roots, push_closure_too_large)
         .await?;
     Ok(closure.contains(&ancestor))
 }
@@ -2060,7 +1754,7 @@ fn sum_sizes(
 /// node, reusing stored size rows for objects an incremental push omitted.
 async fn compute_push_sizes<S: PushStore>(
     store: &S,
-    history_id: &Uuid,
+    repository: &Repository,
     parsed: &ParsedPush,
 ) -> std::result::Result<PushSizes, Failure> {
     let mut blob_sizes = BTreeMap::new();
@@ -2084,7 +1778,7 @@ async fn compute_push_sizes<S: PushStore>(
         .copied()
         .collect();
     if !missing_blobs.is_empty() {
-        let stored = store.blob_sizes(history_id, &missing_blobs).await?;
+        let stored = store.blob_sizes(repository, &missing_blobs).await?;
         require_loaded(&missing_blobs, &stored, "blob")?;
         for (hash, size) in stored {
             let size =
@@ -2116,7 +1810,7 @@ async fn compute_push_sizes<S: PushStore>(
         .copied()
         .collect();
     if !missing_regions.is_empty() {
-        let stored = store.region_sizes(history_id, &missing_regions).await?;
+        let stored = store.region_sizes(repository, &missing_regions).await?;
         region_sizes.extend(stored);
         let legacy: BTreeSet<Hash> = missing_regions
             .iter()
@@ -2125,7 +1819,7 @@ async fn compute_push_sizes<S: PushStore>(
             .collect();
         if !legacy.is_empty() {
             let nodes = store
-                .tree_nodes(history_id, TreeTable::Region, &legacy)
+                .tree_nodes(repository, TreeTable::Region, &legacy)
                 .await?;
             require_loaded(&legacy, &nodes, "region tree node")?;
             let mut legacy_blobs: BTreeMap<Hash, BTreeSet<Hash>> = BTreeMap::new();
@@ -2143,7 +1837,7 @@ async fn compute_push_sizes<S: PushStore>(
                 .copied()
                 .collect();
             if !missing_blobs.is_empty() {
-                let stored = store.blob_sizes(history_id, &missing_blobs).await?;
+                let stored = store.blob_sizes(repository, &missing_blobs).await?;
                 require_loaded(&missing_blobs, &stored, "blob")?;
                 for (hash, size) in stored {
                     let size = u64::try_from(size)
@@ -2184,7 +1878,7 @@ async fn push_stream<S: PushStore>(
         .map(|entry| (entry.name, entry.commit))
         .collect();
 
-    validate_push_objects(store, &repository.history_id, &parsed).await?;
+    validate_push_objects(store, &repository, &parsed).await?;
 
     for command in &parsed.commands {
         let full = command.name.full_name();
@@ -2225,14 +1919,9 @@ async fn push_stream<S: PushStore>(
                             ));
                         }
                         RefKind::Branch | RefKind::Remote => {
-                            let descendant = is_ancestor_server(
-                                store,
-                                &repository.history_id,
-                                &parsed.commits,
-                                old,
-                                new,
-                            )
-                            .await?;
+                            let descendant =
+                                is_ancestor_server(store, &repository, &parsed.commits, old, new)
+                                    .await?;
                             if !descendant {
                                 return Err(conflict_failure(
                                     "not_continuing",
@@ -2276,7 +1965,7 @@ async fn push_stream<S: PushStore>(
         })
         .collect();
     commits.sort_by_key(|(hash, _, _)| *hash);
-    let sizes = compute_push_sizes(store, &repository.history_id, &parsed).await?;
+    let sizes = compute_push_sizes(store, &repository, &parsed).await?;
 
     let writes = PushWrites {
         blobs: parsed.blobs.into_iter().collect(),
@@ -2299,31 +1988,6 @@ async fn push_stream<S: PushStore>(
     check_push_statement_budget(&writes)?;
     store.apply_push(&repository, &writes).await?;
     Ok(PushReport { refs: results })
-}
-
-enum PushBind<'a> {
-    Blob(&'a [u8]),
-    Text(&'a str),
-    Int(i64),
-    Null,
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn prepare_push(
-    db: &D1Database,
-    sql: &str,
-    binds: &[PushBind<'_>],
-) -> std::result::Result<D1PreparedStatement, Failure> {
-    let values: Vec<JsValue> = binds
-        .iter()
-        .map(|bind| match bind {
-            PushBind::Blob(value) => JsValue::from(&D1Type::Blob(value)),
-            PushBind::Text(value) => JsValue::from(&D1Type::Text(value)),
-            PushBind::Int(value) => JsValue::from_f64(*value as f64),
-            PushBind::Null => JsValue::NULL,
-        })
-        .collect();
-    db.prepare(sql).bind(&values).map_err(storage_failure)
 }
 
 /// Resolve the repository named by (?1, ?2) and whether user ?3 belongs to
@@ -2425,308 +2089,15 @@ pub async fn push(mut req: Request, ctx: RouteContext<AllowedOrigin>) -> Result<
     }
 }
 
-#[derive(Deserialize)]
-struct HashRow {
-    hash: Vec<u8>,
-}
-
-const INSERT_BLOB: &str = "\
-INSERT OR IGNORE INTO blobs (history_id, hash, payload) VALUES (?1, ?2, ?3)";
-const INSERT_REGION_SIZE: &str = "\
-INSERT OR IGNORE INTO region_tree_sizes (history_id, hash, bytes) VALUES (?1, ?2, ?3)";
-const INSERT_DIM_SIZE: &str = "\
-INSERT OR IGNORE INTO dim_tree_sizes (history_id, hash, bytes) VALUES (?1, ?2, ?3)";
-const INSERT_ROOT: &str = "\
-INSERT OR IGNORE INTO root_tree (history_id, hash, node) VALUES (?1, ?2, ?3)";
-const INSERT_DIM: &str = "\
-INSERT OR IGNORE INTO dim_tree (history_id, hash, node) VALUES (?1, ?2, ?3)";
-const INSERT_REGION: &str = "\
-INSERT OR IGNORE INTO region_tree (history_id, hash, node) VALUES (?1, ?2, ?3)";
-const INSERT_COMMIT: &str = "\
-INSERT OR IGNORE INTO commits (history_id, commit_hash, created_at_ms, root_hash)
-VALUES (?1, ?2, ?3, ?4)";
-const INSERT_PARENT: &str = "\
-INSERT OR IGNORE INTO commit_parents (history_id, commit_hash, parent_hash)
-VALUES (?1, ?2, ?3)";
-/// Marker carried in [`GUARD_REF`]'s invalid JSON path so a CAS conflict can
-/// be told apart from unrelated batch errors.
-const REF_CHANGED_GUARD_MARKER: &str = "sekai push ref changed";
-const GUARD_REF: &str = "\
-SELECT CASE
-    WHEN (SELECT commit_hash FROM refs WHERE repository_id = ?1 AND name = ?2) IS ?3
-    THEN 1
-    ELSE json_extract('{}', 'sekai push ref changed')
-END";
-
-fn is_ref_changed_message(message: &str) -> bool {
-    message.contains(REF_CHANGED_GUARD_MARKER)
-}
-const INSERT_REF: &str = "\
-INSERT INTO refs (repository_id, history_id, name, commit_hash, created_at_ms)
-VALUES (?1, ?2, ?3, ?4, ?5)";
-const UPDATE_REF: &str = "\
-UPDATE refs SET commit_hash = ?1 WHERE repository_id = ?2 AND name = ?3";
-const DELETE_REF: &str = "\
-DELETE FROM refs WHERE repository_id = ?1 AND name = ?2";
-
-async fn stored_tree_sizes(
-    db: &D1Database,
-    history_id: &Uuid,
-    table: &str,
-    hashes: &BTreeSet<Hash>,
-) -> std::result::Result<BTreeMap<Hash, u64>, Failure> {
-    let mut out = BTreeMap::new();
-    let all: Vec<Hash> = hashes.iter().copied().collect();
-    let statements = hash_statements(history_id, &all, |count| {
-        format!(
-            "SELECT hash, bytes AS size FROM {table} \
-             WHERE history_id = ? AND hash IN ({})",
-            placeholders(count)
-        )
-    });
-    let rows: Vec<HashSizeDbRow> = query_rows_batched(db, &statements).await?;
-    for row in rows {
-        let hash = hash_from_vec(row.hash)?;
-        let size =
-            u64::try_from(row.size).map_err(|_| storage_failure("stored tree size is negative"))?;
-        out.insert(hash, size);
-    }
-    Ok(out)
-}
-
-impl PushStore for D1FetchStore<'_> {
-    async fn blobs_exist(
-        &self,
-        history_id: &Uuid,
-        hashes: &BTreeSet<Hash>,
-    ) -> std::result::Result<BTreeSet<Hash>, Failure> {
-        let mut out = BTreeSet::new();
-        let all: Vec<Hash> = hashes.iter().copied().collect();
-        for chunk in all.chunks(QUERY_BATCH) {
-            let sql = format!(
-                "SELECT hash FROM blobs WHERE history_id = ? AND hash IN ({})",
-                placeholders(chunk.len())
-            );
-            let mut binds = Vec::with_capacity(chunk.len() + 1);
-            binds.push(D1Type::Blob(history_id.as_bytes()));
-            for hash in chunk {
-                binds.push(D1Type::Blob(&hash[..]));
-            }
-            let rows: Vec<HashRow> = query_rows(self.db, &sql, &binds).await?;
-            for row in rows {
-                out.insert(hash_from_vec(row.hash)?);
-            }
-        }
-        Ok(out)
-    }
-
-    async fn region_sizes(
-        &self,
-        history_id: &Uuid,
-        hashes: &BTreeSet<Hash>,
-    ) -> std::result::Result<BTreeMap<Hash, u64>, Failure> {
-        stored_tree_sizes(self.db, history_id, "region_tree_sizes", hashes).await
-    }
-
-    async fn apply_push(
-        &mut self,
-        repository: &Repository,
-        writes: &PushWrites,
-    ) -> std::result::Result<(), Failure> {
-        let history = repository.history_id.as_bytes();
-        let repo = repository.id.as_bytes();
-        let mut statements = Vec::new();
-
-        for command in &writes.commands {
-            let full = command.name.full_name();
-            let old_hash = command.old;
-            let guard_binds = [
-                PushBind::Blob(repo),
-                PushBind::Text(&full),
-                old_hash
-                    .as_ref()
-                    .map_or(PushBind::Null, |hash| PushBind::Blob(&hash[..])),
-            ];
-            statements.push(prepare_push(self.db, GUARD_REF, &guard_binds)?);
-        }
-
-        for (hash, payload) in &writes.blobs {
-            statements.push(prepare_push(
-                self.db,
-                INSERT_BLOB,
-                &[
-                    PushBind::Blob(history),
-                    PushBind::Blob(hash),
-                    PushBind::Blob(payload),
-                ],
-            )?);
-        }
-        for (hash, node) in &writes.regions {
-            statements.push(prepare_push(
-                self.db,
-                INSERT_REGION,
-                &[
-                    PushBind::Blob(history),
-                    PushBind::Blob(hash),
-                    PushBind::Blob(node),
-                ],
-            )?);
-        }
-        for (hash, bytes) in &writes.region_sizes {
-            let bytes = i64::try_from(*bytes)
-                .map_err(|_| storage_failure("region tree size overflows SQLite integer"))?;
-            statements.push(prepare_push(
-                self.db,
-                INSERT_REGION_SIZE,
-                &[
-                    PushBind::Blob(history),
-                    PushBind::Blob(hash),
-                    PushBind::Int(bytes),
-                ],
-            )?);
-        }
-        for (hash, node) in &writes.dims {
-            statements.push(prepare_push(
-                self.db,
-                INSERT_DIM,
-                &[
-                    PushBind::Blob(history),
-                    PushBind::Blob(hash),
-                    PushBind::Blob(node),
-                ],
-            )?);
-        }
-        for (hash, bytes) in &writes.dim_sizes {
-            let bytes = i64::try_from(*bytes)
-                .map_err(|_| storage_failure("dim tree size overflows SQLite integer"))?;
-            statements.push(prepare_push(
-                self.db,
-                INSERT_DIM_SIZE,
-                &[
-                    PushBind::Blob(history),
-                    PushBind::Blob(hash),
-                    PushBind::Int(bytes),
-                ],
-            )?);
-        }
-        for (hash, node) in &writes.roots {
-            statements.push(prepare_push(
-                self.db,
-                INSERT_ROOT,
-                &[
-                    PushBind::Blob(history),
-                    PushBind::Blob(hash),
-                    PushBind::Blob(node),
-                ],
-            )?);
-        }
-        for (hash, commit, _parents) in &writes.commits {
-            let timestamp = i64::try_from(commit.created_at_ms)
-                .map_err(|_| storage_failure("commit timestamp out of range"))?;
-            statements.push(prepare_push(
-                self.db,
-                INSERT_COMMIT,
-                &[
-                    PushBind::Blob(history),
-                    PushBind::Blob(hash),
-                    PushBind::Int(timestamp),
-                    PushBind::Blob(commit.root.as_bytes()),
-                ],
-            )?);
-        }
-        for (hash, _commit, parents) in &writes.commits {
-            for parent in parents {
-                statements.push(prepare_push(
-                    self.db,
-                    INSERT_PARENT,
-                    &[
-                        PushBind::Blob(history),
-                        PushBind::Blob(hash),
-                        PushBind::Blob(parent),
-                    ],
-                )?);
-            }
-        }
-
-        let now = super::auth::now_millis();
-        for command in &writes.commands {
-            let full = command.name.full_name();
-            match (command.old, command.new) {
-                (_, None) => {
-                    statements.push(prepare_push(
-                        self.db,
-                        DELETE_REF,
-                        &[PushBind::Blob(repo), PushBind::Text(&full)],
-                    )?);
-                }
-                (Some(_), Some(new)) => {
-                    statements.push(prepare_push(
-                        self.db,
-                        UPDATE_REF,
-                        &[
-                            PushBind::Blob(&new),
-                            PushBind::Blob(repo),
-                            PushBind::Text(&full),
-                        ],
-                    )?);
-                }
-                (None, Some(new)) => {
-                    statements.push(prepare_push(
-                        self.db,
-                        INSERT_REF,
-                        &[
-                            PushBind::Blob(repo),
-                            PushBind::Blob(history),
-                            PushBind::Text(&full),
-                            PushBind::Blob(&new),
-                            PushBind::Int(now),
-                        ],
-                    )?);
-                }
-            }
-        }
-
-        if statements.len() > MAX_PUSH_STATEMENTS {
-            return Err(validation_failure(
-                "payload_too_large",
-                format!(
-                    "push requires {} statements, exceeding cap {MAX_PUSH_STATEMENTS}",
-                    statements.len()
-                ),
-            ));
-        }
-        match self.db.batch(statements).await {
-            Ok(_) => Ok(()),
-            Err(err) => {
-                // `GUARD_REF` aborts a conflicting CAS by raising SQLite's
-                // bad-JSON-path error from json_extract(), the only
-                // batch-level failure signal D1 exposes. The path marker
-                // isolates that abort from unrelated statement failures.
-                let message = err.to_string();
-                let guard_aborted = is_ref_changed_message(&message)
-                    || matches!(
-                        &err,
-                        worker::Error::D1(source)
-                            if is_ref_changed_message(&source.cause())
-                    );
-                if guard_aborted {
-                    Err(conflict_failure(
-                        "ref_changed",
-                        String::from("a ref changed while the push was being applied"),
-                    ))
-                } else {
-                    Err(storage_failure(err))
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    use crate::repository::{
+        GUARD_REF, REF_CHANGED_GUARD_MARKER, UPDATE_REF, closure_sql, hash_statements,
+        is_ref_changed_message, placeholders,
+    };
     use sekai_storage::commit_hash;
     use sekai_util::{Dimension, RegionKind, hash_bytes};
     use sqlx::Row;
@@ -2854,7 +2225,7 @@ mod tests {
 
         async fn commits(
             &self,
-            _history_id: &Uuid,
+            _repository: &Repository,
             hashes: &BTreeSet<Hash>,
         ) -> std::result::Result<BTreeMap<Hash, CommitRow>, Failure> {
             self.commit_requests.borrow_mut().push(hashes.clone());
@@ -2866,7 +2237,7 @@ mod tests {
 
         async fn parents(
             &self,
-            _history_id: &Uuid,
+            _repository: &Repository,
             hashes: &BTreeSet<Hash>,
         ) -> std::result::Result<BTreeMap<Hash, Vec<Hash>>, Failure> {
             Ok(hashes
@@ -2877,7 +2248,7 @@ mod tests {
 
         async fn closure(
             &self,
-            _history_id: &Uuid,
+            _repository: &Repository,
             roots: &BTreeSet<Hash>,
             limit_failure: fn() -> Failure,
         ) -> std::result::Result<BTreeSet<Hash>, Failure> {
@@ -2900,7 +2271,7 @@ mod tests {
 
         async fn tree_node_sizes(
             &self,
-            _history_id: &Uuid,
+            _repository: &Repository,
             table: TreeTable,
             hashes: &BTreeSet<Hash>,
         ) -> std::result::Result<BTreeMap<Hash, usize>, Failure> {
@@ -2917,7 +2288,7 @@ mod tests {
 
         async fn tree_nodes(
             &self,
-            _history_id: &Uuid,
+            _repository: &Repository,
             table: TreeTable,
             hashes: &BTreeSet<Hash>,
         ) -> std::result::Result<BTreeMap<Hash, Vec<u8>>, Failure> {
@@ -2934,7 +2305,7 @@ mod tests {
 
         async fn blob_sizes(
             &self,
-            _history_id: &Uuid,
+            _repository: &Repository,
             hashes: &BTreeSet<Hash>,
         ) -> std::result::Result<BTreeMap<Hash, usize>, Failure> {
             Ok(hashes
@@ -2945,7 +2316,7 @@ mod tests {
 
         async fn blobs(
             &self,
-            _history_id: &Uuid,
+            _repository: &Repository,
             hashes: &BTreeSet<Hash>,
         ) -> std::result::Result<BTreeMap<Hash, Vec<u8>>, Failure> {
             Ok(subset_map(&self.blobs, hashes))
@@ -2956,7 +2327,7 @@ mod tests {
     impl PushStore for MemStore {
         async fn blobs_exist(
             &self,
-            _history_id: &Uuid,
+            _repository: &Repository,
             hashes: &BTreeSet<Hash>,
         ) -> std::result::Result<BTreeSet<Hash>, Failure> {
             Ok(hashes
@@ -2968,7 +2339,7 @@ mod tests {
 
         async fn region_sizes(
             &self,
-            _history_id: &Uuid,
+            _repository: &Repository,
             hashes: &BTreeSet<Hash>,
         ) -> std::result::Result<BTreeMap<Hash, u64>, Failure> {
             Ok(hashes

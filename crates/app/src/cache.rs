@@ -28,7 +28,7 @@ use core::time::Duration;
 
 use sekai_platform::thread::{JobSet as _, ThreadRunner};
 use sekai_platform::time::{Clock, Timer as _};
-use sekai_storage::{MetaStore as _, RegionNode, SekaiStore};
+use sekai_storage::{MetaStore as _, RegionNode, Repository as _, SekaiStore};
 use sekai_util::{
     CommitEntry, CommitId, McaHash, RegionHash, RegionKey, chunk_coord::ChunkCoord, hash_bytes,
 };

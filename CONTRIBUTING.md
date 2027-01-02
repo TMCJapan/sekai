@@ -79,6 +79,9 @@ Rules:
   `graph` / `refs` / `scopes` / `api` / `store`, plus the feature-gated
   `testing` fake); concrete database backends live in sibling crates such
   as `storage-local` and only communicate through the exported traits.
+  `Repository` is the shared object-graph/ref boundary hosted backends
+  such as `remote-worker` implement over D1; `MetaStore: Repository` adds
+  the local commit writes, worktree HEADs, scopes, remotes, and cache.
   Backend crates must not reach into each other.
 
 ## Safety Invariants
@@ -97,8 +100,9 @@ any exception in the PR body.
   `default-features = false`.
 - **`core` is pure policy; `storage` is the trait hub**: `core` owns the
   store-free staging policy over shared `util` types and re-exports every
-  util type at its root; `storage` owns the async `BlobStore`/`MetaStore`
-  traits (RPITIT; `MetaStore` includes the derived region-image cache),
+  util type at its root; `storage` owns the async `Repository`/`MetaStore`/
+  `BlobStore` traits (RPITIT; `MetaStore: Repository` adds the derived
+  region-image cache and local-only operations),
   the canonical snapshot-tree codec, and the generic tree/graph algorithms
   over the traits. `app` owns the store-touching orchestration (`plan_commit`,
   `record_commit`, `plan_rebuild`) and composes `core` policy with the

@@ -13,7 +13,7 @@ use core::str::FromStr;
 
 use sekai_platform::{thread::ThreadRunner, time::Clock};
 use sekai_remote_client::{RemoteClient, RemoteObject, RemoteRef};
-use sekai_storage::{DimNode, MetaStore as _, RegionNode, RootNode, TreeNodes};
+use sekai_storage::{DimNode, RegionNode, Repository as _, RootNode, TreeNodes};
 use sekai_util::{
     ChunkHash, Commit, CommitId, DimHash, Ref, RefKind, RefName, RegionHash, Remote, RemoteName,
     RootHash,

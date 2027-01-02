@@ -16,16 +16,16 @@ use sekai_storage::{DimNode, RegionNode, RootNode, TreeError};
 use sekai_util::{CommitId, DimHash, Dimension, RegionHash, RootHash};
 use serde::Deserialize;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use uuid::Uuid;
 use worker::{D1Database, D1Type};
 
 use crate::error::ApiError;
+use crate::repository::{
+    QUERY_BATCH, RemoteRepository, RootRow, SIZE_INSERT_ROWS, SizeTable, TreeTable,
+};
 
 type Hash = [u8; 32];
 
-/// Bound on bound parameters per D1 statement (kept below D1's limit).
-const QUERY_BATCH: usize = 60;
 /// Bound on statements per D1 batch call for listing lookups.
 const STATEMENT_BATCH: usize = 32;
 /// Bound on cached dimension-size statements issued for one listing. Larger
@@ -48,24 +48,6 @@ const MAX_LEGACY_WALK_HASHES: usize = 2048;
 /// query budget; histories reached after it is spent report zero.
 const MAX_LEGACY_WALK_STATEMENTS: usize = 256;
 
-/// Rows per multi-row size-cache insert (three bound parameters per row).
-const SIZE_INSERT_ROWS: usize = QUERY_BATCH / 3;
-
-/// Bound on statements per D1 batch while caching fallback sizes on read.
-const SIZE_INSERT_STATEMENTS: usize = 32;
-
-/// Active branch's commit for the repository addressed by (?1, ?2). The
-/// snapshot root is joined directly so the page pays one query before
-/// reading the cached dimension sizes.
-const SELECT_ACTIVE_ROOT: &str = "\
-SELECT r.history_id, rt.hash, rt.node
-FROM repositories r
-JOIN organizations o ON o.id = r.organization
-JOIN refs f ON f.repository_id = r.id AND f.name = 'refs/heads/main'
-JOIN commits c ON c.history_id = f.history_id AND c.commit_hash = f.commit_hash
-JOIN root_tree rt ON rt.history_id = c.history_id AND rt.hash = c.root_hash
-WHERE o.name = ?1 AND r.name = ?2";
-
 /// One dimension's stored capacity in the active snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct DimensionSize {
@@ -85,32 +67,6 @@ impl DimensionSize {
     }
 }
 
-#[derive(Deserialize)]
-struct RootRow {
-    #[serde(deserialize_with = "uuid::serde::bytes::deserialize")]
-    history_id: Uuid,
-    hash: Vec<u8>,
-    node: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct SizeRow {
-    hash: Vec<u8>,
-    bytes: i64,
-}
-
-#[derive(Deserialize)]
-struct NodeRow {
-    hash: Vec<u8>,
-    node: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct BlobSizeRow {
-    hash: Vec<u8>,
-    size: i64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TreeKind {
     Region,
@@ -118,6 +74,7 @@ enum TreeKind {
 }
 
 impl TreeKind {
+    #[cfg(test)]
     const fn node_table(self) -> &'static str {
         match self {
             Self::Region => "region_tree",
@@ -125,10 +82,25 @@ impl TreeKind {
         }
     }
 
+    #[cfg(test)]
     const fn size_table(self) -> &'static str {
         match self {
             Self::Region => "region_tree_sizes",
             Self::Dim => "dim_tree_sizes",
+        }
+    }
+
+    const fn table(self) -> TreeTable {
+        match self {
+            Self::Region => TreeTable::Region,
+            Self::Dim => TreeTable::Dim,
+        }
+    }
+
+    const fn size_kind(self) -> SizeTable {
+        match self {
+            Self::Region => SizeTable::Region,
+            Self::Dim => SizeTable::Dim,
         }
     }
 }
@@ -168,13 +140,6 @@ fn storage_error(detail: impl std::fmt::Display) -> ApiError {
     }
 }
 
-/// D1 numbers are JavaScript doubles, and `D1Type::Integer` narrows to i32;
-/// bind size values through the full 53-bit integer range instead.
-#[allow(clippy::cast_precision_loss)]
-const fn d1_size_number(bytes: i64) -> D1Type<'static> {
-    D1Type::Real(bytes as f64)
-}
-
 fn hash_from_vec(bytes: Vec<u8>) -> Result<Hash, ApiError> {
     bytes
         .try_into()
@@ -185,6 +150,7 @@ fn hex_hash(hash: Hash) -> String {
     CommitId(hash).to_string()
 }
 
+#[cfg(test)]
 fn placeholders(count: usize) -> String {
     let mut sql = String::with_capacity(count.saturating_mul(2));
     for index in 0..count {
@@ -214,72 +180,6 @@ pub(crate) fn dim_region_hashes(hash: Hash, node: &[u8]) -> Result<BTreeSet<Hash
         .iter()
         .map(|entry| *entry.hash().as_bytes())
         .collect())
-}
-
-async fn query_rows<T: DeserializeOwned>(
-    db: &D1Database,
-    sql: &str,
-    binds: &[D1Type<'_>],
-) -> Result<Vec<T>, ApiError> {
-    db.prepare(sql)
-        .bind_refs(binds)
-        .map_err(storage_error)?
-        .all()
-        .await
-        .map_err(storage_error)?
-        .results::<T>()
-        .map_err(storage_error)
-}
-
-/// Run one history-scoped `IN (...)` query per hash batch.
-async fn query_by_hashes<T: DeserializeOwned>(
-    db: &D1Database,
-    select: &str,
-    history_id: &Uuid,
-    hashes: &BTreeSet<Hash>,
-) -> Result<Vec<T>, ApiError> {
-    let mut rows = Vec::new();
-    let all: Vec<Hash> = hashes.iter().copied().collect();
-    for chunk in all.chunks(QUERY_BATCH) {
-        let sql = format!("{select} AND hash IN ({})", placeholders(chunk.len()));
-        let mut binds = Vec::with_capacity(chunk.len() + 1);
-        binds.push(D1Type::Blob(history_id.as_bytes()));
-        for hash in chunk {
-            binds.push(D1Type::Blob(&hash[..]));
-        }
-        rows.extend(query_rows::<T>(db, &sql, &binds).await?);
-    }
-    Ok(rows)
-}
-
-fn parse_size_rows(rows: Vec<SizeRow>) -> Result<BTreeMap<Hash, u64>, ApiError> {
-    let mut out = BTreeMap::new();
-    for row in rows {
-        let hash = hash_from_vec(row.hash)?;
-        let bytes = u64::try_from(row.bytes)
-            .map_err(|_| storage_error("stored dimension size is negative"))?;
-        out.insert(hash, bytes);
-    }
-    Ok(out)
-}
-
-fn parse_node_rows(rows: Vec<NodeRow>) -> Result<BTreeMap<Hash, Vec<u8>>, ApiError> {
-    let mut out = BTreeMap::new();
-    for row in rows {
-        out.insert(hash_from_vec(row.hash)?, row.node);
-    }
-    Ok(out)
-}
-
-fn parse_blob_size_rows(rows: Vec<BlobSizeRow>) -> Result<BTreeMap<Hash, u64>, ApiError> {
-    let mut out = BTreeMap::new();
-    for row in rows {
-        let hash = hash_from_vec(row.hash)?;
-        let size =
-            u64::try_from(row.size).map_err(|_| storage_error("stored blob size is negative"))?;
-        out.insert(hash, size);
-    }
-    Ok(out)
 }
 
 fn sum_referenced(
@@ -353,11 +253,7 @@ impl DimensionStore for D1DimensionStore<'_> {
         organization: &str,
         name: &str,
     ) -> Result<Option<RootRow>, ApiError> {
-        self.db
-            .prepare(SELECT_ACTIVE_ROOT)
-            .bind_refs(&[D1Type::Text(organization), D1Type::Text(name)])
-            .map_err(storage_error)?
-            .first(None)
+        RemoteRepository::active_root(self.db, organization, name)
             .await
             .map_err(storage_error)
     }
@@ -368,12 +264,10 @@ impl DimensionStore for D1DimensionStore<'_> {
         kind: TreeKind,
         hashes: &BTreeSet<Hash>,
     ) -> Result<BTreeMap<Hash, u64>, ApiError> {
-        let select = format!(
-            "SELECT hash, bytes FROM {} WHERE history_id = ?",
-            kind.size_table()
-        );
-        let rows: Vec<SizeRow> = query_by_hashes(self.db, &select, history_id, hashes).await?;
-        parse_size_rows(rows)
+        RemoteRepository::in_history(self.db, *history_id)
+            .cached_sizes(kind.size_kind(), hashes)
+            .await
+            .map_err(storage_error)
     }
 
     async fn cached_dimension_sizes_batched(
@@ -389,12 +283,10 @@ impl DimensionStore for D1DimensionStore<'_> {
         kind: TreeKind,
         hashes: &BTreeSet<Hash>,
     ) -> Result<BTreeMap<Hash, Vec<u8>>, ApiError> {
-        let select = format!(
-            "SELECT hash, node FROM {} WHERE history_id = ?",
-            kind.node_table()
-        );
-        let rows: Vec<NodeRow> = query_by_hashes(self.db, &select, history_id, hashes).await?;
-        parse_node_rows(rows)
+        RemoteRepository::in_history(self.db, *history_id)
+            .tree_nodes(kind.table(), hashes)
+            .await
+            .map_err(storage_error)
     }
 
     async fn blob_sizes(
@@ -402,9 +294,19 @@ impl DimensionStore for D1DimensionStore<'_> {
         history_id: &Uuid,
         hashes: &BTreeSet<Hash>,
     ) -> Result<BTreeMap<Hash, u64>, ApiError> {
-        let select = "SELECT hash, length(payload) AS size FROM blobs WHERE history_id = ?";
-        let rows: Vec<BlobSizeRow> = query_by_hashes(self.db, select, history_id, hashes).await?;
-        parse_blob_size_rows(rows)
+        let sizes = RemoteRepository::in_history(self.db, *history_id)
+            .blob_sizes(hashes)
+            .await
+            .map_err(storage_error)?;
+        sizes
+            .into_iter()
+            .map(|(hash, size)| {
+                Ok((
+                    hash,
+                    u64::try_from(size).map_err(|_| storage_error("stored blob size overflow"))?,
+                ))
+            })
+            .collect()
     }
 
     async fn cache_sizes(
@@ -413,51 +315,10 @@ impl DimensionStore for D1DimensionStore<'_> {
         kind: TreeKind,
         sizes: &BTreeMap<Hash, u64>,
     ) -> Result<(), ApiError> {
-        if sizes.is_empty() {
-            return Ok(());
-        }
-        let entries = sizes
-            .iter()
-            .map(|(hash, bytes)| {
-                let bytes = i64::try_from(*bytes)
-                    .map_err(|_| storage_error("dimension size overflows SQLite integer"))?;
-                Ok((*hash, bytes))
-            })
-            .collect::<Result<Vec<_>, ApiError>>()?;
-        let table = kind.size_table();
-        let mut batch = Vec::with_capacity(SIZE_INSERT_STATEMENTS);
-        for chunk in entries.chunks(SIZE_INSERT_ROWS) {
-            let mut sql =
-                format!("INSERT OR IGNORE INTO {table} (history_id, hash, bytes) VALUES ");
-            for index in 0..chunk.len() {
-                if index > 0 {
-                    sql.push(',');
-                }
-                sql.push_str("(?, ?, ?)");
-            }
-            let mut binds = Vec::with_capacity(chunk.len() * 3);
-            for (hash, bytes) in chunk {
-                binds.push(D1Type::Blob(history_id.as_bytes()));
-                binds.push(D1Type::Blob(&hash[..]));
-                binds.push(d1_size_number(*bytes));
-            }
-            batch.push(
-                self.db
-                    .prepare(&sql)
-                    .bind_refs(&binds)
-                    .map_err(storage_error)?,
-            );
-            if batch.len() == SIZE_INSERT_STATEMENTS {
-                self.db
-                    .batch(std::mem::take(&mut batch))
-                    .await
-                    .map_err(storage_error)?;
-            }
-        }
-        if !batch.is_empty() {
-            self.db.batch(batch).await.map_err(storage_error)?;
-        }
-        Ok(())
+        RemoteRepository::in_history(self.db, *history_id)
+            .cache_sizes(kind.size_kind(), sizes)
+            .await
+            .map_err(storage_error)
     }
 }
 
@@ -910,6 +771,7 @@ pub(crate) async fn repository_dimensions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repository::SELECT_ACTIVE_ROOT;
     use crate::routes::test_support;
     use sekai_util::{RegionKind, hash_bytes};
     use sqlx::Row;
@@ -1732,7 +1594,7 @@ mod tests {
         assert!(!truncated);
         assert_eq!(queries.len(), 2);
         assert_eq!(queries[0].pairs.len(), SIZE_QUERY_PAIRS);
-        assert_eq!(queries[1].pairs.len(), 6);
+        assert_eq!(queries[1].pairs.len(), 36 - SIZE_QUERY_PAIRS);
         let mut pairs: Vec<(Uuid, Hash)> = queries
             .iter()
             .flat_map(|query| query.pairs.iter().copied())

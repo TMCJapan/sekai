@@ -2,7 +2,9 @@
 
 mod common;
 
-use sekai_storage::{BlobStore as _, MetaStore as _, SekaiStore as _, SekaiStoreOpener};
+use sekai_storage::{
+    BlobStore as _, MetaStore as _, Repository as _, SekaiStore as _, SekaiStoreOpener,
+};
 use sekai_storage_local::{LocalStore, worktree::Worktree};
 use sekai_util::{
     ChunkHash, CommitEntry, Dimension, RefName, RegionHash, RegionKind, chunk_coord::ChunkCoord,

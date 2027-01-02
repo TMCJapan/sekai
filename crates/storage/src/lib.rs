@@ -1,9 +1,11 @@
 //! Backend-neutral storage boundaries.
 //!
-//! Owns the async `BlobStore`/`MetaStore` traits, the canonical
+//! Owns the async `Repository`/`MetaStore`/`BlobStore` traits, the canonical
 //! snapshot-tree representation they exchange, the generic tree/graph
-//! algorithms over those traits, and the shared storage errors. `MetaStore`
-//! also owns the derived region-image cache rows.
+//! algorithms over those traits, and the shared storage errors. `Repository`
+//! is the shared object-graph/ref boundary a hosted backend can implement;
+//! `MetaStore: Repository` adds the local write and worktree/scope/remote/cache
+//! operations, including the derived region-image cache rows.
 //! Concrete database backends live in sibling crates (for example
 //! `sekai-storage-local`) and implement the traits exported here.
 //! The crate is `no_std` + `alloc` so a backend for any target (host,
@@ -42,7 +44,7 @@ pub mod tree;
 pub use api::{StorageError, Store, io_error};
 pub use blob::BlobStore;
 pub use graph::{CommitError, CommitStats, ResolveError};
-pub use meta::{MetaStore, commit_hash};
+pub use meta::{MetaStore, Repository, commit_hash};
 pub use store::{SekaiStore, SekaiStoreOpener};
 pub use tree::{
     DimEntry, DimNode, NodeLevel, RegionEntry, RegionNode, RootEntry, RootNode, TreeError,

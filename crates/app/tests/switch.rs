@@ -9,7 +9,7 @@ use fixtures::{Instance, chunk_nbt};
 use sekai_app::{
     AppError, CommitId, CommitOptions, Head, HeadState, Lookup, Ref, RefName, Scope, SwitchOutcome,
 };
-use sekai_storage::{MetaStore as _, SekaiStore as _, StorageError};
+use sekai_storage::{Repository as _, SekaiStore as _, StorageError};
 use sekai_world_local::HostWorldTree;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -21,7 +21,7 @@
 use alloc::borrow::ToOwned;
 
 use sekai_platform::{thread::ThreadRunner, time::Clock};
-use sekai_storage::{MetaStore as _, SekaiStore};
+use sekai_storage::{MetaStore as _, Repository as _, SekaiStore};
 use sekai_util::{CommitId, Ref, RefName, Scope};
 use sekai_world::{WorldTree, lock::WorldLockMode};
 

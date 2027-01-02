@@ -597,11 +597,14 @@ produced them. The scope is a filter, not a partition:
 ## Trait/Impl Split (backend crates)
 
 - `sekai-storage` owns the backend-neutral boundaries: the async
-  `BlobStore`/`MetaStore` traits (RPITIT, `Send` bounds for tokio), the
-  canonical snapshot-tree codec they exchange, the generic
-  tree/graph/ref/scope algorithms over `MetaStore`, the high-level
-  `SekaiStore` (metadata + blobs) and `SekaiStoreOpener` (open/init
-  entry points), and the shared `StorageError`. The blob adapter is async
+  `Repository`/`MetaStore`/`BlobStore` traits (RPITIT, `Send` bounds for
+  tokio), the canonical snapshot-tree codec they exchange, the generic
+  tree/graph/ref/scope algorithms over `Repository`/`MetaStore`, the
+  high-level `SekaiStore` (metadata + blobs) and `SekaiStoreOpener`
+  (open/init entry points), and the shared `StorageError`. `Repository` is
+  the shared object-graph/ref boundary a hosted backend can implement;
+  `MetaStore: Repository` adds the local commit writes, worktree HEADs,
+  scopes, remotes, and derived region-image cache operations. The blob adapter is async
   only and `Clone`: the CAS is append-only, so workers share it without
   exclusion and a cancelled future cannot strand a lock. `MetaStore` also
   exposes cache methods whose rows are derived state.
@@ -611,7 +614,9 @@ produced them. The scope is a filter, not a partition:
   Keeping sqlx and sled out of `sekai-storage` keeps the abstraction crate
   free of native database dependencies.
 - New backends (mysql, postgres, embedded, in-memory, wasm) become sibling
-  crates implementing the same traits. `app` is generic over
+  crates implementing the same traits (the Cloudflare D1 worker implements
+  the shared `Repository`/`BlobStore` boundary for hosted repositories).
+  `app` is generic over
   `SekaiInstance<T: SekaiStore>`, so adding a backend does not touch the
   staging policy or the generic algorithms. No generic `Any`-driver abstraction.
 - The local backend (SQLite metadata + sled blobs) is the only one shipped.

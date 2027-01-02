@@ -2,7 +2,9 @@
 //!
 //! The flows target `sekai-storage` traits; backend-specific setup stays in each runner.
 
-use sekai_storage::{BlobStore, MetaStore, StorageError, TreeNodes, commit_hash, empty_tree};
+use sekai_storage::{
+    BlobStore, MetaStore, Repository, StorageError, TreeNodes, commit_hash, empty_tree,
+};
 use sekai_util::{
     ChunkHash, Commit, CommitEntry, CommitId, Dimension, NamedScope, Rect, Ref, RefName,
     RegionKind, Remote, RemoteName, RepoAddress, RootHash, ScopeName, chunk_coord::ChunkCoord,

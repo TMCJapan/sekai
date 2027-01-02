@@ -15,23 +15,15 @@ use sekai_util::{
 
 use crate::{DimNode, RegionNode, RootNode, TreeNodes};
 
-/// Commit metadata and snapshot-tree storage.
-pub trait MetaStore {
+/// Repository object graph and ref reads shared by every backend.
+///
+/// This is the backend-neutral port a hosted repository (D1, HTTP, ...) can
+/// implement without adopting local-only features such as worktree HEADs,
+/// scopes, remotes, and the derived region-image cache. [`MetaStore`] extends
+/// it with those local write and state operations.
+pub trait Repository {
     /// Backend failure (query errors, constraint violations, ...).
     type Error;
-
-    /// Append a commit continuing `parents` with no snapshot changes; an empty
-    /// parent list starts a history with the empty tree.
-    ///
-    /// The ID is derived from the commit's canonical content, so recording
-    /// the same logical commit twice returns the existing ID instead of
-    /// adding a row. Every parent must exist and a parent listed twice is
-    /// recorded once.
-    fn create_commit(
-        &mut self,
-        created_at_ms: u64,
-        parents: &[CommitId],
-    ) -> impl Future<Output = Result<CommitId, Self::Error>> + Send;
 
     /// Direct parents of `commit` in ascending ID order; empty for the
     /// root of a history.
@@ -59,10 +51,6 @@ pub trait MetaStore {
         id: CommitId,
     ) -> impl Future<Output = Result<Option<Commit>, Self::Error>> + Send;
 
-    /// Most recently recorded commit in the store, or `None` when no
-    /// commit has been recorded yet.
-    fn latest_commit(&self) -> impl Future<Output = Result<Option<Commit>, Self::Error>> + Send;
-
     /// Visit every present chunk of one commit's snapshot, in global
     /// coordinate order. Absent coordinates are never visited. Return
     /// `false` to stop early.
@@ -77,12 +65,6 @@ pub trait MetaStore {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
         F: FnMut(&CommitEntry) -> bool + Send;
-
-    /// Visit commits in local record order (oldest first). Return `false`
-    /// to stop early.
-    fn visit_commits<F>(&self, visit: F) -> impl Future<Output = Result<(), Self::Error>> + Send
-    where
-        F: FnMut(&Commit) -> bool + Send;
 
     /// Read and verify one root node. A missing or corrupt node is a
     /// backend error, never an empty tree.
@@ -123,6 +105,64 @@ pub trait MetaStore {
         hashes: &[RegionHash],
     ) -> impl Future<Output = Result<Vec<RegionNode>, Self::Error>> + Send;
 
+    /// Record received snapshot trees and commits without moving any ref
+    /// or HEAD.
+    ///
+    /// This is the detached receive port used by sync: objects arrive from
+    /// another repository and must land without disturbing the local
+    /// worktree. `commits` must list every parent before its children, and
+    /// each parent must already exist in the store or appear earlier in the
+    /// slice. Every commit ID must equal the canonical [`commit_hash`] of
+    /// its contents. Nodes are verified and inserted before the commits in
+    /// one transaction; already stored objects are left untouched, so
+    /// re-receiving an object stream is idempotent.
+    fn receive_objects(
+        &mut self,
+        commits: &[Commit],
+        nodes: &TreeNodes,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// The ref `name`, or `None` when it does not exist.
+    fn lookup_ref(
+        &self,
+        name: &Ref,
+    ) -> impl Future<Output = Result<Option<CommitRef>, Self::Error>> + Send;
+
+    /// Visit refs in full refname order (byte-wise).
+    fn visit_refs<F>(&self, visit: F) -> impl Future<Output = Result<(), Self::Error>> + Send
+    where
+        F: FnMut(&CommitRef) -> bool + Send;
+}
+
+/// Local repository metadata: commits, refs, worktrees, scopes, remotes, and
+/// the derived region-image cache.
+///
+/// Extends the shared [`Repository`] graph and ref reads with the writes and
+/// local-only state concrete local backends own.
+pub trait MetaStore: Repository {
+    /// Append a commit continuing `parents` with no snapshot changes; an empty
+    /// parent list starts a history with the empty tree.
+    ///
+    /// The ID is derived from the commit's canonical content, so recording
+    /// the same logical commit twice returns the existing ID instead of
+    /// adding a row. Every parent must exist and a parent listed twice is
+    /// recorded once.
+    fn create_commit(
+        &mut self,
+        created_at_ms: u64,
+        parents: &[CommitId],
+    ) -> impl Future<Output = Result<CommitId, Self::Error>> + Send;
+
+    /// Most recently recorded commit in the store, or `None` when no
+    /// commit has been recorded yet.
+    fn latest_commit(&self) -> impl Future<Output = Result<Option<Commit>, Self::Error>> + Send;
+
+    /// Visit commits in local record order (oldest first). Return `false`
+    /// to stop early.
+    fn visit_commits<F>(&self, visit: F) -> impl Future<Output = Result<(), Self::Error>> + Send
+    where
+        F: FnMut(&Commit) -> bool + Send;
+
     /// Record a commit whose root tree and newly written nodes are already
     /// built.
     ///
@@ -149,23 +189,6 @@ pub trait MetaStore {
         root: RootHash,
         nodes: &TreeNodes,
     ) -> impl Future<Output = Result<ApplyOutcome, Self::Error>> + Send;
-
-    /// Record received snapshot trees and commits without moving any ref
-    /// or HEAD.
-    ///
-    /// This is the detached receive port used by sync: objects arrive from
-    /// another repository and must land without disturbing the local
-    /// worktree. `commits` must list every parent before its children, and
-    /// each parent must already exist in the store or appear earlier in the
-    /// slice. Every commit ID must equal the canonical [`commit_hash`] of
-    /// its contents. Nodes are verified and inserted before the commits in
-    /// one transaction; already stored objects are left untouched, so
-    /// re-receiving an object stream is idempotent.
-    fn receive_objects(
-        &mut self,
-        commits: &[Commit],
-        nodes: &TreeNodes,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Apply fresh entries to the parent snapshot, insert the resulting
     /// nodes, and record the commit atomically.
@@ -230,22 +253,11 @@ pub trait MetaStore {
         force: bool,
     ) -> impl Future<Output = Result<Option<CommitId>, Self::Error>> + Send;
 
-    /// The ref `name`, or `None` when it does not exist.
-    fn lookup_ref(
-        &self,
-        name: &Ref,
-    ) -> impl Future<Output = Result<Option<CommitRef>, Self::Error>> + Send;
-
     /// Whether some worktree's HEAD names `name`, born or unborn, the
     /// opened worktree included. The ref writes ([`Self::create_ref`],
     /// [`Self::move_ref`], [`Self::set_ref`], [`Self::delete_ref`], and
     /// [`Self::rename_ref`] for its new name) refuse such a branch.
     fn checked_out(&self, name: &Ref) -> impl Future<Output = Result<bool, Self::Error>> + Send;
-
-    /// Visit refs in full refname order (byte-wise).
-    fn visit_refs<F>(&self, visit: F) -> impl Future<Output = Result<(), Self::Error>> + Send
-    where
-        F: FnMut(&CommitRef) -> bool + Send;
 
     /// Remove `name`. Returns whether a ref was removed.
     ///

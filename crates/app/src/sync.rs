@@ -9,7 +9,9 @@
 use alloc::vec::Vec;
 
 use sekai_platform::{thread::ThreadRunner, time::Clock};
-use sekai_storage::{BlobStore as _, DimNode, MetaStore as _, RegionNode, RootNode, TreeNodes};
+use sekai_storage::{
+    BlobStore as _, DimNode, MetaStore as _, RegionNode, Repository as _, RootNode, TreeNodes,
+};
 use sekai_util::{
     ChunkHash, Commit, CommitId, CommitRef, DimHash, Ref, RefKind, RegionHash, RootHash,
 };

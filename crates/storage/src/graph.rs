@@ -11,7 +11,7 @@ use core::fmt;
 
 use sekai_util::{Commit, CommitId, Ref, RefName, Revision, RevisionBase, worktree::HeadState};
 
-use crate::meta::MetaStore;
+use crate::meta::{MetaStore, Repository};
 
 /// Failures while reading commit metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub async fn list_commits<M: MetaStore>(meta: &M) -> Result<Vec<Commit>, CommitE
 /// The history is linear, so the list is empty for a root and holds one
 /// parent otherwise. Fails when the commit does not exist: an unknown ID
 /// must not read as the root of a history.
-pub async fn commit_parents<M: MetaStore>(
+pub async fn commit_parents<M: Repository>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Vec<CommitId>, CommitError<M::Error>> {
@@ -68,7 +68,7 @@ pub async fn commit_parents<M: MetaStore>(
 ///
 /// TODO: Support merge commits by walking every parent, reporting each
 /// ancestor once at its nearest distance (breadth-first).
-pub async fn commit_ancestors<M: MetaStore>(
+pub async fn commit_ancestors<M: Repository>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Vec<CommitId>, CommitError<M::Error>> {
@@ -87,7 +87,7 @@ pub async fn commit_ancestors<M: MetaStore>(
 ///
 /// Fails when `descendant` does not exist. The walk stops at the first
 /// match, so a recent ancestor costs only the commits above it.
-pub async fn is_ancestor<M: MetaStore>(
+pub async fn is_ancestor<M: Repository>(
     meta: &M,
     ancestor: CommitId,
     descendant: CommitId,
@@ -117,7 +117,7 @@ pub async fn is_ancestor<M: MetaStore>(
 /// TODO: Support merge commits with Git's default revision walk: keep the
 /// tip of each line of history and take the newest tip each time, with
 /// tips of one creation time in walk order.
-pub async fn commit_history<M: MetaStore>(
+pub async fn commit_history<M: Repository>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Vec<Commit>, CommitError<M::Error>> {
@@ -147,7 +147,7 @@ pub async fn commit_history<M: MetaStore>(
 /// TODO: Support merge commits; the first commit both sides reach is
 /// then no longer the only boundary, so the excluded side has to keep
 /// marking history the way Git's walk does.
-pub async fn commit_range<M: MetaStore>(
+pub async fn commit_range<M: Repository>(
     meta: &M,
     include: CommitId,
     exclude: CommitId,
@@ -194,7 +194,7 @@ fn parent_of(record: &Commit) -> Option<CommitId> {
 ///
 /// The history model is linear: a record naming more than one parent is
 /// unsupported data, rejected here before any walk can treat it as a merge.
-async fn lookup_record<M: MetaStore>(
+async fn lookup_record<M: Repository>(
     meta: &M,
     commit: CommitId,
 ) -> Result<Commit, CommitError<M::Error>> {
@@ -231,7 +231,7 @@ pub struct CommitStats {
 /// Fresh chunks are the tree diff against the parent; a root commit diffs
 /// against the empty snapshot. Subtrees whose hashes match are skipped,
 /// not materialized.
-pub async fn commit_stats<M: MetaStore>(
+pub async fn commit_stats<M: Repository>(
     meta: &M,
     commit: CommitId,
 ) -> Result<CommitStats, CommitError<M::Error>> {

@@ -18,7 +18,7 @@ use sekai_util::{
     RegionKind, RootHash, chunk_coord::ChunkCoord, hash_bytes,
 };
 
-use crate::meta::MetaStore;
+use crate::meta::{MetaStore, Repository};
 
 const ROOT_DOMAIN: &[u8] = b"sekai-root-tree-v1\0";
 const DIM_DOMAIN: &[u8] = b"sekai-dim-tree-v1\0";
@@ -507,7 +507,7 @@ type RegionChanges = BTreeMap<RegionKeyParts, SlotChanges>;
 /// creates merges. Out-of-scope subtrees are never read: only the changed
 /// regions and their dim nodes are loaded, and every unchanged hash is
 /// reused.
-async fn build_update<M: MetaStore>(
+async fn build_update<M: Repository>(
     meta: &M,
     parents: &[CommitId],
     entries: &[CommitEntry],
@@ -669,7 +669,7 @@ pub async fn apply_entries<M: MetaStore>(
 }
 
 /// Effective present entry for one coordinate at a commit.
-pub async fn lookup_chunk<M: MetaStore>(
+pub async fn lookup_chunk<M: Repository>(
     meta: &M,
     commit: CommitId,
     coord: &ChunkCoord,
@@ -694,7 +694,7 @@ pub async fn lookup_chunk<M: MetaStore>(
 }
 
 /// Visit every present chunk of a snapshot, in global coordinate order.
-pub async fn visit_chunks<M: MetaStore, F>(
+pub async fn visit_chunks<M: Repository, F>(
     meta: &M,
     commit: CommitId,
     mut visit: F,
@@ -761,7 +761,7 @@ pub struct DiffStats {
 /// base side is read only along changed paths; a `None` base diffs against
 /// the empty snapshot. The current side is read whole because no node
 /// carries a chunk count, and effective chunks need every region's size.
-pub(crate) async fn diff_stats<M: MetaStore>(
+pub(crate) async fn diff_stats<M: Repository>(
     meta: &M,
     root: RootHash,
     base: Option<RootHash>,
@@ -916,7 +916,7 @@ pub fn file_region_hash(entries: &[CommitEntry]) -> Option<RegionHash> {
 /// level, like the other tree walks: only the dimensions the keys name are
 /// loaded. A key the commit's tree does not name - an unknown commit, a
 /// region absent from the snapshot - simply has no entry.
-pub async fn commit_region_hashes<M: MetaStore>(
+pub async fn commit_region_hashes<M: Repository>(
     meta: &M,
     commit: CommitId,
     keys: &[RegionKey],
