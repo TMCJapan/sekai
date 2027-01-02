@@ -1,12 +1,14 @@
 //! The route map of the HTTP API (ADR-0041).
 //!
 //! One module per resource: a handler lives next to its wire types, and
-//! new endpoints register here. `auth` serves the static site's account
-//! pages, `organizations` owns the namespace and membership, `repos` owns
-//! the repository registry, detail, and stars, `history` owns refs and
-//! commit-history reads, `sync` owns the sync endpoints (`info/refs`, `fetch`,
-//! and `push`), and `users` owns the public profile pages and follows.
+//! new endpoints register here. `admin` owns the admin-only account listing,
+//! `auth` serves the static site's account pages, `organizations` owns the
+//! namespace and membership, `repos` owns the repository registry, detail,
+//! and stars, `history` owns refs and commit-history reads, `sync` owns the
+//! sync endpoints (`info/refs`, `fetch`, and `push`), and `users` owns the
+//! public profile pages and follows.
 
+mod admin;
 mod auth;
 mod dimension_sizes;
 mod health;
@@ -86,6 +88,7 @@ pub(crate) fn viewer_json<T: Serialize>(value: &T) -> Result<Response> {
 pub fn router(cors: AllowedOrigin) -> Router<'static, AllowedOrigin> {
     Router::with_data(cors)
         .get("/health", health::get)
+        .get_async("/v1/admin/users", admin::list_users)
         .get_async("/v1/organizations", organizations::list)
         .post_async("/v1/organizations", organizations::create)
         .get_async(
