@@ -74,12 +74,15 @@ struct AdminUser {
     roles: Vec<String>,
 }
 
-/// One bounded page of accounts plus the total account count.
+/// One bounded page of accounts plus the total account count on the first
+/// page. Later pages omit `total` so they skip the whole-table count; the
+/// caller already knows it from its first request.
 #[derive(Serialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 struct AdminUsersResponse {
     users: Vec<AdminUser>,
-    total: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<i64>,
     limit: i32,
     offset: i32,
 }
@@ -166,12 +169,17 @@ async fn list_admin_users(
         .map_err(storage_error)?
         .results::<AdminUserRow>()
         .map_err(storage_error)?;
-    let total = db
-        .prepare(COUNT_ADMIN_USERS)
-        .first::<AdminUsersTotalRow>(None)
-        .await
-        .map_err(storage_error)?
-        .map_or(0, |row| row.total);
+    let total = if query.offset == 0 {
+        Some(
+            db.prepare(COUNT_ADMIN_USERS)
+                .first::<AdminUsersTotalRow>(None)
+                .await
+                .map_err(storage_error)?
+                .map_or(0, |row| row.total),
+        )
+    } else {
+        None
+    };
     Ok(AdminUsersResponse {
         users: group_admin_users(rows),
         total,
@@ -242,6 +250,31 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&user).unwrap(),
             r#"{"id":"00000000-0000-0000-0000-000000000001","displayName":"topi","avatarUrl":null,"createdAt":"1970-01-01T00:00:00Z","roles":["admin"]}"#
+        );
+    }
+
+    #[test]
+    fn serializes_total_only_on_the_first_page() {
+        let first = AdminUsersResponse {
+            users: Vec::new(),
+            total: Some(3),
+            limit: 50,
+            offset: 0,
+        };
+        assert_eq!(
+            serde_json::to_string(&first).unwrap(),
+            r#"{"users":[],"total":3,"limit":50,"offset":0}"#
+        );
+
+        let next = AdminUsersResponse {
+            users: Vec::new(),
+            total: None,
+            limit: 50,
+            offset: 50,
+        };
+        assert_eq!(
+            serde_json::to_string(&next).unwrap(),
+            r#"{"users":[],"limit":50,"offset":50}"#
         );
     }
 

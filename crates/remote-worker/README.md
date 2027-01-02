@@ -130,7 +130,7 @@ anonymous:
 | GET    | `/v1/repos/:organization/:name/info/refs` | Advertise the repository's refs (sync entry point) |
 | POST   | `/v1/repos/:organization/:name/fetch` | Stream the wanted object closure minus what the client has |
 | POST   | `/v1/repos/:organization/:name/push` | Verify objects and apply compare-and-swap ref commands (signed in, organization member) |
-| GET    | `/v1/admin/users`     | Accounts and their roles (admin only, `?limit=&offset=`, default 50 / max 200) |
+| GET    | `/v1/admin/users`     | Accounts and their roles (admin only, `?limit=&offset=`, default 50 / max 200; `total` only on the first page) |
 | GET    | `/v1/users/:id`       | Public profile, follow counts, viewer state, organizations, and starred repositories |
 | GET    | `/v1/users/:id/following` | Public accounts the user follows              |
 | GET    | `/v1/users/:id/following/organizations` | Public organizations the user follows |

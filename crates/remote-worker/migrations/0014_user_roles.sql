@@ -11,3 +11,7 @@ CREATE TABLE user_roles (
   reason TEXT,
   PRIMARY KEY (user_id, role)
 ) STRICT;
+
+-- The admin account listing pages `users` in (display_name, id) order; without
+-- this index each page sorts the whole table.
+CREATE INDEX users_display_name_id_idx ON users (display_name, id);

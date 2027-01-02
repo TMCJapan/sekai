@@ -1,9 +1,11 @@
 /**
- * Wire types for `/api/auth`, `/v1/organizations`, `/v1/repos`, and
- * `/v1/users`, implemented by `crates/remote-worker`.
+ * Wire types for `/api/auth`, `/v1/admin`, `/v1/organizations`, `/v1/repos`,
+ * and `/v1/users`, implemented by `crates/remote-worker`.
  *
- * The public organization detail, member listing, follower listing, and
- * follow toggle live under `GET /v1/organizations/:name`,
+ * The admin-only `GET /v1/admin/users` listing returns one bounded page of
+ * accounts and their roles. The public organization detail, member listing,
+ * follower listing, and follow toggle live under
+ * `GET /v1/organizations/:name`,
  * `GET /v1/organizations/:name/members`,
  * `GET /v1/organizations/:name/followers`, and
  * `POST`/`DELETE /v1/organizations/:name/follow`; the public stargazer
@@ -17,6 +19,7 @@
  * `GET /v1/users/:id/followers`.
  *
  * Keep these in sync with the Rust DTOs in
+ * `crates/remote-worker/src/routes/admin.rs`,
  * `crates/remote-worker/src/routes/auth/dto.rs`,
  * `crates/remote-worker/src/routes/history.rs`,
  * `crates/remote-worker/src/routes/organizations.rs`,
@@ -85,10 +88,13 @@ export interface AdminUser {
   roles: string[];
 }
 
-/** One bounded page of accounts; `total` counts every account. */
+/**
+ * One bounded page of accounts; `total` counts every account and is only
+ * included on the first page (`offset === 0`) to avoid recounting per page.
+ */
 export interface AdminUsersResponse {
   users: AdminUser[];
-  total: number;
+  total?: number;
   limit: number;
   offset: number;
 }

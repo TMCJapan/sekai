@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RouterLink, useRouter } from "vue-router";
+import { RouterLink, useRoute, useRouter } from "vue-router";
 import { ApiError } from "../../api";
 import type { AdminUser } from "../../api-types";
 import { ADMIN_USERS_PAGE_SIZE, listAdminUsers } from "../../admin";
@@ -13,10 +13,12 @@ type PageState = "loading" | "ready" | "forbidden" | "error";
 
 const { t, locale } = useI18n();
 const { user, ready, refresh } = useAuth();
+const route = useRoute();
 const router = useRouter();
 
 const users = ref<AdminUser[]>([]);
 const total = ref(0);
+const nextOffset = ref(0);
 const state = ref<PageState>("loading");
 const loadingMore = ref(false);
 const loadMoreFailed = ref(false);
@@ -34,13 +36,23 @@ function redirectToLogin(): void {
     return;
   }
   redirecting = true;
-  void router.replace({ name: "login" });
+  void router.replace({
+    name: "login",
+    query: { next: route.fullPath },
+  });
 }
 
-async function handleError(error: unknown): Promise<void> {
+async function handleAuthError(error: unknown): Promise<boolean> {
   if (error instanceof ApiError && error.status === 401) {
     await refresh();
     redirectToLogin();
+    return true;
+  }
+  return false;
+}
+
+async function handleError(error: unknown): Promise<void> {
+  if (await handleAuthError(error)) {
     return;
   }
   if (error instanceof ApiError && error.status === 403) {
@@ -54,6 +66,7 @@ async function load(): Promise<void> {
   const current = ++generation;
   users.value = [];
   total.value = 0;
+  nextOffset.value = 0;
   loadingMore.value = false;
   loadMoreFailed.value = false;
   state.value = "loading";
@@ -63,7 +76,8 @@ async function load(): Promise<void> {
       return;
     }
     users.value = page.users;
-    total.value = page.total;
+    total.value = page.total ?? page.users.length;
+    nextOffset.value = page.offset + page.users.length;
     state.value = "ready";
   } catch (error) {
     if (current !== generation) {
@@ -82,25 +96,27 @@ async function loadMore(): Promise<void> {
   loadMoreFailed.value = false;
   try {
     const page = await listAdminUsers(
-      users.value.length,
+      nextOffset.value,
       ADMIN_USERS_PAGE_SIZE,
     );
     if (current !== generation) {
       return;
     }
-    users.value = [...users.value, ...page.users];
-    total.value = page.total;
+    const known = new Set(users.value.map((account) => account.id));
+    const fresh = page.users.filter((account) => !known.has(account.id));
+    users.value = [...users.value, ...fresh];
+    nextOffset.value = page.offset + page.users.length;
+    if (page.total !== undefined) {
+      total.value = page.total;
+    }
+    if (fresh.length === 0) {
+      total.value = users.value.length;
+    }
   } catch (error) {
     if (current !== generation) {
       return;
     }
-    if (error instanceof ApiError && error.status === 401) {
-      await refresh();
-      redirectToLogin();
-      return;
-    }
-    if (error instanceof ApiError && error.status === 403) {
-      state.value = "forbidden";
+    if (await handleAuthError(error)) {
       return;
     }
     loadMoreFailed.value = true;
@@ -257,7 +273,6 @@ watch(
 
 <style scoped>
 .admin-page {
-  --redstone: var(--accent-pink);
   padding-block: clamp(2.6rem, 6vw, 5rem) clamp(4rem, 8vw, 7rem);
   background: var(--paper);
 }
